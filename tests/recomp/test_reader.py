@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "recomp"))
+import make_ps4
 import ps4
 import recomp
 from iced_x86 import Decoder
@@ -97,6 +98,43 @@ for code, expected in (("4863048e4801c8ffe0", True),            # movsxd rax, [r
                        ("4863048e488d0d000000004801c8ffe0", True),  # with a lea of the table before the add
                        ("488b04ceffe0", False), ("488b07488b4010ffe0", False), ("ff24ce", False)):
     assert recomp.from_table(list(Decoder(64, bytes.fromhex(code)))) == expected, code
+
+# module_stop of a module without one: a weak symbol with no NID is 0, and any other without a NID is refused
+half = next(i for i, s in enumerate(linked.modules[1].symbols) if s.type == 2 and not s.section and s.name.split("#")[1:] == ["C", "B"])
+blob = segment(MODULE, PT_SCE_DYNLIBDATA)[1]
+at = blob + struct.unpack_from("<Q", MODULE, tag(MODULE, 0x61000039))[0] + half * 24
+plain = changed(MODULE, at, struct.unpack_from("<Q", MODULE, tag(MODULE, IMPORT_LIB))[0] & 0xffffffff, "<I")  # its library's name
+refused([both[0], ("module", plain)], "import sem NID", "'host'")
+weak = ps4.Linked([both[0], ("module", changed(plain, at + 4, 0x22, "<B"))])
+places = [weak.bases[1] + r.place for r in weak.modules[1].relocations if r.symbol == half and r.kind == 7]
+assert places and all(weak.data[p:p + 8] == bytes(8) and p not in weak.relocations and p not in weak.fixed for p in places)
+
+# What a module wants from the system's own libc comes from the game's, when it is there
+here = Path(sys.argv[1])
+host, module_so, program_so = (make_ps4.Elf((here / f"ps4_{name}.so").read_bytes()) for name in ("host", "module", "program"))
+names = {name: {s[0] for s in elf.symbols if s[3]} for name, elf in (("host", host), ("libSceLibcInternal", module_so))}
+system = make_ps4.convert(program_so, "program", 0xfe10, names)
+libc, other = (make_ps4.convert(module_so, name, 0xfe18, {"host": names["host"]}) for name in ("libc", "other"))
+assert sum(i.guest is not None for i in ps4.Linked([("program", system), ("libc", libc)]).imports) == 7
+refused([("program", system), ("other", other)], "variável de thread de outro módulo")
+
+# A table after a call that does not return is not code; after __stack_chk_fail there is never any
+import functions
+SWITCH = bytes.fromhex("4883ff03 7729 488d0527000000 48630cb8 4801c1 ffe1"  # cmp rdi, 3; ja; lea rax, [table]; ...; jmp rcx
+                       "b801000000c3 b802000000c3 b803000000c3 b804000000c3 90 e810000000")  # 4 cases; a call
+TABLE = struct.pack("<4i", *(22 + i * 6 - 52 for i in range(4)))
+program = functions.Program(functions.Image(SWITCH + TABLE + b"\xc3", [(0, 69)], {0: 68, 68: 1}))
+assert program.translator.jump_tables == {20: [22, 28, 34, 40]}, program.translator.jump_tables
+assert [i.ip for i in program.functions[0]][-1] == 47 and set(program.functions) == {0, 68}, program.functions
+LATER = bytes.fromhex("4883ff03 7603 752b c3 488d0528000000 48630cb8 4801c1 ffe1"  # here the call is read before the jump
+                      "b801000000c3 b802000000c3 b803000000c3 b804000000c3 9090 e810000000")
+program = functions.Program(functions.Image(LATER + struct.pack("<4i", *(i * 6 - 31 for i in range(4))) + b"\xc3", [(0, 73)], {0: 72, 72: 1}))
+assert program.translator.jump_tables == {23: [25, 31, 37, 43]} and program.functions[0][-1].ip == 51, program.functions
+CALLS = bytes.fromhex("e80b000000 b801000000c3 9090909090 ff2500000000") + bytes(8)  # call stub; mov eax, 1; ret; stub: jmp [place]
+for nid, last in (("Ou3iL1abvng", 0), ("AAAAAAAAAAA", 10)):
+    image = functions.Image(CALLS + bytes(ps4.SLOT), [(0, 22)], {0: 16})
+    image.imports, image.slots, image.fixed = [ps4.Import(nid + "#x", False)], 30, {22: 30}
+    assert functions.Program(image).functions[0][-1].ip == last, nid
 
 # Damaged anywhere in its tables: refused or read, but never anything else
 random.seed(1)

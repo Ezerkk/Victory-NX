@@ -46,7 +46,7 @@ def write_image(folder, image, name, prefix):
             tls_size, tls_align = max(tls_size, tls[0]), max(tls_align, tls[1].align)
         modules.append(f"{{{c_string(module.name)}, {', '.join(f'{v:#x}' for v in (base, start, stop, *block))}}}")
     tls_size = (tls_size + tls_align - 1) // tls_align * tls_align
-    imports = [f"{{{c_string(i.name)}, {f'{prefix}f_{i.guest:x}' if i.guest is not None and not i.object else 'NULL'}, {int(i.object)}}}"
+    imports = [f"{{{c_string(i.name)}, {f'{prefix}f_{i.guest:x}' if i.guest is not None and not i.object else 'NULL'}, {int(i.object)}, {int(i.guest is not None)}}}"
                for i in image.imports]
     tables = {"relocations": ("X64Place", [f"{{{a:#x}, {b:#x}}}" for a, b in sorted(image.relocations.items())]),
               "objects": ("X64ObjectPlace", [f"{{{a:#x}, {n}, {b}}}" for a, n, b in linked.objects] if linked else []),

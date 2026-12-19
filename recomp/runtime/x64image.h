@@ -21,8 +21,9 @@ typedef struct {
     void *object;
 } X64Native;
 
-/* `guest`: the same function in one of the modules, for when there is no other, or NULL */
-typedef struct { const char *name; X64Func guest; int is_object; } X64Import; /* name: "NID#library" */
+/* `guest`: the same function in one of the modules, for when there is no other, or NULL. `inside`: one of them has it,
+ * function or object */
+typedef struct { const char *name; X64Func guest; int is_object, inside; } X64Import; /* name: "NID#library" */
 typedef struct { uint64_t place, value; } X64Place;                            /* at `place`, the address of `value` */
 typedef struct { uint64_t place; uint32_t import; int64_t addend; } X64ObjectPlace;
 typedef struct { const char *name; uint64_t rva; } X64Export;

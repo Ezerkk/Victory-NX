@@ -88,7 +88,7 @@ def convert(elf, name, kind, libraries):
     places = {PT_DYNAMIC: (PT_DYNAMIC, len(data), packed), PT_GNU_STACK: (0x61000000, len(data) + len(packed), tables)}
     relro = next(s[3] for s in elf.segments if s[0] == PT_GNU_RELRO)
     address = {symbol[0]: symbol[4] for symbol in elf.symbols}.get("guest_parameters")
-    for i, segment in enumerate(elf.segments):
+    for i, segment in enumerate(map(list, elf.segments)):
         if segment[0] in places:
             segment[0], segment[2], content = places[segment[0]]
             segment[3:7] = 0, 0, len(content), len(content)

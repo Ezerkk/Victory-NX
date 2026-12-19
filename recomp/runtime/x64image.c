@@ -12,7 +12,7 @@ size_t x64_image_load(const X64Image *image, uint8_t *memory, const void *bytes,
         X64Native *native = &image->natives[i];
         memset(native, 0, sizeof *native);
         const int found = find && find(import->name, native);
-        if (found || import->guest || (import->is_object && x64_image_find(image, import->name))) continue;
+        if (found || import->inside) continue;
         ++absent;
         if (missing) missing(import);
     }

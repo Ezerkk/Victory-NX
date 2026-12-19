@@ -22,6 +22,7 @@ FLOW = FlowControl
 GOTO = re.compile(r"goto L_([0-9a-f]+);")
 CONTINUES = {FLOW.NEXT, FLOW.CONDITIONAL_BRANCH, FLOW.CALL, FLOW.INDIRECT_CALL, FLOW.INTERRUPT}
 CALLS = {FLOW.CALL, FLOW.INDIRECT_CALL}
+NO_RETURN = {"Ou3iL1abvng"}  # __stack_chk_fail: the last call of most functions, with no code after it
 RFLAGS = {"cf": RflagsBits.CF, "pf": RflagsBits.PF, "zf": RflagsBits.ZF, "sf": RflagsBits.SF, "of": RflagsBits.OF}
 
 
@@ -127,6 +128,7 @@ class Program:
         self.barriers = collections.Counter()
         self.missing = []    # (function, address, instruction) without a translation
         self._starts = sorted(image.functions)
+        self._ending = {}    # {address: whether a call there never returns}
         self.origin = {}     # how each one was found
         self._add(image.functions, "tabela de funções")
         # Functions without unwind information are known by who calls them or keeps their address
@@ -188,6 +190,27 @@ class Program:
     def _decode(self, start):
         """Follows the code from the first instruction: what is between functions, or data, is never read. Returns the
         instructions, the functions they go to, and whether it all looks like code."""
+        tables = {}
+        while True:  # a call that does not return can have a table after it, which is only known at the end
+            found, targets, sound, seen = self._follow(start, tables)
+            if not any(inside_table(ins, seen) for ins in found):
+                return found, targets, sound
+            tables = seen
+
+    def _ends(self, target):
+        """Whether a call there never returns."""
+        if target in self._ending:
+            return self._ending[target]
+        ins = next(iter(Decoder(64, self.image.data[target:target + 15], ip=target)), None)
+        slot = self.image.fixed.get(ins.ip_rel_memory_address) if ins and ins.flow_control == FLOW.INDIRECT_BRANCH and \
+            ins.is_ip_rel_memory_operand else target
+        n = -1 if slot is None or not self.image.imports else (slot - self.image.slots) // ps4.SLOT
+        self._ending[target] = 0 <= n < len(self.image.imports) and self.image.imports[n].name.split("#")[0] in NO_RETURN
+        return self._ending[target]
+
+    def _follow(self, start, tables):
+        """`tables`: {start: end} of the ones already known; the ones found here are also in the answer."""
+        tables = dict(tables)
         end, data = self._end(start), self.image.data
         found, targets, work, sound = {}, [], [start], True
         while work:
@@ -197,11 +220,15 @@ class Program:
                 if ins is None or ins.is_invalid:
                     sound = False
                     break
+                if inside_table(ins, tables):
+                    break
                 sound &= ins.mnemonic in HANDLERS or ins.mnemonic in simd.HANDLERS
                 found[ip] = ins
                 flow = ins.flow_control
                 if flow == FLOW.CALL:
                     targets.append(ins.near_branch_target)
+                    if self._ends(ins.near_branch_target):
+                        break
                 elif flow in (FLOW.CONDITIONAL_BRANCH, FLOW.UNCONDITIONAL_BRANCH):
                     target = ins.near_branch_target
                     (work if start <= target < end else targets).append(target)
@@ -211,11 +238,12 @@ class Program:
                     if table:
                         self.translator.jump_tables[ip] = table[0]
                         work += table[0]
+                        tables[table[2]] = table[2] + 4 * len(table[0])
                 if flow not in CONTINUES or ins.mnemonic in STOPS:
                     break
                 ip += ins.len
             sound &= start <= ip < end
-        return [found[k] for k in sorted(found)], targets, sound
+        return [found[k] for k in sorted(found)], targets, sound, tables
 
     def translate(self, start):
         """The C function f_<rva>."""
@@ -263,6 +291,10 @@ def may_keep_flags(ins):
     if handler is string:
         return ins.has_rep_prefix or ins.has_repne_prefix
     return handler in (shift, rotate, rotate_carry, double_shift) and ins.op_kind(ins.op_count - 1) not in IMMEDIATES
+
+
+def inside_table(ins, tables):
+    return any(ins.ip < end and ins.ip + ins.len > start for start, end in tables.items())
 
 
 def successors(code, tables):

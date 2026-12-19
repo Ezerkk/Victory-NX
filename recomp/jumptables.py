@@ -43,7 +43,7 @@ for _names in (
 def detect(code, prev, jmp, func_lo=None, func_hi=None):
     """prev: function instructions before `jmp` in address order (closest last).
 
-    Returns (targets, index_reg) or None if the pattern is not recognized.
+    Returns (targets, index_reg, address of the table) or None if the pattern is not recognized.
     """
     if jmp.mnemonic != Mnemonic.JMP or jmp.op0_kind != OpKind.REGISTER:
         return None
@@ -161,7 +161,7 @@ def detect(code, prev, jmp, func_lo=None, func_hi=None):
         targets.append(tgt)
     if not targets:
         return None
-    return targets, idx_reg
+    return targets, idx_reg, table
 
 
 _STARTS_CACHE = {}

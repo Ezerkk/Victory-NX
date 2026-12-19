@@ -13,7 +13,7 @@ O que já foi reaproveitado:
 | `recomp/instructions.py`, `recomp/simd.py` | Adaptados de `recompiler.py` e `simd.py`, em `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
 | `recomp/ehframe.py`, `recomp/jumptables.py` | De `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
 | `recomp/functions.py` | Adaptado de `scripts/add_missing_functions.py` e `scripts/add_cluster_auto.py` do OlympusPort, de KaueSantosOFC |
-| `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py` e `link_libc.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
+| `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py`, `link_libc.py` e `link_modules.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
 | `recomp/runtime/` | `x64ctx.c`, `x64ctx.h` e `x64simd.h` adaptados do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 

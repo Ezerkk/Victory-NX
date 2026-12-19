@@ -10,7 +10,7 @@ it and compare it. Who runs the image decides what is behind it (runtime/x64imag
 module sees the real address of its own functions, so comparing it with what another module has for them says that
 they are not the same.
 
-Adapted from port/scripts/prepare.py and link_libc.py of ps4_core, by HayatoG, with the rules for relocations and
+Adapted from port/scripts/prepare.py, link_libc.py and link_modules.py of ps4_core, by HayatoG, with the rules for relocations and
 thread-local storage of src/core/kernel/dynlib.cpp of shadPS4.
 """
 import collections
@@ -26,7 +26,7 @@ DT_STRTAB, DT_STRSZ, DT_SYMTAB, DT_SYMTABSZ = 0x61000035, 0x61000037, 0x61000039
 RELOCATIONS = {0: "NONE", 1: "64", 2: "PC32", 5: "COPY", 6: "GLOB_DAT", 7: "JUMP_SLOT", 8: "RELATIVE", 16: "DTPMOD64",
                17: "DTPOFF64", 18: "TPOFF64", 21: "DTPOFF32", 23: "TPOFF32"}
 STT_OBJECT, STT_TLS = 1, 6
-SHN_ABS = 0xfff1
+SHN_ABS, STB_WEAK = 0xfff1, 2
 DIGITS = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-")}
 SLOT, MODULE_ALIGN, LIMIT = 16, 1 << 16, 1 << 30
 
@@ -196,13 +196,18 @@ class Linked:
                         self.functions.add(base + symbol.value)
         index = {}
 
+        def exported(identity):
+            if identity and identity not in exports and identity[1] == "libSceLibcInternal":
+                identity = identity[0], "libc", "libc"  # the system's own libc, which the game's can replace
+            return exports.get(identity)
+
         def imported(module, symbol):
             identity = module.identity(symbol)
             if identity is None:
                 raise ValueError(f"{module.name}: import sem NID: {symbol.name!r}")
             if identity not in index:
                 index[identity] = len(self.imports)
-                found = exports.get(identity)
+                found = exported(identity)
                 self.imports.append(Import("#".join(identity[:2]), (found[1] if found else symbol).type == STT_OBJECT))
                 if found:
                     self.imports[-1].guest = self.bases[self.modules.index(found[0])] + found[1].value
@@ -221,7 +226,9 @@ class Linked:
                     self.write(place, symbol.value + addend)
                 elif r.kind in (1, 6, 7) and symbol.section:
                     self.point(place, base + symbol.value + addend, fixed=r.jump)
-                elif r.kind in (1, 6, 7) and (found := exports.get(module.identity(symbol))) and found[1].section == SHN_ABS:
+                elif r.kind in (1, 6, 7) and symbol.binding == STB_WEAK and module.identity(symbol) is None:
+                    self.write(place, 0)  # module_start and module_stop of a module that does not have them
+                elif r.kind in (1, 6, 7) and (found := exported(module.identity(symbol))) and found[1].section == SHN_ABS:
                     self.write(place, found[1].value + addend)
                 elif r.kind in (1, 6, 7):
                     n = imported(module, symbol)
@@ -234,7 +241,7 @@ class Linked:
                 elif r.kind in (16, 17, 18):
                     owner, value = number_of, symbol.value
                     if symbol.name and not symbol.section:
-                        found = exports.get(module.identity(symbol))
+                        found = exported(module.identity(symbol))
                         if not found:
                             raise ValueError(f"{module.name}: variável de thread de outro módulo: {symbol.name}")
                         owner, value = self.modules.index(found[0]), found[1].value
