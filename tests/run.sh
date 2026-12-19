@@ -19,6 +19,8 @@ for t in event_flag offline imports; do
 done
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/page.exe tests/test_page.c switch/page.c
 PATH=$cc_path ./out/tests/page.exe
+PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/memory.exe tests/test_memory.c
+PATH=$cc_path ./out/tests/memory.exe
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
 if [[ -x $A64 || -x $A64.exe ]]; then
     for s in src/*.c; do

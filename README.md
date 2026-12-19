@@ -11,7 +11,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
 - [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
-- [x] Programa de teste para o Switch compila: imagem com deko3d, medição de memória e testes (falta confirmar no console)
+- [x] Programa de teste abre no Switch, e os testes das 47 funções passam nele
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código x86-64 para ARM64
 - [ ] Início do jogo no Switch
@@ -55,7 +55,7 @@ Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`). Se
 bash switch/build.sh    # gera out/switch/victory-nx.nro
 ```
 
-Copie o `.nro` para a pasta `switch` do cartão SD. Para ter a memória completa, abra o hbmenu segurando R ao iniciar um jogo, e não pelo Álbum. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão.
+Copie o `.nro` para a pasta `switch` do cartão SD. Pelo Álbum a memória é reduzida. Para as condições que o port vai usar, crie no Sphaira um atalho (forwarder) do `.nro` com endereços de 39 bits e 4 núcleos; abrir o hbmenu segurando R ao iniciar um jogo também dá a memória completa, mas os endereços e os núcleos dependem do jogo. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão.
 
 ### Versão de referência no PC
 

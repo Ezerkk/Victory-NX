@@ -3,6 +3,7 @@
  * shows the result with deko3d. The same text goes to sdmc:/switch/victory-nx/resultado.txt.
  * Nothing here uses or needs the game. */
 #include "graphics.h"
+#include "memory.h"
 #include "page.h"
 #include <pthread.h>
 #include <setjmp.h>
@@ -69,40 +70,18 @@ static u64 info(u32 type) {
     return R_SUCCEEDED(svcGetInfo(&value, type, CUR_PROCESS_HANDLE, 0)) ? value : 0;
 }
 
-/* The largest single allocation, in steps of 1 MiB */
-static size_t largest_block(void) {
-    size_t low = 0, high = (size_t)8 << 30;
-    while (high - low > 1 << 20) {
-        size_t middle = low + (high - low) / 2;
-        void *volatile block = malloc(middle); /* volatile: the compiler may drop an unused malloc */
-        if (block) { low = middle; free(block); } else high = middle;
-    }
-    return low;
-}
-
-/* Writes to every page of it and reads back: memory that is there, not only promised */
-static bool memory_works(size_t size) {
-    volatile u64 *block = malloc(size);
-    if (!block) return false;
-    const size_t step = 4096 / sizeof(u64), count = size / sizeof(u64);
-    bool good = true;
-    for (size_t i = 0; i < count; i += step) block[i] = i ^ 0x5aa5;
-    for (size_t i = 0; i < count && good; i += step) good = block[i] == (i ^ 0x5aa5);
-    free((void *)block);
-    return good;
-}
-
 static void measure_memory(void) {
     bool full = appletGetAppletType() == AppletType_Application;
     u32 version = hosversionGet();
-    size_t block = largest_block();
-    bool good = memory_works(block);
+    u64 addresses = info(InfoType_AslrRegionSize);
+    bool wide = addresses > 1ull << 36, good;
+    size_t available = memory_free(&good);
     add(WHITE, "Memória");
     add(full ? GREEN : YELLOW, "  Modo: %s", full ? "aplicativo (memória completa)" : "applet (memória reduzida)");
     add(GRAY, "  Total do programa: %llu MiB, em uso: %llu MiB", MIB(info(InfoType_TotalMemorySize)), MIB(info(InfoType_UsedMemorySize)));
-    add(good ? GREEN : RED, "  Maior bloco livre: %llu MiB, %s", MIB(block), good ? "escrito e lido" : "FALHOU ao usar");
+    add(good ? GREEN : RED, "  Livre para o jogo: %llu MiB, %s", MIB(available), good ? "escrito e lido" : "FALHOU ao usar");
     add(GRAY, "  Reserva do sistema para mapear memória: %llu MiB", MIB(info(InfoType_SystemResourceSizeTotal)));
-    add(GRAY, "  Endereços: total %llu MiB, alias %llu MiB, heap %llu MiB", MIB(info(InfoType_AslrRegionSize)),
+    add(wide ? GREEN : YELLOW, "  Endereços: %d bits (%llu MiB, alias %llu, heap %llu)", wide ? 39 : 36, MIB(addresses),
         MIB(info(InfoType_AliasRegionSize)), MIB(info(InfoType_HeapRegionSize)));
     add(GRAY, "  Núcleos permitidos: %d, sistema %u.%u.%u", __builtin_popcountll(info(InfoType_CoreMask)),
         HOSVER_MAJOR(version), HOSVER_MINOR(version), HOSVER_MICRO(version));
