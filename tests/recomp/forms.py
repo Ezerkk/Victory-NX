@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "recomp"))
 from iced_x86 import (CpuidFeature, Decoder, Encoder, EncodingKind, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,  # noqa: E402
                       OpCodeInfo, OpCodeOperandKind, OpKind, Register, RflagsBits)
 import instructions as integer  # noqa: E402
+import order  # noqa: E402
+import registers  # noqa: E402
 import simd  # noqa: E402
 
 M, K = Mnemonic, OpCodeOperandKind
@@ -190,6 +192,8 @@ def case(raw, factory):
     body = t.translate(ins)
     if t.missing:
         return None
+    if order.small_load(ins) and order.accesses(ins, order.Stack([ins]), lambda rva: False)[0]:
+        body = order.order_load(body)  # the other kind of load is in the programs
     pointers = small = written = 0
     prepare, argument, displacement = NONE, 0, 0
     info = factory.info(ins)
@@ -253,7 +257,7 @@ def main():
             return False
         n = len(rows)
         rows.append(made[0].replace("{}", f"t{n}"))
-        functions.append(f"void t{n}(X64Ctx *ctx) {{\n" + "".join(f"    {line}\n" for line in made[1]) + "}\n")
+        functions.append(registers.function(f"t{n}", [made[1], ["@leave return;"]], [[1], []], {}) + "\n")
         return True
 
     for code, name in integer.CODE.items():

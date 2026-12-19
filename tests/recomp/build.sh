@@ -36,11 +36,12 @@ for source in "$out"/programs/{functions_*.c,functions.h,table.c}; do
 done
 "$PY" tests/recomp/test_reader.py "$out/programs.so"
 "$PY" tests/recomp/test_order.py
+"$PY" tests/recomp/test_registers.py
 "$PY" tests/recomp/forms.py "$out"
 
 flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wall -Wextra -Werror
        -Irecomp/runtime -Itests/recomp -I"$out/programs" -I"$out")
-generated=(-Wno-unused-variable -Wno-unused-parameter)
+generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-self-assign -Wno-unused-parameter)
 pids=() shared=()
 compile() { # source, more flags
     local object; object=$out/$(basename "${1%.c}").o

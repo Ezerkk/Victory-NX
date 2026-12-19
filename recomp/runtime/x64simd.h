@@ -7,18 +7,69 @@
 #include <stdint.h>
 #include <string.h>
 
+/* A register, as lanes; in xh_ and xv_, h is 128 bits and v is 256 */
+#define xh(value) ((X64Half){.v = (value)})
+static inline X64Vec xv(x64_half low, x64_half high) {
+    X64Vec r;
+    r.half[0].v = low;
+    r.half[1].v = high;
+    return r;
+}
+
+/* order_watch.c must see one access for each instruction: otherwise, when only some lanes matter, the compiler reads
+ * only them, one by one */
+#ifdef X64_ORDER_WATCH
+#define X64_WHOLE(v) __asm__("" : "+m"(v))
+#else
+#define X64_WHOLE(v) (void)0
+#endif
+
+/* Loads clear the lanes that they do not fill. The ordered ones are of up to 8 bytes, with x64_load's order. */
+#define X64_PARTIAL_LOAD(name, l8, l16, l32, l64) \
+    static inline X64Half name(uint64_t address, int bytes) { \
+        X64Half v = {.v = {0}}; \
+        switch (bytes) { \
+        case 1: v.u8[0] = l8(address); break; \
+        case 2: v.u16[0] = l16(address); break; \
+        case 4: v.u32[0] = l32(address); break; \
+        case 8: v.u64[0] = l64(address); break; \
+        default: memcpy(&v, (const void *)(uintptr_t)address, 16); X64_WHOLE(v); \
+        } \
+        return v; \
+    }
+X64_PARTIAL_LOAD(xh_load, X64_M8, X64_M16, X64_M32, X64_M64)
+X64_PARTIAL_LOAD(xh_load_ordered, x64_load8, x64_load16, x64_load32, x64_load64)
+#undef X64_PARTIAL_LOAD
+
 static inline X64Vec xv_load(uint64_t address, int bytes) {
     X64Vec v;
-    memset(&v, 0, sizeof v);
-    memcpy(&v, (const void *)(uintptr_t)address, (size_t)bytes);
+    if (bytes < 32) return xv(xh_load(address, bytes).v, (x64_half){0});
 #ifdef X64_ORDER_WATCH
-    __asm__("" : "+m"(v)); /* the whole of it: when only some lanes matter, the compiler reads only them, one by one */
+    memcpy(&v, (const void *)(uintptr_t)address, 32);
+    X64_WHOLE(v);
+#else
+    memcpy(&v.half[0], (const void *)(uintptr_t)address, 16);
+    memcpy(&v.half[1], (const void *)(uintptr_t)(address + 16), 16);
 #endif
     return v;
 }
+static inline X64Vec xv_load_ordered(uint64_t address, int bytes) { return xv(xh_load_ordered(address, bytes).v, (x64_half){0}); }
 
-static inline void xv_store(uint64_t address, const X64Vec *v, int bytes) {
-    memcpy((void *)(uintptr_t)address, v, (size_t)bytes);
+static inline void xh_store(uint64_t address, X64Half v, int bytes) {
+    switch (bytes) {
+    case 4: X64_M32(address) = v.u32[0]; break;
+    case 8: X64_M64(address) = v.u64[0]; break;
+    default: X64_WHOLE(v); memcpy((void *)(uintptr_t)address, &v, (size_t)bytes);
+    }
+}
+static inline void xv_store(uint64_t address, X64Vec v) {
+#ifdef X64_ORDER_WATCH
+    X64_WHOLE(v);
+    memcpy((void *)(uintptr_t)address, &v, 32);
+#else
+    memcpy((void *)(uintptr_t)address, &v.half[0], 16);
+    memcpy((void *)(uintptr_t)(address + 16), &v.half[1], 16);
+#endif
 }
 
 /* What MINPS and MAXPS give: with the PS4's MXCSR, a denormal comes out as zero even though nothing was calculated.

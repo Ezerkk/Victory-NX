@@ -2,6 +2,9 @@
  * The x86-64 machine as the translated code sees it: registers, flags, memory and calls by address.
  * Adapted from switch/include/x64ctx.h of OlympusPort, by KaueSantosOFC.
  *
+ * A translated function keeps the registers it uses in variables with their names (rax, v0, cf...) and has them here
+ * only when it calls or returns (recomp/registers.py).
+ *
  * Guest addresses are host addresses. Translated code must be built with -ffp-contract=off (a fused multiply-add
  * rounds once, x86 rounds twice), -fno-math-errno and -fwrapv, and run between x64_enter and x64_leave. */
 #ifndef VICTORY_X64CTX_H
@@ -10,7 +13,21 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Half of a vector register, as real vectors: C compilers do not keep unions of arrays in the CPU's registers */
+#define X64_LANES(type) type __attribute__((vector_size(16)))
+typedef X64_LANES(uint64_t) x64_half;
 typedef union {
+    X64_LANES(uint8_t) u8;   X64_LANES(int8_t) s8;
+    X64_LANES(uint16_t) u16; X64_LANES(int16_t) s16;
+    X64_LANES(uint32_t) u32; X64_LANES(int32_t) s32;
+    X64_LANES(uint64_t) u64; X64_LANES(int64_t) s64;
+    X64_LANES(float) f32;
+    X64_LANES(double) f64;
+    x64_half v;
+} X64Half;
+
+typedef union {
+    X64Half half[2];
     uint8_t u8[32];   int8_t s8[32];
     uint16_t u16[16]; int16_t s16[16];
     uint32_t u32[8];  int32_t s32[8];
@@ -29,7 +46,7 @@ struct X64Ctx {
         uint64_t gpr[16];
     };
     uint8_t cf, pf, zf, sf, of, df; /* AF only serves decimal arithmetic, which 64-bit code does not have */
-    uint32_t mxcsr, spins;
+    uint32_t mxcsr;
     X64Vec vec[16];
     uint64_t fs_base, gs_base;
     uint64_t image_base;            /* where the translated image is; code addresses are image_base + rva */
@@ -49,8 +66,9 @@ typedef uint64_t __attribute__((may_alias, aligned(1))) x64_u64;
 
 /* Barriers that recomp/order.py puts in the translated code, so that other threads see its loads and stores in the
  * order x86 promises: what comes after waits for the loads (LOADS), what is stored after waits for the stores
- * (STORES), or both. A native function called by translated code starts with X64_ORDER_ALL(): what the caller did
- * last may still be on its way. X64_UNORDERED leaves them out, only to measure what they cost. */
+ * (STORES), or both. When a function calls or returns, its loads are done but its stores may still be on their way.
+ * So a native function called by translated code starts with X64_ORDER_STORES() and, if it reads memory that other
+ * threads write, ends with X64_ORDER_LOADS(). X64_UNORDERED leaves them out, only to measure what they cost. */
 #if defined(X64_ORDER_WATCH) /* tests/recomp/order_watch.c */
 void x64_order_watch(int loads, int stores);
 #define X64_ORDER_LOADS() x64_order_watch(1, 0)
@@ -69,6 +87,31 @@ void x64_order_watch(int loads, int stores);
 #define X64_ORDER_STORES() X64_ORDER_LOADS()
 #define X64_ORDER_ALL() X64_ORDER_LOADS()
 #endif
+
+/* A load that everything after it waits for. ARM has an instruction for that, which costs about half of a barrier, but
+ * it refuses an address that is not a multiple of the size. */
+#if defined(__aarch64__) && !defined(X64_UNORDERED)
+#define X64_LOAD(bits) \
+    static inline uint##bits##_t x64_load##bits(uint64_t address) { \
+        if (__builtin_expect((address & (bits / 8 - 1)) == 0, 1)) \
+            return __atomic_load_n((const uint##bits##_t *)(uintptr_t)address, __ATOMIC_ACQUIRE); \
+        const uint##bits##_t value = X64_M##bits(address); \
+        X64_ORDER_LOADS(); \
+        return value; \
+    }
+#else
+#define X64_LOAD(bits) \
+    static inline uint##bits##_t x64_load##bits(uint64_t address) { \
+        const uint##bits##_t value = X64_M##bits(address); \
+        X64_ORDER_LOADS(); \
+        return value; \
+    }
+#endif
+X64_LOAD(8)
+X64_LOAD(16)
+X64_LOAD(32)
+X64_LOAD(64)
+#undef X64_LOAD
 
 /* The PS4 starts every thread with this: denormals count as zero and are never produced */
 enum { X64_MXCSR_PS4 = 0x9fc0 };
@@ -90,7 +133,7 @@ void x64_trap(X64Ctx *ctx, uint64_t address, const char *what);
 
 /* A loop without calls may be waiting for another thread: let it run once in a while */
 void x64_yield(void);
-#define X64_SPIN_POINT(ctx) do { if (__builtin_expect((++(ctx)->spins & 0xfff) == 0, 0)) x64_yield(); } while (0)
+#define X64_SPIN_POINT(spins) do { if (__builtin_expect((++(spins) & 0xfff) == 0, 0)) x64_yield(); } while (0)
 
 /* PF: even number of ones in the low byte */
 static inline uint8_t x64_parity(uint8_t value) {

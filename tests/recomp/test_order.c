@@ -87,17 +87,21 @@ static uint64_t time_programs(const X64Function *functions, uint64_t rva) {
 /* Nanoseconds of each way of keeping the order, with data already in the cache */
 static double cost(int way) {
     static _Alignas(64) uint64_t place[8];
-    uint64_t value = 0;
+    uint64_t value = 0, zero = 0;
     const uint64_t begin = now();
-#define TIMES(code) for (int i = 0; i < REPEAT / 4; ++i) __asm__ volatile(code code code code : "+r"(value) : "r"(place) : "memory")
+#define TIMES(code) for (int i = 0; i < REPEAT / 4; ++i) __asm__ volatile(code code code code : "+r"(value), "+r"(zero) : "r"(place) : "memory", "v0")
     switch (way) {
-    case 0: TIMES("ldr %0, [%1]\n"); break;
-    case 1: TIMES("ldr %0, [%1]\n\tdmb ishld\n"); break;
-    case 2: TIMES("ldar %0, [%1]\n"); break;
-    case 3: TIMES("str %0, [%1]\n"); break;
-    case 4: TIMES("dmb ishst\n\tstr %0, [%1]\n"); break;
-    case 5: TIMES("dmb ish\n\tstr %0, [%1]\n"); break;
-    default: TIMES("stlr %0, [%1]\n"); break;
+    case 0: TIMES("ldr %0, [%2]\n"); break;
+    case 1: TIMES("ldr %0, [%2]\n\tdmb ishld\n"); break;
+    case 2: TIMES("ldar %0, [%2]\n"); break;
+    case 3: TIMES("str %0, [%2]\n"); break;
+    case 4: TIMES("dmb ishst\n\tstr %0, [%2]\n"); break;
+    case 5: TIMES("dmb ish\n\tstr %0, [%2]\n"); break;
+    case 6: TIMES("stlr %0, [%2]\n"); break;
+    /* The address of the next load depends on this one, which ARM respects */
+    case 7: TIMES("ldr %0, [%2, %1]\n\teor %1, %0, %0\n"); break;
+    case 8: TIMES("ldr q0, [%2]\n\tdmb ishld\n"); break;
+    default: TIMES("ldr q0, [%2, %1]\n\tfmov %1, d0\n\teor %1, %1, %1\n"); break;
     }
     return (double)(now() - begin) / REPEAT;
 }
@@ -123,8 +127,9 @@ int main(void) {
         time_without += b;
     }
 #ifdef __aarch64__
-    static const char *const ways[] = {"ldr", "ldr + dmb ishld", "ldar", "str", "dmb ishst + str", "dmb ish + str", "stlr"};
-    for (int i = 0; i < 7; ++i) {
+    static const char *const ways[] = {"ldr", "ldr + dmb ishld", "ldar", "str", "dmb ishst + str", "dmb ish + str", "stlr",
+                                       "ldr + dependencia", "ldr q + dmb ishld", "ldr q + dependencia"};
+    for (int i = 0; i < (int)(sizeof ways / sizeof *ways); ++i) {
         const double ns = cost(i);
         if (file) fprintf(file, "%s: %.2f ns\n", ways[i], ns);
     }

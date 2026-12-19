@@ -5,13 +5,18 @@ On x86 the other cores see the loads and the stores of a program in its order, e
 earlier store. ARM promises nothing of that. So, before an access that may be to memory seen by other threads:
   * a load or a store waits for the loads before it;
   * a store waits for the stores before it too.
-What has a barrier since the last access needs no other. Two kinds of access are of no interest to other threads:
+What has a barrier since the last access needs no other. A load of up to 8 bytes can do without: there is a kind of
+load that all the rest waits for, cheaper than a barrier. It is used unless what comes next is always a store that has
+to wait for other stores anyway, since that barrier takes care of the loads at no cost.
+Functions agree on this: when one calls, returns or jumps to another, its loads are done; its stores may not be. Two kinds of access are of no interest to other threads:
   * the stack of a function that gives no one an address in it, and what PUSH, POP and CALL do to the stack;
   * constants: what is in a part of the image that nobody can write.
 Inside one instruction there is nothing to do: in ADD [m], r or MOVS the store depends on what was loaded, which ARM
 respects. REP MOVS and REP STOS count as one access, and the two loads of CMPS as one.
 """
-from iced_x86 import FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register
+import re
+
+from iced_x86 import FlowControl, InstructionInfoFactory, MemorySizeExt, Mnemonic, OpAccess, OpKind, Register
 
 FLOW, M = FlowControl, Mnemonic
 NOT_AN_ACCESS = {OpAccess.NONE, OpAccess.NO_MEM_ACCESS}
@@ -20,6 +25,7 @@ WRITES = {OpAccess.WRITE, OpAccess.COND_WRITE, OpAccess.READ_WRITE, OpAccess.REA
 IMPLICIT = {M.PUSH, M.POP, M.CALL, M.RET, M.LEAVE, M.PUSHFQ, M.POPFQ}
 FENCES = {M.MFENCE, M.LFENCE, M.SFENCE}
 LOAD, STORE, ALL = "LOADS", "STORES", "ALL"
+ITSELF, BARRIER = "itself", "barrier"  # how a load makes the rest wait
 FACTORY = InstructionInfoFactory()
 
 
@@ -84,35 +90,86 @@ def accesses(ins, stack, constant):
     return loads, stores
 
 
-def barriers(code, following, constant, entries):
-    """For each instruction, the barrier that goes before it, or None. `following`: the addresses each one may go to.
-    `entries`: where the code is entered from places unknown here, when anything may have just been done."""
+def small_load(ins):
+    """Can the load be of the kind that the rest waits for? Not one of 16 bytes, nor repeated ones."""
+    return not indivisible(ins) and not ins.is_string_instruction and 0 < MemorySizeExt.size(ins.memory_size) <= 8
+
+
+def plan(code, following, constant, start):
+    """For each instruction: (the barrier that goes before it, or None; how its load makes the rest wait, or None).
+    `following`: the addresses each one may go to."""
+    if not code:
+        return []
     stack = Stack(code)
     index = {ins.ip: k for k, ins in enumerate(code)}
-    facts = [(*accesses(ins, stack, constant), indivisible(ins), ins.mnemonic in FENCES,
-              ins.flow_control in (FLOW.CALL, FLOW.INDIRECT_CALL)) for ins in code]
+    after = [[index[a] for a in targets if a in index] for targets in following]
+    facts = []
+    for k, ins in enumerate(code):
+        call = ins.flow_control in (FLOW.CALL, FLOW.INDIRECT_CALL)
+        leaves = call or ins.flow_control == FLOW.RETURN or any(a not in index for a in following[k])
+        facts.append((*accesses(ins, stack, constant), indivisible(ins), ins.mnemonic in FENCES, call, leaves))
+    small = [loads and small_load(ins) for ins, (loads, *_) in zip(code, facts)]
+    last = [loads and leaves and not atomic for loads, _, atomic, _, _, leaves in facts]  # no one after it to wait
 
-    def step(k, before):
+    def step(k, before, ordered):
         """(barrier, what is waiting after the instruction): the waiting loads are bit 0 and the stores bit 1."""
-        loads, stores, atomic, fence, call = facts[k]
-        need = 0
-        if loads or stores:
-            need = before & 1
-            if stores and not atomic:  # the store of an atomic one waits by itself for what is before it
-                need |= before & 2
-        after = before & ~need | loads | stores << 1
-        return need, 0 if atomic or fence else 3 if call else after
+        loads, stores, atomic, fence, call, leaves = facts[k]
+        need = before & 1 if loads or stores or leaves else 0
+        if stores and not atomic:  # the store of an atomic one waits by itself for what is before it
+            need |= before & 2
+        waiting = before & ~need | (loads and not ordered) | stores << 1
+        return need, 0 if atomic or fence else 2 if call else waiting
 
-    state = [None] * len(code)
-    work = [index[a] for a in entries if a in index]
-    for k in work:
-        state[k] = 3
-    while work:
-        k = work.pop()
-        _, after = step(k, state[k])
-        for address in following[k]:
-            target = index.get(address)
-            if target is not None and (state[target] is None or state[target] | after != state[target]):
-                state[target] = after | (state[target] or 0)
-                work.append(target)
-    return [(None, LOAD, STORE, ALL)[step(k, 3 if state[k] is None else state[k])[0]] for k in range(len(code))]
+    def states(ordered):
+        state = [None] * len(code)
+        state[index[start]] = 2
+        work = [index[start]]
+        while work:
+            k = work.pop()
+            _, out = step(k, state[k], ordered[k])
+            for target in after[k]:
+                if state[target] is None or state[target] | out != state[target]:
+                    state[target] = out | (state[target] or 0)
+                    work.append(target)
+        return [3 if s is None else s for s in state]
+
+    # Which loads may wait for a barrier that will be there anyway. The stores that are waiting do not depend on it.
+    state = states(small)
+    free = [True] * len(code)  # a load still waiting when this instruction starts costs nothing
+    changed = True
+    while changed:
+        changed = False
+        for k in range(len(code) - 1, -1, -1):
+            loads, stores, atomic, fence, _, leaves = facts[k]
+            if loads or stores:
+                now = stores and not atomic and state[k] & 2 != 0
+            else:
+                now = not leaves and (fence or all(free[target] for target in after[k]))
+            if now != free[k]:
+                free[k], changed = now, True
+    ordered = [last[k] or small[k] and not all(free[target] for target in after[k]) for k in range(len(code))]
+    state = states(ordered)
+    return [((None, LOAD, STORE, ALL)[step(k, state[k], ordered[k])[0]],
+             (ITSELF if small[k] else BARRIER) if ordered[k] else None) for k in range(len(code))]
+
+
+MEMORY = re.compile(r"X64_M(8|16|32|64)\(")
+
+
+def order_load(body, how=ITSELF):
+    """The lines of an instruction, with its loads changed to the ones that the rest waits for."""
+    if how == BARRIER:
+        return body + ["X64_ORDER_LOADS();"]
+    text, out, at, found = "\n".join(body), [], 0, False
+    for match in MEMORY.finditer(text):
+        end, depth = match.end(), 1
+        while depth:
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        if not re.match(r" = ", text[end:]):
+            out += [text[at:match.start()], f"x64_load{match[1]}("]
+            at, found = match.end(), True
+    text = "".join(out) + text[at:]
+    text, vectors = re.subn(r"\b(x[hv]_load)\(", r"\1_ordered(", text)
+    found |= vectors > 0
+    return (text if found else text + "\nX64_ORDER_LOADS();").split("\n")

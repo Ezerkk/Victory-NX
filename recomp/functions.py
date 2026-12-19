@@ -5,6 +5,7 @@ Adapted from scripts/add_missing_functions.py and scripts/add_cluster_auto.py of
 """
 import bisect
 import collections
+import re
 import struct
 
 from iced_x86 import Decoder, FlowControl, Mnemonic, OpKind, RflagsBits
@@ -12,10 +13,12 @@ from iced_x86 import Decoder, FlowControl, Mnemonic, OpKind, RflagsBits
 import ehframe
 import jumptables
 import order
+import registers
 from instructions import FLAGS, HANDLERS, IMMEDIATES, STOPS, Translator, shift, rotate, rotate_carry, double_shift, string
 
 PT_SCE_DYNLIBDATA, PT_SCE_RELRO = 0x61000000, 0x61000010
 FLOW = FlowControl
+GOTO = re.compile(r"goto L_([0-9a-f]+);")
 CONTINUES = {FLOW.NEXT, FLOW.CONDITIONAL_BRANCH, FLOW.CALL, FLOW.INDIRECT_CALL, FLOW.INTERRUPT}
 CALLS = {FLOW.CALL, FLOW.INDIRECT_CALL}
 RFLAGS = {"cf": RflagsBits.CF, "pf": RflagsBits.PF, "zf": RflagsBits.ZF, "sf": RflagsBits.SF, "of": RflagsBits.OF}
@@ -149,33 +152,33 @@ class Program:
         t, code = self.translator, self.functions[start]
         t.inside = {ins.ip for ins in code}
         t.calls = [ins.ip for ins in code if ins.flow_control in CALLS]
-        following = successors(code)
+        following = successors(code, t.jump_tables)
         live = live_flags(code, following)
-        tables = [a for ins in code for a in t.jump_tables.get(ins.ip, ())]
-        before = order.barriers(code, following, self.image.constant, [start, *tables])
-        self.barriers.update(filter(None, before))
-        lines, jumped = [], set()
+        plan = order.plan(code, following, self.image.constant, start)
+        self.barriers.update(barrier for barrier, _ in plan if barrier)
+        self.barriers["leituras ordenadas"] += sum(how == order.ITSELF for _, how in plan)
+        bodies, index = [], {ins.ip: k for k, ins in enumerate(code)}
         for k, ins in enumerate(code):
             body = t.translate(ins, live[k])
-            if before[k]:
-                body.insert(0, f"X64_ORDER_{before[k]}();")
+            barrier, how = plan[k]
+            if how:
+                body = order.order_load(body, how)
+            if barrier:
+                body.insert(0, f"X64_ORDER_{barrier}();")
             next_one = ins.ip + ins.len
             if ins.flow_control in CONTINUES and ins.mnemonic not in STOPS and (k + 1 == len(code) or code[k + 1].ip != next_one):
                 # The next one in memory is not the next one here: bytes read in two ways, or the end after a call
                 # that does not return
                 body.append(f"goto L_{next_one:x};" if next_one in t.inside else t.go(next_one))
-            lines.append((ins.ip, body))
-            for line in body:
-                jumped.update(part.split(";")[0] for part in line.split("goto L_")[1:])
-        out = [f"void f_{start:x}(X64Ctx *ctx) {{"]
+            bodies.append(body)
+        following = [[index[a] for a in targets if a in index] for targets in following]
+        labels = {index[a]: f"L_{a:x}" for a in {int(a, 16) for body in bodies for a in GOTO.findall("\n".join(body))}}
         if code and code[0].ip != start:
-            out.append(f"    goto L_{start:x};")
-            jumped.add(f"{start:x}")
-        for ip, body in lines:
-            if f"{ip:x}" in jumped:
-                out.append(f"L_{ip:x}:;")
-            out += ["    " + line for line in body]
-        return "\n".join(out + ["}"])
+            labels[index[start]] = f"L_{start:x}"
+            bodies.insert(0, [f"goto L_{start:x};"])
+            following = [[index[start] + 1], *([k + 1 for k in targets] for targets in following)]
+            labels = {k + 1: label for k, label in labels.items()}
+        return registers.function(f"f_{start:x}", bodies, following, labels)
 
 
 def flag_names(bits):
@@ -190,8 +193,8 @@ def may_keep_flags(ins):
     return handler in (shift, rotate, rotate_carry, double_shift) and ins.op_kind(ins.op_count - 1) not in IMMEDIATES
 
 
-def successors(code):
-    """Where each instruction may go to. None: somewhere unknown."""
+def successors(code, tables):
+    """Where each instruction may go to. None: somewhere unknown. `tables`: {address of an indirect jump: its targets}"""
     following = []
     for ins in code:
         flow, next_one = ins.flow_control, ins.ip + ins.len
@@ -200,7 +203,7 @@ def successors(code):
         elif flow == FLOW.UNCONDITIONAL_BRANCH:
             following.append([ins.near_branch_target])
         elif flow == FLOW.INDIRECT_BRANCH:
-            following.append([None])
+            following.append(sorted(set(tables[ins.ip])) if ins.ip in tables else [None])
         else:
             following.append([] if flow == FLOW.RETURN else [next_one])
     return following

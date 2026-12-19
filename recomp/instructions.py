@@ -2,7 +2,8 @@
 """One x86-64 instruction to C: integers, flags, control flow and strings (SSE and AVX are in simd.py).
 
 Adapted from tools/x64recomp/recompiler.py of OlympusPort, by KaueSantosOFC. The generated code runs over
-runtime/x64ctx.h. Names used in it: a and b are the operands, r the result, n a count, p an address.
+runtime/x64ctx.h. Names used in it: a and b are the operands, r the result, n a count, p an address; rax, cf, v0...
+are the registers, which registers.py declares, as it does with what starts with @.
 """
 from iced_x86 import Code, ConditionCode, FlowControl, MemorySizeExt, Mnemonic, OpKind, Register
 
@@ -18,7 +19,7 @@ def names(enum):
 MNEMONIC, CODE = names(Mnemonic), names(Code)
 IMMEDIATES = {v for v, k in names(OpKind).items() if k.startswith("IMMEDIATE")}
 NAMES = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
-GPR = {}  # register: (name in the context, bits, shift)
+GPR = {}  # register: (name of the variable, bits, shift)
 for i, name in enumerate(NAMES):
     legacy = i < 8
     GPR[getattr(Register, name.upper())] = (name, 64, 0)
@@ -32,12 +33,12 @@ VECTOR = {getattr(Register, f"{kind}MM{i}"): i for kind in "XY" for i in range(1
 
 FLAGS = ("cf", "pf", "zf", "sf", "of")  # DF is in no one's way: it is always kept
 CONDITIONS = {
-    ConditionCode.O: "ctx->of", ConditionCode.NO: "!ctx->of", ConditionCode.B: "ctx->cf", ConditionCode.AE: "!ctx->cf",
-    ConditionCode.E: "ctx->zf", ConditionCode.NE: "!ctx->zf", ConditionCode.BE: "ctx->cf | ctx->zf",
-    ConditionCode.A: "!(ctx->cf | ctx->zf)", ConditionCode.S: "ctx->sf", ConditionCode.NS: "!ctx->sf",
-    ConditionCode.P: "ctx->pf", ConditionCode.NP: "!ctx->pf", ConditionCode.L: "ctx->sf != ctx->of",
-    ConditionCode.GE: "ctx->sf == ctx->of", ConditionCode.LE: "ctx->zf | (ctx->sf != ctx->of)",
-    ConditionCode.G: "!(ctx->zf | (ctx->sf != ctx->of))",
+    ConditionCode.O: "of", ConditionCode.NO: "!of", ConditionCode.B: "cf", ConditionCode.AE: "!cf",
+    ConditionCode.E: "zf", ConditionCode.NE: "!zf", ConditionCode.BE: "cf | zf",
+    ConditionCode.A: "!(cf | zf)", ConditionCode.S: "sf", ConditionCode.NS: "!sf",
+    ConditionCode.P: "pf", ConditionCode.NP: "!pf", ConditionCode.L: "sf != of",
+    ConditionCode.GE: "sf == of", ConditionCode.LE: "zf | (sf != of)",
+    ConditionCode.G: "!(zf | (sf != of))",
 }
 NOTHING = {M.NOP, M.ENDBR64, M.PREFETCHT0, M.PREFETCHT1, M.PREFETCHT2, M.PREFETCHNTA, M.PREFETCHW}
 FENCES = {M.MFENCE, M.LFENCE, M.SFENCE}
@@ -70,19 +71,19 @@ class Translator:
     def reg(self, register):
         name, bits, shift = GPR[register]
         if bits == 64:
-            return f"ctx->{name}"
-        return f"(uint{bits}_t)(ctx->{name} >> 8)" if shift else f"(uint{bits}_t)ctx->{name}"
+            return f"{name}"
+        return f"(uint{bits}_t)({name} >> 8)" if shift else f"(uint{bits}_t){name}"
 
     def set_reg(self, register, value):
         """32-bit writes clear the upper half, 16 and 8-bit ones keep the rest."""
         name, bits, shift = GPR[register]
         if bits == 64:
-            return f"ctx->{name} = {value};"
+            return f"{name} = {value};"
         if bits == 32:
-            return f"ctx->{name} = (uint32_t)({value});"
+            return f"{name} = (uint32_t)({value});"
         if shift:
-            return f"ctx->{name} = (ctx->{name} & ~0xff00ull) | (uint64_t)(uint8_t)({value}) << 8;"
-        return f"ctx->{name} = (ctx->{name} & ~{(1 << bits) - 1:#x}ull) | (uint{bits}_t)({value});"
+            return f"{name} = ({name} & ~0xff00ull) | (uint64_t)(uint8_t)({value}) << 8;"
+        return f"{name} = ({name} & ~{(1 << bits) - 1:#x}ull) | (uint{bits}_t)({value});"
 
     def address(self, ins):
         if ins.is_ip_rel_memory_operand:
@@ -124,7 +125,7 @@ class Translator:
     # Flags: only the ones somebody reads are computed
 
     def flags(self, **values):
-        return " ".join(f"ctx->{flag} = {value};" for flag, value in values.items() if flag in self.live)
+        return " ".join(f"{flag} = {value};" for flag, value in values.items() if flag in self.live)
 
     def result_flags(self, w, **others):
         return self.flags(zf="r == 0", sf=f"r >> {w - 1} & 1", pf="x64_parity((uint8_t)r)", **others)
@@ -143,18 +144,18 @@ class Translator:
     def go(self, target):
         """Leaves the function to an address known now."""
         if target in self.functions:
-            return f"f_{self.rva(target):x}(ctx); return;"
-        return f"x64_dispatch(ctx, ctx->image_base + {self.rva(target):#x}ull); return;"
+            return f"@leave f_{self.rva(target):x}(ctx); return;"
+        return f"@leave x64_dispatch(ctx, ctx->image_base + {self.rva(target):#x}ull); return;"
 
     def jump(self, ins):
         target = ins.near_branch_target
         if target not in self.inside:
             return self.go(target)
         spin = target <= ins.ip and not any(target <= call <= ins.ip for call in self.calls)
-        return ("X64_SPIN_POINT(ctx); " if spin else "") + f"goto L_{self.rva(target):x};"
+        return ("X64_SPIN_POINT(spins); " if spin else "") + f"goto L_{self.rva(target):x};"
 
     def trap(self, ins, what):
-        return f'x64_trap(ctx, ctx->image_base + {self.rva(ins.ip):#x}ull, "{what}");'
+        return f'@save x64_trap(ctx, ctx->image_base + {self.rva(ins.ip):#x}ull, "{what}");'
 
     # Translation
 
@@ -247,7 +248,7 @@ def push(t, ins):
     if ins.op0_kind == OpKind.REGISTER and ins.op0_register not in GPR:
         return None
     bits = -ins.stack_pointer_increment * 8
-    return f"{{ uint{bits}_t a = {t.get(ins, 0, bits)}; ctx->rsp -= {bits // 8}; X64_M{bits}(ctx->rsp) = a; }}"
+    return f"{{ uint{bits}_t a = {t.get(ins, 0, bits)}; rsp -= {bits // 8}; X64_M{bits}(rsp) = a; }}"
 
 
 @on(M.POP)
@@ -255,51 +256,60 @@ def pop(t, ins):
     if ins.op0_kind == OpKind.REGISTER and ins.op0_register not in GPR:
         return None
     size = ins.stack_pointer_increment  # an address with RSP and POP RSP itself see it already moved
-    return f"{{ uint{size * 8}_t a = X64_M{size * 8}(ctx->rsp); ctx->rsp += {size}; {t.put(ins, 0, 'a')} }}"
+    return f"{{ uint{size * 8}_t a = X64_M{size * 8}(rsp); rsp += {size}; {t.put(ins, 0, 'a')} }}"
 
 
 @on(M.LEAVE)
 def leave(t, ins):
     if ins.code != Code.LEAVEQ:
         return None
-    return "ctx->rsp = ctx->rbp + 8; ctx->rbp = X64_M64(ctx->rbp);"
+    return "rsp = rbp + 8; rbp = X64_M64(rbp);"
+
+
+GET_RFLAGS = ("(0x202 | cf | (uint64_t)pf << 2 | (uint64_t)zf << 6 | (uint64_t)sf << 7 | (uint64_t)ctx->df << 10 | "
+              "(uint64_t)of << 11)")
+
+
+def set_rflags(value):
+    return (f"{{ const uint64_t a = {value}; cf = a & 1; pf = a >> 2 & 1; zf = a >> 6 & 1; sf = a >> 7 & 1; "
+            "ctx->df = a >> 10 & 1; of = a >> 11 & 1; }")
 
 
 @on(M.PUSHFQ)
 def pushfq(t, ins):
-    return "ctx->rsp -= 8; X64_M64(ctx->rsp) = x64_get_rflags(ctx);"
+    return f"rsp -= 8; X64_M64(rsp) = {GET_RFLAGS};"
 
 
 @on(M.POPFQ)
 def popfq(t, ins):
-    return "x64_set_rflags(ctx, X64_M64(ctx->rsp)); ctx->rsp += 8;"
+    return set_rflags("X64_M64(rsp)") + " rsp += 8;"
 
 
 @on(M.LAHF)
 def lahf(t, ins):
-    return t.set_reg(Register.AH, "x64_get_rflags(ctx)")
+    return t.set_reg(Register.AH, GET_RFLAGS)
 
 
 @on(M.SAHF)
 def sahf(t, ins):
-    return "x64_set_rflags(ctx, (x64_get_rflags(ctx) & ~0xd5ull) | (ctx->rax >> 8 & 0xd5));"
+    return set_rflags(f"({GET_RFLAGS} & ~0xd5ull) | (rax >> 8 & 0xd5)")
 
 
 @on(M.CBW, M.CWDE, M.CDQE)
 def sign_extend_rax(t, ins):
     to, bits = {M.CBW: (Register.AX, 8), M.CWDE: (Register.EAX, 16), M.CDQE: (Register.RAX, 32)}[ins.mnemonic]
-    return t.set_reg(to, f"(uint64_t)(int64_t)(int{bits}_t)ctx->rax")
+    return t.set_reg(to, f"(uint64_t)(int64_t)(int{bits}_t)rax")
 
 
 @on(M.CWD, M.CDQ, M.CQO)
 def sign_to_rdx(t, ins):
     to, bits = {M.CWD: (Register.DX, 16), M.CDQ: (Register.EDX, 32), M.CQO: (Register.RDX, 64)}[ins.mnemonic]
-    return t.set_reg(to, f"(int{bits}_t)ctx->rax < 0 ? ~0ull : 0")
+    return t.set_reg(to, f"(int{bits}_t)rax < 0 ? ~0ull : 0")
 
 
 @on(M.CLC, M.STC, M.CMC, M.CLD, M.STD)
 def one_flag(t, ins):
-    return {M.CLC: "ctx->cf = 0;", M.STC: "ctx->cf = 1;", M.CMC: "ctx->cf ^= 1;", M.CLD: "ctx->df = 0;",
+    return {M.CLC: "cf = 0;", M.STC: "cf = 1;", M.CMC: "cf ^= 1;", M.CLD: "ctx->df = 0;",
             M.STD: "ctx->df = 1;"}[ins.mnemonic]
 
 
@@ -352,7 +362,7 @@ def with_carry(t, ins):
     else:
         line = f"r = (uint{w}_t)(a - b - c);"
         flags = t.sub_flags(w, cf="a < b || (c && a == b)")
-    return block(f"uint{w}_t a = (uint{w}_t)({a}), b = (uint{w}_t)({b}), r; const uint8_t c = ctx->cf; {line}",
+    return block(f"uint{w}_t a = (uint{w}_t)({a}), b = (uint{w}_t)({b}), r; const uint8_t c = cf; {line}",
                  t.put(ins, 0, "r"), flags)
 
 
@@ -404,7 +414,7 @@ def shift_block(t, ins, w, count, code, declare=""):
     """`code` changes r, n being the count; a count of 0 changes nothing, flags included."""
     start = f"uint{w}_t a = (uint{w}_t)({t.get(ins, 0)}), r = a;" + declare
     if count is None:
-        return block(start, f"const unsigned n = (uint8_t)ctx->rcx & {63 if w == 64 else 31};",
+        return block(start, f"const unsigned n = (uint8_t)rcx & {63 if w == 64 else 31};",
                      "if (n) {", *["    " + c for c in code if c], "}", t.put(ins, 0, "r"))
     if count == 0:
         return t.put(ins, 0, t.get(ins, 0))
@@ -449,7 +459,7 @@ def rotate_carry(t, ins):
         step = f"const uint8_t out = r & 1; r = (uint{w}_t)(r >> 1 | (uint{w}_t)c << {w - 1}); c = out;"
         of = f"(r >> {w - 1} ^ r >> {w - 2}) & 1"
     return shift_block(t, ins, w, count, [f"for (unsigned i = 0; i < n % {w + 1}; ++i) {{ {step} }}",
-                                          "ctx->cf = c;", t.flags(of=of)], " uint8_t c = ctx->cf;")
+                                          "cf = c;", t.flags(of=of)], " uint8_t c = cf;")
 
 
 @on(M.SHLD, M.SHRD)
@@ -562,7 +572,7 @@ def compare_exchange(t, ins):
 
 @on(M.CMPXCHG16B)
 def compare_exchange_16(t, ins):
-    return f"ctx->zf = (uint8_t)x64_cas128({atomic(t, ins, 128)}, &ctx->rax, &ctx->rdx, ctx->rbx, ctx->rcx);"
+    return f"zf = (uint8_t)x64_cas128({atomic(t, ins, 128)}, &rax, &rdx, rbx, rcx);"
 
 
 # Strings
@@ -578,32 +588,32 @@ def string(t, ins):
     rax = {64: Register.RAX, 32: Register.EAX, 16: Register.AX, 8: Register.AL}[w]
     repeat = ins.has_rep_prefix or ins.has_repne_prefix
     compare = kind in ("CMPS", "SCAS")
-    source, target = f"X64_M{w}(ctx->rsi)", f"X64_M{w}(ctx->rdi)"
+    source, target = f"X64_M{w}(rsi)", f"X64_M{w}(rdi)"
     move = {"MOVS": f"{target} = {source};", "STOS": f"{target} = {t.reg(rax)};", "LODS": t.set_reg(rax, source),
             "CMPS": f"a = {source}; b = {target};", "SCAS": f"a = {t.reg(rax)}; b = {target};"}[kind]
     if kind in ("MOVS", "CMPS", "LODS"):
-        move += " ctx->rsi += step;"
+        move += " rsi += step;"
     if kind != "LODS":
-        move += " ctx->rdi += step;"
+        move += " rdi += step;"
     start = f"const uint64_t step = ctx->df ? -{size}ull : {size};"
     if not compare:
         if not repeat:
             return block(start, move)
         lines = [start]
         if kind == "MOVS":  # one copy, unless it repeats a pattern by reading what it has just written
-            lines += [f"if (!ctx->df && ctx->rdi - ctx->rsi >= ctx->rcx * {size}) {{",
-                      f"    const uint64_t n = ctx->rcx * {size}; memmove((void *)(uintptr_t)ctx->rdi, (const void *)(uintptr_t)ctx->rsi, n);",
-                      "    ctx->rdi += n; ctx->rsi += n; ctx->rcx = 0;", "}"]
+            lines += [f"if (!ctx->df && rdi - rsi >= rcx * {size}) {{",
+                      f"    const uint64_t n = rcx * {size}; memmove((void *)(uintptr_t)rdi, (const void *)(uintptr_t)rsi, n);",
+                      "    rdi += n; rsi += n; rcx = 0;", "}"]
         elif name == "STOSB":
-            lines += ["if (!ctx->df) { memset((void *)(uintptr_t)ctx->rdi, (uint8_t)ctx->rax, ctx->rcx); "
-                      "ctx->rdi += ctx->rcx; ctx->rcx = 0; }"]
-        return block(*lines, f"for (; ctx->rcx; --ctx->rcx) {{ {move} }}")
+            lines += ["if (!ctx->df) { memset((void *)(uintptr_t)rdi, (uint8_t)rax, rcx); "
+                      "rdi += rcx; rcx = 0; }"]
+        return block(*lines, f"for (; rcx; --rcx) {{ {move} }}")
     flags = f"const uint{w}_t r = (uint{w}_t)(a - b); (void)r; {t.sub_flags(w)}"
     if not repeat:
         return block(start, f"uint{w}_t a, b; {move} {flags}")
     end = "a != b" if ins.has_repe_prefix else "a == b"
-    return block(start, "if (ctx->rcx) {", f"    uint{w}_t a, b;",  # a count of 0 changes nothing, flags included
-                 f"    do {{ {move} --ctx->rcx; }} while (ctx->rcx && !({end}));", f"    {flags}", "}")
+    return block(start, "if (rcx) {", f"    uint{w}_t a, b;",  # a count of 0 changes nothing, flags included
+                 f"    do {{ {move} --rcx; }} while (rcx && !({end}));", f"    {flags}", "}")
 
 
 # Control flow
@@ -618,35 +628,35 @@ def jmp(t, ins):
     if table:
         cases = " ".join(f"case {t.rva(a):#x}: goto L_{t.rva(a):x};" for a in sorted(set(table)) if a in t.inside)
         lines.append(f"switch (target - ctx->image_base) {{ {cases} }}")
-    return block(*lines, "x64_dispatch(ctx, target); return;")
+    return block(*lines, "@leave x64_dispatch(ctx, target); return;")
 
 
 @on(M.CALL)
 def call(t, ins):
     # What CALL pushes is a guest address, for the code that looks at it; RET does not use it
-    lines = [f"ctx->rsp -= 8; X64_M64(ctx->rsp) = ctx->image_base + {t.rva(ins.ip + ins.len):#x}ull;"]
+    lines = [f"rsp -= 8; X64_M64(rsp) = ctx->image_base + {t.rva(ins.ip + ins.len):#x}ull;"]
     if ins.flow_control == FlowControl.INDIRECT_CALL:
-        return block(f"const uint64_t target = {t.get(ins, 0, 64)};", *lines, "x64_dispatch(ctx, target);")
+        return block(f"const uint64_t target = {t.get(ins, 0, 64)};", *lines, "@save x64_dispatch(ctx, target); @load")
     target = ins.near_branch_target
     known = f"f_{t.rva(target):x}(ctx);" if target in t.functions else f"x64_dispatch(ctx, ctx->image_base + {t.rva(target):#x}ull);"
-    return lines + [known]
+    return lines + [f"@save {known} @load"]
 
 
 @on(M.RET)
 def ret(t, ins):
     extra = ins.immediate(0) if ins.op_count else 0
-    return f"ctx->rsp += {8 + extra}; return;"
+    return f"rsp += {8 + extra}; @leave return;"
 
 
 @on(M.JRCXZ, M.JECXZ)
 def jump_rcx(t, ins):
-    return f"if ({'ctx->rcx' if ins.mnemonic == M.JRCXZ else '(uint32_t)ctx->rcx'} == 0) {{ {t.jump(ins)} }}"
+    return f"if ({'rcx' if ins.mnemonic == M.JRCXZ else '(uint32_t)rcx'} == 0) {{ {t.jump(ins)} }}"
 
 
 @on(M.LOOP, M.LOOPE, M.LOOPNE)
 def loop(t, ins):
-    also = {M.LOOP: "", M.LOOPE: " && ctx->zf", M.LOOPNE: " && !ctx->zf"}[ins.mnemonic]
-    return f"if (--ctx->rcx != 0{also}) {{ {t.jump(ins)} }}"
+    also = {M.LOOP: "", M.LOOPE: " && zf", M.LOOPNE: " && !zf"}[ins.mnemonic]
+    return f"if (--rcx != 0{also}) {{ {t.jump(ins)} }}"
 
 
 def conditional(t, ins):

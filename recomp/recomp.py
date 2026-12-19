@@ -54,8 +54,8 @@ def check(image):
         for code in program.functions.values() for ins in code if ins.flow_control == FlowControl.INDIRECT_BRANCH)
     accesses = sum(1 for code in program.functions.values() for ins in code if ins.op_count and any(
         used.access not in order.NOT_AN_ACCESS for used in order.FACTORY.info(ins).used_memory()))
-    print(f"instruções com memória: {accesses}; barreiras: {sum(program.barriers.values())} "
-          f"({', '.join(f'{name} {count}' for name, count in sorted(program.barriers.items()))})")
+    print(f"instruções com memória: {accesses}; barreiras e " + ", ".join(
+        f"{name}: {count}" for name, count in sorted(program.barriers.items(), key=lambda item: item[0].islower())))
     print("Só conferência: relocações e imports não foram lidos, e funções que só aparecem neles ficam de fora.")
     for kind, count in sorted(jumps.items()):
         print(f"saltos indiretos {kind}: {count}")

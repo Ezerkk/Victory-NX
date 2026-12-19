@@ -16,7 +16,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Tradutor de x86-64 para C, comparado com a CPU do PC instrução por instrução
 - [x] O mesmo teste do tradutor passando no console
 - [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
-- [ ] Velocidade do código traduzido
+- [ ] Velocidade do código traduzido: registradores em variáveis, leituras ordenadas e vetores prontos no PC; falta medir no console
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
@@ -61,6 +61,8 @@ bash tests/run.sh
 pip install -r recomp/requirements.txt
 bash tests/recomp/build.sh
 ```
+
+Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando chama outra função ou termina ([recomp/registers.py](recomp/registers.py)).
 
 O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console.
 

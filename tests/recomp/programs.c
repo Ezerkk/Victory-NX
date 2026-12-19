@@ -364,3 +364,28 @@ PROGRAM order_receive(Mailbox *box, u64 count) {
     }
     return wrong;
 }
+
+/* Registers that a path changes and another gets from a call, before both meet: the translation keeps them in
+ * variables and must not give back an old value. It needs assembly, since C does not rely on what calls leave there. */
+__asm__(".text\n"
+        ".macro function name\n.globl \\name\n.hidden \\name\n.type \\name, @function\n.p2align 4\n\\name:\n.cfi_startproc\n.endm\n"
+        ".macro end name\n.cfi_endproc\n.size \\name, . - \\name\n.endm\n"
+        "function leave_in_registers\n lea 5(%rdi, %rdi, 2), %r8\n movq %r8, %xmm9\n vpermilps $0x1b, %xmm9, %xmm9\n"
+        " vinsertf128 $1, %xmm9, %ymm9, %ymm9\n ret\nend leave_in_registers\n"
+        "function take_from_registers\n vextractf128 $1, %ymm9, %xmm3\n movhlps %xmm3, %xmm3\n movq %xmm9, %rax\n movq %xmm3, %rdx\n"
+        " add %r8, %rax\n xor %rdx, %rax\n ret\nend take_from_registers\n"
+        "function meeting_paths\n test $1, %dil\n jz 1f\n mov %rdi, %r8\n vmovq %rdi, %xmm9\n jmp 2f\n"
+        "1: call leave_in_registers\n2: call take_from_registers\n ret\nend meeting_paths\n"
+        /* A jump to another function, with the flags and registers on their way */
+        "function carry_on\n setc %al\n movzbl %al, %eax\n add %r9, %rax\n ret\nend carry_on\n"
+        "function jump_away\n lea 1(%rsi), %r9\n cmp %rsi, %rdi\n jmp carry_on\nend jump_away\n");
+u64 meeting_paths(u64 value), jump_away(u64 a, u64 b);
+PROGRAM registers(u64 *out, u64 seed) {
+    u64 sum = 0;
+    for (int i = 0; i < 64; ++i) {
+        u64 a = next(&seed), b = next(&seed);
+        out[i] = meeting_paths(a);
+        sum += out[64 + i] = jump_away(a >> 1, b >> (a & 1));
+    }
+    return sum;
+}

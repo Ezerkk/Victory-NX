@@ -28,11 +28,11 @@ for test in event_flag offline imports; do compile "tests/test_$test.c" "test_$t
 # What is translated, or runs with it, has x86's arithmetic: no fused multiply-add, integers that wrap
 translated=(-fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Irecomp/runtime -Itests/recomp -Iout/recomp -Iout/recomp/programs)
 for source in out/recomp/cases*.c out/recomp/programs/*.c; do
-    compile "$source" "recomp_$(basename "${source%.c}")" "${translated[@]}" -Wno-unused-variable -Wno-unused-parameter
+    compile "$source" "recomp_$(basename "${source%.c}")" "${translated[@]}" -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-parameter
 done
 for source in recomp/runtime/x64ctx.c tests/recomp/runner.c; do compile "$source" "$(basename "${source%.c}")" "${translated[@]}"; done
 for source in out/recomp/unordered_*.c; do
-    compile "$source" "$(basename "${source%.c}")" "${translated[@]}" -DX64_UNORDERED -Wno-unused-variable -Wno-unused-parameter
+    compile "$source" "$(basename "${source%.c}")" "${translated[@]}" -DX64_UNORDERED -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-parameter
 done
 for test in recomp order; do compile "tests/recomp/test_$test.c" "test_$test" "${translated[@]}" "-Dmain=test_$test"; done
 for pid in "${pids[@]}"; do wait "$pid"; done
