@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Unit tests. CC picks the x86-64 compiler; with devkitA64 installed the sources are also compiled for the Switch.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+PY=${PYTHON:-python}
+DKP=${DEVKITPRO_DIR:-/c/devkitPro}
+# Without a compiler on the PATH, use the x86-64 GCC that comes with devkitPro's MSYS2.
+CC=${CC:-$(command -v clang || command -v gcc || echo "$DKP/msys2/usr/bin/gcc")}
+cc_path=$(dirname -- "$CC"):$PATH
+flags=(-std=c11 -O1 -g -Wall -Wextra -Werror)
+mkdir -p out/tests
+# Compilers outside MSYS2 cannot use its /tmp.
+TMP=$(cygpath -m "$PWD/out/tests" 2>/dev/null || echo "$PWD/out/tests"); export TMP TEMP=$TMP TMPDIR=$TMP
+"$PY" -I tests/test_check_repo.py
+for t in event_flag offline imports; do
+    PATH=$cc_path "$CC" "${flags[@]}" -o "out/tests/$t.exe" "tests/test_$t.c" src/*.c -pthread
+    PATH=$cc_path "./out/tests/$t.exe"
+done
+A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
+if [[ -x $A64 || -x $A64.exe ]]; then
+    for s in src/*.c; do
+        "$A64" -std=gnu11 -O2 -Wall -Wextra -Werror -march=armv8-a+crc+crypto -mtune=cortex-a57 -fPIE -D__SWITCH__ \
+            -c "$s" -o "out/tests/$(basename "${s%.c}").a64.o"
+    done
+    echo "switch: compila"
+else
+    echo "switch: devkitA64 nao encontrado, compilacao pulada"
+fi

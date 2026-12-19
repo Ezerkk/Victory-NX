@@ -1,0 +1,4 @@
+[submodule "external/ps4_core"]
+	path = external/ps4_core
+	url = https://github.com/HayatoG/ps4_core.git
+	ignore = dirty

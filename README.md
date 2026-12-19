@@ -1,0 +1,62 @@
+# Victory-Nx
+
+Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para o **Nintendo Switch** desbloqueado.
+
+> **Nenhum arquivo do jogo está aqui**, nem nada gerado a partir dele. Quando o port funcionar, cada pessoa vai gerar a própria versão no seu computador, com o dump do próprio console.
+
+## Estado
+
+Em desenvolvimento inicial. **Ainda não roda o jogo.**
+
+- [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
+- [x] As 47 funções que faltavam no PS4 Core, com testes
+- [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
+- [ ] Jogo rodando no PC, como referência
+- [ ] Tradução do código x86-64 para ARM64
+- [ ] Início no Switch
+- [ ] Vídeo com deko3d
+- [ ] Uma luta completa
+
+## Como vai funcionar
+
+O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processador ARM do Switch. Funções próprias substituem as bibliotecas do PS4, e os comandos de vídeo são convertidos para o deko3d. Não é um emulador.
+
+## Pastas
+
+| Pasta | Conteúdo |
+|---|---|
+| `src/` | Funções do sistema usadas no PC e no Switch |
+| `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
+| `external/ps4_core` | PS4 Core, como submódulo |
+| `tools/` | Bloqueio de arquivos do jogo |
+| `tests/` | Testes |
+
+## Desenvolver
+
+Depois de clonar, ative a verificação que impede enviar arquivos do jogo por engano:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Para testar, é preciso Python 3.12 ou mais novo e GCC ou Clang. Com o devkitPro instalado, o código também é compilado para o Switch.
+
+```sh
+bash tests/run.sh
+```
+
+### Versão de referência no PC
+
+Só para Windows por enquanto. Instale o [MSYS2](https://www.msys2.org/) com os pacotes listados em `external/ps4_core/port/packaging/windows/README.md`, mais `mingw-w64-clang-x86_64-freetype`, e indique a pasta em `MSYS2_ROOT`:
+
+```sh
+export MSYS2_ROOT=/c/msys64
+bash pc/build.sh        # compila o PS4 Core com as funções deste projeto
+bash pc/test_core.sh    # testes do PS4 Core; não usa arquivos do jogo, mas precisa de Vulkan
+```
+
+## Créditos e licença
+
+GPL-2.0-or-later ([LICENSE](LICENSE)). Este projeto se apoia no trabalho de KaueSantosOFC (OlympusPort), HayatoG (ps4_core e gr2_pc), FelipePrado0 (SpartanPort), deadinside28 e Supermedo (bloodborne_pc), danfromtico (mesa-switch) e do shadPS4 Emulator Project. A lista completa está em [docs/CREDITOS.md](docs/CREDITOS.md).
+
+J-Stars Victory VS+, PlayStation e Nintendo Switch são marcas dos respectivos donos, que não participam deste projeto nem o apoiam.

@@ -1,0 +1,34 @@
+# Créditos e licenças
+
+O que já foi reaproveitado:
+
+| Arquivo | Origem |
+|---|---|
+| `src/event_flag.c` | Adaptado de `port/src/runtime_tlg.c` do gr2_pc, de HayatoG |
+| `src/offline_services.c` | Códigos de erro, estruturas e ordem das chamadas conforme o shadPS4 |
+| `pc/core_hooks.c` | Escrito para os pontos de encaixe do ps4_core, de HayatoG |
+
+Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
+
+## Projetos de referência
+
+| Projeto | Autor | Licença | Commit lido | Uso previsto |
+|---|---|---|---|---|
+| [OlympusPort](https://github.com/KaueSantosOFC/OlympusPort) | KaueSantosOFC | GPL-2.0-or-later; componentes de terceiros têm licenças próprias | `738638b` | Base principal: tradutor x86 para C, runtime do Switch e vídeo em deko3d |
+| [shadPS4](https://github.com/shadps4-emu/shadPS4) | shadPS4 Emulator Project | GPL-2.0-or-later | `620a7e1` | Tradução de GPU e shaders; referência das funções do sistema |
+| [bloodborne_pc (bbport)](https://github.com/deadinside28/bloodborne_pc) | deadinside28 e contribuidores do bbport | GPL-2.0-or-later, com partes GPL-3.0-or-later e MIT | `0fc2921` | Runtime, modelo de memória da GPU, análise para ARM64 |
+| [SpartanPort](https://github.com/FelipePrado0/SpartanPort) | FelipePrado0 e contribuidores | GPL-2.0-or-later | `f341862` | Runtime e correções |
+| [ps4_core](https://github.com/HayatoG/ps4_core) | HayatoG | GPL-2.0-or-later | `404c589` | Base do runtime |
+| [gr2_pc](https://github.com/HayatoG/gr2_pc) | HayatoG | GPL-2.0-or-later (em `port/`) | `a2e69a1` | Event flags, ErrorDialog e NP |
+| [mesa-switch](https://github.com/danfromtico/mesa-switch) | danfromtico, Mesa Switch port contributors e autores do Mesa | MIT na parte do Horizon; outras licenças por componente | `4a04094` | Driver Vulkan NVK no Switch |
+| [J-Stars-Victory-VS-PC](https://github.com/krixsan/J-Stars-Victory-VS-PC) | krixsan | MIT (o repositório não traz código-fonte) | `690f8b9` | Só referência de comportamento |
+
+Linhagem: o ps4_core começou como cópia do gow3_pc, hoje SpartanPort, que deriva do port de Windows do bloodborne_pc feito por [Supermedo](https://github.com/Supermedo/bloodborne_pc), que por sua vez deriva do bbport de deadinside28. A camada de GPU de todos vem do shadPS4.
+
+O OlympusPort também deriva do SpartanPort e traz partes do [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked), de cuesta4 (GPL-2.0-or-later). Se algum desses trechos for aproveitado, cuesta4 também deve ser creditado. A lista completa de terceiros está no `THIRD_PARTY_NOTICES.md` do OlympusPort e deve acompanhar o que for copiado.
+
+O bbport pede que quem reutilizar seu código mantenha os avisos e o arquivo `NOTICE`, e informe a origem com link para o repositório.
+
+Ferramentas usadas na análise: Ghidra (Apache-2.0). Os nomes das funções vêm da lista pública de NIDs do shadPS4.
+
+Victory-Nx é um projeto não oficial. J-Stars Victory VS+, PlayStation e Nintendo Switch são marcas dos respectivos donos, que não participam nem apoiam este projeto.

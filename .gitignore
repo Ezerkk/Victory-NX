@@ -1,0 +1,35 @@
+# Nothing from the game, or generated from it, belongs here. tools/check_repo.py also checks the content.
+/out/
+/generated/
+/game/
+/dump/
+/shader_cache/
+eboot*
+boot-linked*
+keystone
+*.pkg
+*.cpk
+*.prx
+*.sprx
+*.sfo
+*.plt
+*.bin
+*.elf
+*.self
+*.mp4
+*.srd
+*.pcg
+*.vcg
+*.dksh
+*.spv
+*.nro
+*.nso
+*.nacp
+
+# Local
+*.o
+*.a
+*.exe
+*.log
+__pycache__/
+*.pyc
