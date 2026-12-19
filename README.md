@@ -16,7 +16,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Tradutor de x86-64 para C, comparado com a CPU do PC instrução por instrução
 - [x] O mesmo teste do tradutor passando no console
 - [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
-- [ ] Velocidade do código traduzido: registradores em variáveis, leituras ordenadas e vetores prontos no PC; falta medir no console
+- [x] Velocidade do código traduzido, primeira parte: registradores em variáveis, leituras ordenadas e vetores (2,2 vezes mais rápido no console)
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
