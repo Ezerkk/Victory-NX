@@ -12,7 +12,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] As 47 funções que faltavam no PS4 Core, com testes
 - [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
 - [x] Programa de teste no Switch: imagem com deko3d e testes das 47 funções funcionam no console
-- [x] Memória sob demanda escrita e testada no PC (falta confirmar no console)
+- [x] Memória sob demanda no Switch, testada no console
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código x86-64 para ARM64
 - [ ] Início do jogo no Switch
