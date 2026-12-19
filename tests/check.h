@@ -1,10 +1,20 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * A failed check ends the test: the process on the PC, only that test on the Switch, where all of them
+ * run inside one program (switch/main.c). */
 #ifndef VICTORY_CHECK_H
 #define VICTORY_CHECK_H
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __SWITCH__
+_Noreturn void check_failed(const char *file, int line, const char *what, long long got, long long want);
+#define TEST_TIMEOUT(seconds) ((void)0) /* switch/main.c watches the time */
+#else
+#define check_failed(file, line, what, got, want) \
+    (printf("%s:%d: %s = %#llx, esperado %#llx\n", file, line, what, (unsigned long long)(got), \
+            (unsigned long long)(want)), exit(1))
+#define TEST_TIMEOUT(seconds) alarm(seconds)
+#endif
 #define CHECK_EQ(got, want) do { long long g_ = (long long)(got), w_ = (long long)(want); \
-    if (g_ != w_) { printf("%s:%d: %s = %#llx, esperado %#llx\n", __FILE__, __LINE__, #got, (unsigned long long)g_, \
-                           (unsigned long long)w_); exit(1); } } while (0)
+    if (g_ != w_) check_failed(__FILE__, __LINE__, #got, g_, w_); } while (0)
 #define CHECK(cond) CHECK_EQ(!!(cond), 1)
 #endif

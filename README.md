@@ -11,10 +11,11 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
 - [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
+- [x] Programa de teste para o Switch compila: imagem com deko3d, medição de memória e testes (falta confirmar no console)
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código x86-64 para ARM64
-- [ ] Início no Switch
-- [ ] Vídeo com deko3d
+- [ ] Início do jogo no Switch
+- [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
 
 ## Como vai funcionar
@@ -27,6 +28,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 |---|---|
 | `src/` | Funções do sistema usadas no PC e no Switch |
 | `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
+| `switch/` | Programa de teste para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |
 | `tests/` | Testes |
@@ -44,6 +46,16 @@ Para testar, é preciso Python 3.12 ou mais novo e GCC ou Clang. Com o devkitPro
 ```sh
 bash tests/run.sh
 ```
+
+### Programa de teste no Switch
+
+Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`). Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
+
+```sh
+bash switch/build.sh    # gera out/switch/victory-nx.nro
+```
+
+Copie o `.nro` para a pasta `switch` do cartão SD. Para ter a memória completa, abra o hbmenu segurando R ao iniciar um jogo, e não pelo Álbum. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão.
 
 ### Versão de referência no PC
 

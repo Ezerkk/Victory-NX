@@ -17,6 +17,8 @@ for t in event_flag offline imports; do
     PATH=$cc_path "$CC" "${flags[@]}" -o "out/tests/$t.exe" "tests/test_$t.c" src/*.c -pthread
     PATH=$cc_path "./out/tests/$t.exe"
 done
+PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/page.exe tests/test_page.c switch/page.c
+PATH=$cc_path ./out/tests/page.exe
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
 if [[ -x $A64 || -x $A64.exe ]]; then
     for s in src/*.c; do

@@ -7,6 +7,7 @@ O que já foi reaproveitado:
 | `src/event_flag.c` | Adaptado de `port/src/runtime_tlg.c` do gr2_pc, de HayatoG |
 | `src/offline_services.c` | Códigos de erro, estruturas e ordem das chamadas conforme o shadPS4 |
 | `pc/core_hooks.c` | Escrito para os pontos de encaixe do ps4_core, de HayatoG |
+| `switch/graphics.c` | Sequência de início do deko3d conforme o exemplo `deko_basic` do [switch-examples](https://github.com/switchbrew/switch-examples), de fincs e contribuidores do devkitPro |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
 
@@ -28,6 +29,8 @@ Linhagem: o ps4_core começou como cópia do gow3_pc, hoje SpartanPort, que deri
 O OlympusPort também deriva do SpartanPort e traz partes do [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked), de cuesta4 (GPL-2.0-or-later). Se algum desses trechos for aproveitado, cuesta4 também deve ser creditado. A lista completa de terceiros está no `THIRD_PARTY_NOTICES.md` do OlympusPort e deve acompanhar o que for copiado.
 
 O bbport pede que quem reutilizar seu código mantenha os avisos e o arquivo `NOTICE`, e informe a origem com link para o repositório.
+
+O programa do Switch usa [devkitA64 e libnx](https://github.com/switchbrew/libnx) (ISC; a fonte da tela vem da libnx) e [deko3d](https://github.com/devkitPro/deko3d) (zlib), de fincs, Switchbrew e devkitPro.
 
 Ferramentas usadas na análise: Ghidra (Apache-2.0). Os nomes das funções vêm da lista pública de NIDs do shadPS4.
 

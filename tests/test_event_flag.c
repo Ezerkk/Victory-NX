@@ -14,7 +14,7 @@ static void *wait_thread(void *p) { Waiter *w = p; w->ret = ef_wait(w->f, w->pat
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
 int main(void) {
-    alarm(20); /* a lost wake-up fails the test instead of hanging it */
+    TEST_TIMEOUT(20); /* a lost wake-up fails the test instead of hanging it */
     VictoryEventFlag *f = NULL; uint64_t r = 0;
     /* bad arguments */
     CHECK_EQ(ef_create(NULL, "a", MULTI, 0, NULL), E(22));
