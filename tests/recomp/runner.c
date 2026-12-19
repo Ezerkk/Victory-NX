@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "runner.h"
+#include "x64image.h"
 #include "image.inc"
 
 #define PROGRAM(name) {#name, RVA_##name},
@@ -151,13 +152,13 @@ uint32_t recomp_hash(const Case *test, const X64Ctx *ctx) {
 
 /* Programs */
 
-size_t recomp_image_size(void) { return sizeof image_bytes; }
+static const uint8_t image_bytes[] = {
+#embed "programs/image.bin"
+};
+extern const X64Image x64_image;
 
-void recomp_load(uint8_t *image) {
-    memcpy(image, image_bytes, sizeof image_bytes);
-    for (size_t i = 0; image_relocations[i].place; ++i)
-        X64_M64(image + image_relocations[i].place) = (uint64_t)(uintptr_t)image + image_relocations[i].value;
-}
+size_t recomp_image_size(void) { return sizeof image_bytes; }
+void recomp_load(uint8_t *image) { x64_image_load(&x64_image, image, image_bytes, NULL, NULL); }
 
 uint64_t recomp_seed(int round) { seed((uint64_t)round); return next(); }
 

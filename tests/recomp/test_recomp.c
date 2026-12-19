@@ -18,8 +18,8 @@ static void (*volatile test_on_crash)(const char *what); /* here, the PC's own d
 #endif
 enum { MOST_REPORTED = 40 };
 
-static jmp_buf trapped;
-static const char *volatile trap_message;
+jmp_buf trapped; /* on the Switch, test_ps4.c also uses them */
+const char *volatile trap_message;
 void x64_trap(X64Ctx *ctx, uint64_t address, const char *what) {
     (void)ctx; (void)address;
     trap_message = what;

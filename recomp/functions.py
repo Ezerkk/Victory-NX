@@ -13,10 +13,11 @@ from iced_x86 import Decoder, FlowControl, Mnemonic, OpKind, RflagsBits
 import ehframe
 import jumptables
 import order
+import ps4
 import registers
+import simd
 from instructions import FLAGS, HANDLERS, IMMEDIATES, STOPS, Translator, shift, rotate, rotate_carry, double_shift, string
 
-PT_SCE_DYNLIBDATA, PT_SCE_RELRO = 0x61000000, 0x61000010
 FLOW = FlowControl
 GOTO = re.compile(r"goto L_([0-9a-f]+);")
 CONTINUES = {FLOW.NEXT, FLOW.CONDITIONAL_BRANCH, FLOW.CALL, FLOW.INDIRECT_CALL, FLOW.INTERRUPT}
@@ -34,25 +35,30 @@ class Image:
         self.constants = []         # [(start, end)] that nobody can write
         self.relocations = {}       # {place: rva written there, plus the address of the image}
         self.symbols = {}           # {name: rva}
+        self.entries = []           # functions known by other means
+        self.text = None            # [(start, end)] where functions known only by their address may be; None: anywhere
+        self.imports = []           # of ps4.py; number n is called at slots + n * ps4.SLOT
+        self.slots = 0
+        self.fixed = {}             # {place: rva always written there}: what the PLT jumps through
+        self.ps4 = None             # ps4.Linked, with the rest
 
     def executable(self, rva):
         return any(start <= rva < end for start, end in self.code)
 
     def constant(self, rva):
-        return any(start <= rva < end for start, end in self.constants)
+        return rva in self.fixed or any(start <= rva < end for start, end in self.constants)
 
     @classmethod
     def from_elf(cls, file, only_code=False):
         """`only_code`: to look at the instructions, without relocations nor symbols."""
         if file[:5] != b"\x7fELF\x02":
             raise ValueError("não é um ELF de 64 bits")
+        if ps4.is_ps4(file) and not only_code:
+            return cls.from_ps4([("programa", file)])
         headers, = struct.unpack_from("<Q", file, 0x20)
         count, = struct.unpack_from("<H", file, 0x38)
         segments = [struct.unpack_from("<IIQQQQQQ", file, headers + i * 56) for i in range(count)]
-        if any(s[0] == PT_SCE_DYNLIBDATA for s in segments) and not only_code:
-            raise ValueError("executável no formato do PS4: as relocações e os imports dele ainda não são lidos; "
-                             "use --check para só conferir as instruções")
-        loads = [s for s in segments if s[0] in (1, PT_SCE_RELRO)]
+        loads = [s for s in segments if s[0] in (ps4.PT_LOAD, ps4.PT_SCE_RELRO)]
         data = bytearray(max(s[3] + s[6] for s in loads))
         for _, _, offset, address, _, size, _, _ in loads:
             data[address:address + size] = file[offset:offset + size]
@@ -68,6 +74,30 @@ class Image:
                     break
                 entries[tag] = value
             image._read_dynamic(entries)
+        return image
+
+    @classmethod
+    def from_ps4(cls, files):
+        """`files`: [(name, bytes)], the program first and then the modules that go with it."""
+        linked, functions, code, constants, text = ps4.Linked(files), {}, [], [], []
+        for module, base in zip(linked.modules, linked.bases):
+            if module.unwind:
+                known = {base + start: size for start, size in
+                         ehframe.function_ranges(bytes(module.data), module.unwind.address, 0, 0).items()}
+                functions.update(known)
+                if known:  # the constants are in the same segment, after the code: many addresses are of them
+                    text.append((min(known), max(start + size for start, size in known.items())))
+            for s in module.loads:
+                if s.flags & 1:
+                    code.append((base + s.address, base + s.address + s.file_size))
+                if not s.flags & 2 or s.type == ps4.PT_SCE_RELRO:
+                    constants.append((base + s.address, base + s.address + s.size))
+        image = cls(bytes(linked.data), code, functions)
+        image.constants, image.text, image.ps4 = constants, text, linked
+        image.relocations, image.symbols, image.fixed = linked.relocations, linked.symbols, linked.fixed
+        image.imports, image.slots = linked.imports, linked.slots
+        image.entries = sorted(linked.functions) + [base + address for module, base in zip(linked.modules, linked.bases)
+                                                    for address in (module.entry or None, module.start, module.stop) if address is not None]
         return image
 
     def _read_dynamic(self, entries):
@@ -98,16 +128,30 @@ class Program:
         self._starts = sorted(image.functions)
         # Functions without unwind information are known by who calls them or keeps their address
         work = list(image.functions) + [a for a in image.symbols.values() if image.executable(a)]
-        work += [a for a in image.relocations.values() if image.executable(a) and not self._inside_known(a)]
+        self._add(work + image.entries)
+        self.refused = 0  # addresses that the image keeps and that are not of functions
+        for start in sorted(set(image.relocations.values())):
+            if start in self.functions or not image.executable(start) or self._inside_known(start):
+                continue
+            if image.text is None or any(low <= start < high for low, high in image.text):
+                _, targets, sound = self._decode(start)
+                if sound and not any(self._inside_known(a) or not image.executable(a) for a in targets):
+                    self._add([start])
+                    continue
+            self.refused += 1
+        slots = [image.slots + n * ps4.SLOT for n in range(len(image.imports))]
+        self.translator.functions = {*self.functions, *slots}
+        self.translator.fixed = image.fixed
+
+    def _add(self, work):
         while work:
             start = work.pop()
-            if start in self.functions or not image.executable(start):
+            if start in self.functions or not self.image.executable(start):
                 continue
-            if start not in image.functions:
+            if start not in self.image.functions:
                 bisect.insort(self._starts, start)
-            self.functions[start], targets = self._decode(start)
+            self.functions[start], targets, _ = self._decode(start)
             work += targets
-        self.translator.functions = set(self.functions)
 
     def _inside_known(self, address):
         i = bisect.bisect_right(self._starts, address) - 1
@@ -120,15 +164,18 @@ class Program:
         return min([end for begin, end in self.image.code if begin <= start < end] + self._starts[i:i + 1])
 
     def _decode(self, start):
-        """Follows the code from the first instruction: what is between functions, or data, is never read."""
+        """Follows the code from the first instruction: what is between functions, or data, is never read. Returns the
+        instructions, the functions they go to, and whether it all looks like code."""
         end, data = self._end(start), self.image.data
-        found, targets, work = {}, [], [start]
+        found, targets, work, sound = {}, [], [start], True
         while work:
             ip = work.pop()
             while ip not in found and start <= ip < end:
                 ins = next(iter(Decoder(64, data[ip:ip + 15], ip=ip)), None)
                 if ins is None or ins.is_invalid:
+                    sound = False
                     break
+                sound &= ins.mnemonic in HANDLERS or ins.mnemonic in simd.HANDLERS
                 found[ip] = ins
                 flow = ins.flow_control
                 if flow == FLOW.CALL:
@@ -145,7 +192,8 @@ class Program:
                 if flow not in CONTINUES or ins.mnemonic in STOPS:
                     break
                 ip += ins.len
-        return [found[k] for k in sorted(found)], targets
+            sound &= start <= ip < end
+        return [found[k] for k in sorted(found)], targets, sound
 
     def translate(self, start):
         """The C function f_<rva>."""
@@ -178,7 +226,7 @@ class Program:
             bodies.insert(0, [f"goto L_{start:x};"])
             following = [[index[start] + 1], *([k + 1 for k in targets] for targets in following)]
             labels = {k + 1: label for k, label in labels.items()}
-        return registers.function(f"f_{start:x}", bodies, following, labels)
+        return registers.function(f"{t.prefix}f_{start:x}", bodies, following, labels)
 
 
 def flag_names(bits):

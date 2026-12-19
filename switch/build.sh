@@ -26,15 +26,17 @@ compile() { # source, name, more flags
 for source in switch/*.c switch/*.S src/*.c; do compile "$source" "$(basename "${source%.*}")"; done
 for test in event_flag offline imports; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
 # What is translated, or runs with it, has x86's arithmetic: no fused multiply-add, integers that wrap
-translated=(-fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Irecomp/runtime -Itests/recomp -Iout/recomp -Iout/recomp/programs)
-for source in out/recomp/cases*.c out/recomp/programs/*.c; do
-    compile "$source" "recomp_$(basename "${source%.c}")" "${translated[@]}" -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-parameter
+translated=(-fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Irecomp/runtime -Itests/recomp -Iout/recomp --embed-dir=out/recomp)
+for source in out/recomp/cases*.c out/recomp/{programs,ps4}/*.c; do
+    folder=$(dirname "$source")
+    compile "$source" "$(basename "$folder")_$(basename "${source%.c}")" "${translated[@]}" -I"$folder" -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-parameter
 done
-for source in recomp/runtime/x64ctx.c tests/recomp/runner.c; do compile "$source" "$(basename "${source%.c}")" "${translated[@]}"; done
+for source in recomp/runtime/*.c tests/recomp/ps4_{program,module}.c; do compile "$source" "$(basename "${source%.c}")" "${translated[@]}"; done
+compile tests/recomp/runner.c runner "${translated[@]}" -Iout/recomp/programs
 for source in out/recomp/unordered_*.c; do
     compile "$source" "$(basename "${source%.c}")" "${translated[@]}" -DX64_UNORDERED -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-parameter
 done
-for test in recomp order; do compile "tests/recomp/test_$test.c" "test_$test" "${translated[@]}" "-Dmain=test_$test"; done
+for test in recomp order ps4; do compile "tests/recomp/test_$test.c" "test_$test" "${translated[@]}" "-Dmain=test_$test"; done
 for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.

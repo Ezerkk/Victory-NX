@@ -34,23 +34,38 @@ for source in "$out"/programs/{functions_*.c,functions.h,table.c}; do
     sed -E 's/\bf_([0-9a-f]+)/u_\1/g; s/x64_functions/x64_unordered_functions/; s/x64_function_count/x64_unordered_function_count/; s/"functions.h"/"unordered_functions.h"/' \
         "$source" > "$out/unordered_$name"
 done
-"$PY" tests/recomp/test_reader.py "$out/programs.so"
-"$PY" tests/recomp/test_order.py
-"$PY" tests/recomp/test_registers.py
-"$PY" tests/recomp/forms.py "$out"
+pids=()
+"$PY" tests/recomp/test_order.py & pids+=($!)
+"$PY" tests/recomp/test_registers.py & pids+=($!)
+"$PY" tests/recomp/forms.py "$out" & pids+=($!)
+for pid in "${pids[@]}"; do wait "$pid"; done
+
+# A program and a module in the PS4's format, with a system that only test_ps4.c knows
+guest=(--target=x86_64-unknown-linux-gnu -march=btver2 -std=c23 -O2 -ffreestanding -fPIC -fvisibility=hidden -fasynchronous-unwind-tables
+       -ffp-contract=off -Wall -Wextra -Werror -DGUEST)
+link=(ld.lld -m elf_x86_64 --eh-frame-hdr --hash-style=sysv -z relro)
+clang "${guest[@]}" -fvisibility=default -c tests/recomp/ps4_host.c -o "$out/ps4_host.o"
+for part in module program; do clang "${guest[@]}" -c "tests/recomp/ps4_$part.c" -o "$out/ps4_$part.o"; done
+"${link[@]}" -shared -o "$out/ps4_host.so" "$out/ps4_host.o"
+"${link[@]}" -shared -z defs -init=module_start -o "$out/ps4_module.so" "$out/ps4_module.o" "$out/ps4_host.so"
+"${link[@]}" -pie --export-dynamic -e guest_start -o "$out/ps4_program.so" "$out/ps4_program.o" "$out/ps4_module.so" "$out/ps4_host.so"
+"$PY" tests/recomp/make_ps4.py "$out/ps4_module.so" "$out/ps4_module.elf" --name module --module --import "host=$out/ps4_host.so"
+"$PY" tests/recomp/make_ps4.py "$out/ps4_program.so" "$out/ps4_program.elf" --name program --program \
+    --import "host=$out/ps4_host.so" --import "module=$out/ps4_module.so" --header "$out/ps4_names.h"
+"$PY" recomp/recomp.py "$out/ps4_program.elf" "$out/ps4" --with "$out/ps4_module.elf" --name ps4
 
 flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wall -Wextra -Werror
-       -Irecomp/runtime -Itests/recomp -I"$out/programs" -I"$out")
+       -Wno-c23-extensions "--embed-dir=$out" -Irecomp/runtime -Itests/recomp -I"$out/programs" -I"$out")
 generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-self-assign -Wno-unused-parameter)
 pids=() shared=()
 compile() { # source, more flags
-    local object; object=$out/$(basename "${1%.c}").o
+    local object; object=$out/$(basename "$(dirname "$1")")_$(basename "${1%.c}").o
     shared+=("$object")
     clang "${flags[@]}" "${@:2}" -c "$1" -o "$object" & pids+=($!)
 }
 for source in "$out"/cases*.c "$out"/programs/*.c; do compile "$source" "${generated[@]}"; done
 for source in "$out"/unordered_*.c; do compile "$source" "${generated[@]}" -DX64_UNORDERED; done
-for source in recomp/runtime/x64ctx.c tests/recomp/runner.c; do compile "$source"; done
+for source in recomp/runtime/x64ctx.c recomp/runtime/x64image.c tests/recomp/runner.c; do compile "$source"; done
 clang "${flags[@]}" -c tests/recomp/native.c -o "$out/native.o" & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
 clang -o "$out/native.exe" "$out/native.o" "${shared[@]}" -lm -pthread
@@ -63,6 +78,12 @@ clang "${flags[@]}" -o "$out/test_recomp.exe" tests/recomp/test_recomp.c "${shar
 static=(); [[ $OSTYPE == msys* || $OSTYPE == cygwin* ]] && static=(-static)
 clang "${flags[@]}" "${static[@]}" -o "$out/test_order.exe" tests/recomp/test_order.c "${shared[@]}" -lm -pthread
 "./$out/test_order.exe"
+for source in "$out"/ps4/*.c; do clang "${flags[@]}" "${generated[@]}" -I"$out/ps4" -c "$source" -o "$out/ps4_$(basename "${source%.c}").o" & pids+=($!); done
+for pid in "${pids[@]}"; do wait "$pid"; done
+clang "${flags[@]}" -o "$out/test_ps4.exe" tests/recomp/test_ps4.c tests/recomp/ps4_{program,module}.c "$out"/ps4_{functions_*,table,image}.o \
+    "$out"/runtime_*.o -lm -pthread
+"./$out/test_ps4.exe"
+"$PY" tests/recomp/test_reader.py "$out"
 
 # The barriers: every access of the programs is watched
 watched=()
@@ -75,5 +96,5 @@ for source in "$out"/programs/functions_*.c; do
 done
 clang "${flags[@]}" -c tests/recomp/order_watch.c -o "$out/order_watch.o" & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
-clang -o "$out/order_watch.exe" "$out/order_watch.o" "${watched[@]}" "$out/table.o" "$out/x64ctx.o" "$out/runner.o" -lm -pthread
+clang -o "$out/order_watch.exe" "$out/order_watch.o" "${watched[@]}" "$out"/programs_{table,image}.o "$out"/runtime_*.o "$out/recomp_runner.o" -lm -pthread
 "./$out/order_watch.exe"

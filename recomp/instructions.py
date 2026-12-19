@@ -54,6 +54,8 @@ class Translator:
         self.functions = set()    # addresses of the functions that exist: direct calls
         self.inside = set()       # addresses of the instructions of this function
         self.calls = []           # and of its calls
+        self.fixed = {}           # {address of a pointer: what is always in it}: the PLT's, to other modules
+        self.prefix = ""          # of the names of the C functions
         self.jump_tables = {}     # address of an indirect jump: its targets
         self.live = set(FLAGS)    # flags that someone reads after this instruction
         self.missing = {}         # mnemonic: how many were not translated
@@ -144,8 +146,12 @@ class Translator:
     def go(self, target):
         """Leaves the function to an address known now."""
         if target in self.functions:
-            return f"@leave f_{self.rva(target):x}(ctx); return;"
+            return f"@leave {self.prefix}f_{self.rva(target):x}(ctx); return;"
         return f"@leave x64_dispatch(ctx, ctx->image_base + {self.rva(target):#x}ull); return;"
+
+    def pointed(self, ins):
+        """Where a jump or call through memory always goes, or None."""
+        return self.fixed.get(ins.ip_rel_memory_address) if ins.is_ip_rel_memory_operand else None
 
     def jump(self, ins):
         target = ins.near_branch_target
@@ -622,6 +628,8 @@ def string(t, ins):
 def jmp(t, ins):
     if ins.flow_control == FlowControl.UNCONDITIONAL_BRANCH:
         return t.jump(ins)
+    if t.pointed(ins) is not None:
+        return t.go(t.pointed(ins))
     target = t.get(ins, 0, 64)
     table = t.jump_tables.get(ins.ip)
     lines = [f"const uint64_t target = {target};"]
@@ -635,10 +643,12 @@ def jmp(t, ins):
 def call(t, ins):
     # What CALL pushes is a guest address, for the code that looks at it; RET does not use it
     lines = [f"rsp -= 8; X64_M64(rsp) = ctx->image_base + {t.rva(ins.ip + ins.len):#x}ull;"]
-    if ins.flow_control == FlowControl.INDIRECT_CALL:
+    target = t.pointed(ins)
+    if ins.flow_control == FlowControl.INDIRECT_CALL and target is None:
         return block(f"const uint64_t target = {t.get(ins, 0, 64)};", *lines, "@save x64_dispatch(ctx, target); @load")
-    target = ins.near_branch_target
-    known = f"f_{t.rva(target):x}(ctx);" if target in t.functions else f"x64_dispatch(ctx, ctx->image_base + {t.rva(target):#x}ull);"
+    if target is None:
+        target = ins.near_branch_target
+    known = f"{t.prefix}f_{t.rva(target):x}(ctx);" if target in t.functions else f"x64_dispatch(ctx, ctx->image_base + {t.rva(target):#x}ull);"
     return lines + [f"@save {known} @load"]
 
 

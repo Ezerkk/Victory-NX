@@ -1,32 +1,130 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""recomp.py with a file that says it is of the PS4: refused, unless it is only to check. test_reader.py PROGRAMS.so"""
+"""The reader of the PS4's format with files that are wrong: each one is refused and says why. test_reader.py FOLDER
+(with the files of build.sh)"""
+import random
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-RECOMP = Path(__file__).resolve().parents[2] / "recomp/recomp.py"
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "recomp"))
+import ps4
+
+PROGRAM, MODULE = ((Path(sys.argv[1]) / name).read_bytes() for name in ("ps4_program.elf", "ps4_module.elf"))
+PT_SCE_DYNLIBDATA, RELA, RELASZ, STRSZ, SYMTABSZ, IMPORT_LIB = 0x61000000, 0x6100002f, 0x61000031, 0x61000037, 0x6100003f, 0x61000015
+
+
+def segment(data, kind):
+    """Where its header is, and its place in the file."""
+    headers, = struct.unpack_from("<Q", data, 32)
+    count, = struct.unpack_from("<H", data, 56)
+    at = next(headers + i * 56 for i in range(count) if struct.unpack_from("<I", data, headers + i * 56)[0] == kind)
+    return at, struct.unpack_from("<Q", data, at + 8)[0]
+
+
+def tag(data, wanted):
+    """Where its value is."""
+    at = segment(data, 2)[1]
+    while struct.unpack_from("<Q", data, at)[0] != wanted:
+        at += 16
+    return at + 8
+
+
+def changed(data, at, value, form="<Q"):
+    data = bytearray(data)
+    struct.pack_into(form, data, at, value)
+    return bytes(data)
+
+
+def first_relocation(data, kind):
+    at = segment(data, PT_SCE_DYNLIBDATA)[1] + struct.unpack_from("<Q", data, tag(data, RELA))[0]
+    while struct.unpack_from("<I", data, at + 8)[0] != kind:
+        at += 24
+    return at
+
+
+def refused(files, *words):
+    try:
+        ps4.Linked(files)
+    except ValueError as problem:
+        assert all(word in str(problem) for word in words), (words, str(problem))
+    else:
+        raise AssertionError(f"aceito: {words}")
+
+
+def alone(data, *words):
+    refused([("x", data)], *words)
+
+
+both = [("program", PROGRAM), ("module", MODULE)]
+linked = ps4.Linked(both)
+assert [i.name.split("#")[1] for i in linked.imports].count("host") == len(linked.imports) - 7, [i.name for i in linked.imports]
+assert all((i.guest is not None) == i.name.endswith("#module") for i in linked.imports)
+assert linked.bases == [0, ps4.MODULE_ALIGN] and linked.modules[0].needed == ["host.prx", "module.prx"]
+
+alone(b"O\x15=\x1d" + bytes(100), "SELF")
+alone(b"MZ" + bytes(100), "não é um ELF")
+alone(changed(MODULE, 16, 3, "<H"), "nem um módulo do PS4")
+no_relative = changed(changed(MODULE, tag(MODULE, RELASZ), 0), 16, 0xfe00, "<H")
+alone(no_relative, "endereço fixo")
+alone(MODULE[:200], "lista de segmentos", "passa do fim")
+alone(MODULE[:-40], "tabelas do PS4", "passa do fim")
+alone(changed(MODULE, segment(MODULE, 2)[0], 0, "<I"), "sem tabela dinâmica")
+alone(changed(MODULE, segment(MODULE, 1)[0] + 40, 1 << 40), "ocuparia")
+alone(changed(MODULE, segment(MODULE, 1)[0] + 40, 1), "mais bytes no arquivo")
+alone(changed(MODULE, tag(MODULE, RELA), 1 << 32), "relocações", "passa do fim")
+alone(changed(MODULE, tag(MODULE, RELASZ), 25), "relocações: tamanho")
+alone(changed(MODULE, tag(MODULE, STRSZ), 10), "nome", "passa do fim")
+alone(changed(MODULE, tag(MODULE, SYMTABSZ), 48), "símbolo", "não existe")
+alone(changed(MODULE, tag(MODULE, IMPORT_LIB) + 6, 50, "<H"), "biblioteca ou módulo")
+relative = first_relocation(MODULE, 8)
+alone(changed(MODULE, relative, 0x5000), "fora da memória")
+alone(changed(MODULE, relative, 0x2000), "fora da memória")  # between two segments
+alone(changed(MODULE, relative + 16, 1 << 33), "para fora da imagem")
+alone(changed(MODULE, relative + 8, 5, "<I"), "COPY", "ainda não é feita")
+alone(changed(MODULE, relative + 8, 77, "<I"), "relocação 77")
+alone(changed(MODULE, segment(MODULE, 7)[0], 0, "<I"), "variável de thread")
+alone(PROGRAM, "variável de thread de outro módulo")
+refused([both[0], ("outro.prx", MODULE[:-40])], "outro.prx: tabelas do PS4")
+
+# Damaged anywhere in its tables: refused or read, but never anything else
+random.seed(1)
+places = [(*segment(MODULE, 1)[:1], 560)] + [(segment(MODULE, kind)[1], struct.unpack_from("<Q", MODULE, segment(MODULE, kind)[0] + 32)[0])
+                                            for kind in (2, PT_SCE_DYNLIBDATA)]
+said_no = 0
+for _ in range(3000):
+    start, size = random.choice(places)
+    data = bytearray(MODULE)
+    for _ in range(random.choice((1, 1, 4))):
+        data[start + random.randrange(size)] = random.choice((0, 1, 0x7f, 0x80, 0xff, random.randrange(256)))
+    try:
+        ps4.Linked([both[0], ("module", bytes(data))])
+    except ValueError:
+        said_no += 1
+assert 500 < said_no < 3000, said_no
 
 
 def run(*arguments):
-    done = subprocess.run([sys.executable, RECOMP, *arguments], capture_output=True, encoding="utf-8")
+    done = subprocess.run([sys.executable, ROOT / "recomp/recomp.py", *arguments], capture_output=True, encoding="utf-8")
+    assert "Traceback" not in done.stderr, done.stderr
     return done.returncode, done.stdout + done.stderr
 
 
-data = bytearray(Path(sys.argv[1]).read_bytes())
-headers, = struct.unpack_from("<Q", data, 0x20)
-count, = struct.unpack_from("<H", data, 0x38)
-stack = next(headers + i * 56 for i in range(count) if struct.unpack_from("<I", data, headers + i * 56)[0] == 0x6474e551)
-struct.pack_into("<I", data, stack, 0x61000000)  # the segment with the PS4's own tables; here, an empty one
 with tempfile.TemporaryDirectory() as folder:
-    file, output = Path(folder) / "ps4.elf", Path(folder) / "c"
-    file.write_bytes(data)
-    code, text = run(file, output)
-    assert code and "formato do PS4" in text and "Traceback" not in text and not output.exists(), text
-    code, text = run(file, "--check")
-    assert code == 0 and " 0 sem tradução" in text and "com tabela: 2" in text, text
-    code, text = run(file)
-    assert code == 2, text
-print("leitor: ok")
+    folder = Path(folder)
+    program, module, broken, output = (folder / name for name in ("program.elf", "module.elf", "broken.elf", "c"))
+    program.write_bytes(PROGRAM), module.write_bytes(MODULE), broken.write_bytes(changed(MODULE, relative + 8, 5, "<I"))
+    code, text = run(program, "--check", "--with", module)
+    for wanted in (" 0 sem tradução", "module.elf: módulo do PS4 em 0x10000", "TPOFF64: 1", "imports: 15 (7 de um dos módulos, 3 de dados)",
+                   "imports do sistema: host: 8", "segmento 0x61000000", "0x6100000f (2 vezes)",
+                   "não são de funções: 1\n"):
+        assert code == 0 and wanted in text, (wanted, text)
+    code, text = run(broken, output)
+    assert code and "ainda não é feita" in text and not output.exists(), text
+    code, text = run(broken, "--check")  # the instructions do not depend on it
+    assert code == 0 and "Só as instruções" in text and " 0 sem tradução" in text, text
+    assert run(program, output, "--name", "1x")[0] == 2 and run(program)[0] == 2
+print(f"leitor: ok, {said_no} de 3000 arquivos estragados recusados")

@@ -41,6 +41,7 @@ int test_imports(void);
 int test_demand(void); /* test_demand.c, here */
 int test_recomp(void); /* tests/recomp */
 int test_order(void); /* tests/recomp */
+int test_ps4(void); /* tests/recomp */
 int test_crash(void); /* test_crash.c, here */
 enum { WAITING, RUNNING, PASSED, FAILED };
 static struct { const char *name; int (*run)(void); atomic_int state; char message[128]; } tests[] = {
@@ -50,6 +51,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Memória sob demanda", test_demand, WAITING, ""},
     {"Tradutor de x86-64", test_recomp, WAITING, ""},
     {"Ordem da memória entre núcleos", test_order, WAITING, ""},
+    {"Executável no formato do PS4", test_ps4, WAITING, ""},
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };

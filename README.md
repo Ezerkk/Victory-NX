@@ -17,6 +17,8 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] O mesmo teste do tradutor passando no console
 - [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
 - [x] Velocidade do código traduzido, primeira parte: registradores em variáveis, leituras ordenadas e vetores (2,2 vezes mais rápido no console)
+- [x] Leitura do formato de executável do PS4 (relocações, imports, módulos e variáveis de thread), testada no PC com um programa feito para isso
+- [ ] O mesmo teste do formato do PS4 no console
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
@@ -66,7 +68,15 @@ Cada função traduzida guarda os registradores em variáveis, que o compilador 
 
 O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console.
 
-Com `--check` no lugar da pasta de saída, o tradutor só lista o que há no programa, sem gerar código. O formato de executável do PS4 só é aceito assim por enquanto.
+Um programa do PS4 entra já como ELF legível, com os módulos que vão junto dele ([recomp/ps4.py](recomp/ps4.py)):
+
+```sh
+python recomp/recomp.py PROGRAMA.elf PASTA --with MODULO.elf --name NOME
+```
+
+Cada função que o programa importa do sistema vira um lugar na imagem, e quem a carrega diz qual função nativa fica atrás dele ([recomp/runtime/x64image.h](recomp/runtime/x64image.h)). O teste monta um programa e um módulo nesse formato, com nomes inventados, e compara as respostas com as do mesmo código compilado direto.
+
+Com `--check` no lugar da pasta de saída, o tradutor só lista o que há no programa, sem gerar código.
 
 O resultado da tradução de um jogo é derivado do jogo: não publique.
 
