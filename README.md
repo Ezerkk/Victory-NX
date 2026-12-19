@@ -17,8 +17,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] O mesmo teste do tradutor passando no console
 - [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
 - [x] Velocidade do código traduzido, primeira parte: registradores em variáveis, leituras ordenadas e vetores (2,2 vezes mais rápido no console)
-- [x] Leitura do formato de executável do PS4 (relocações, imports, módulos e variáveis de thread), testada no PC com um programa feito para isso
-- [ ] O mesmo teste do formato do PS4 no console
+- [x] Leitura do formato de executável do PS4 (relocações, imports, módulos e variáveis de thread), testada no PC e no console com um programa feito para isso
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
