@@ -154,6 +154,8 @@ int main(int count, char **arguments) {
     uint8_t *code = executable(recomp_image_size() + 4096);
     if (!expected || !code) { printf("uso: native expected.inc\n"); return 1; }
     int bad_cases = 0, bad_programs = 0;
+    /* NaN + NaN gives either of them: as two floats these are the same, and only one looks like a NaN as a double */
+    if (recomp_vector(0x7ff00000ffffffff, ANY_NAN32) != recomp_vector(0x7fefffffffffffff, ANY_NAN32)) { printf("recomp_vector: NaN\n"); return 1; }
     fprintf(expected, "static const uint32_t expected_cases[] = {");
     for (int i = 0; i < case_count; ++i, fprintf(expected, "\n")) bad_cases += run_case(i, code, expected);
     fprintf(expected, "};\nstatic const uint64_t expected_programs[] = {");

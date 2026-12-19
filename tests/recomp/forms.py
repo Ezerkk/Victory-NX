@@ -236,8 +236,9 @@ def case(raw, factory):
     plain = name[1:] if name[0] == "V" else name
     approximate = plain in APPROXIMATE
     nan = ins.mnemonic in simd.HANDLERS and plain.startswith(NAN_MAKERS) and not plain.endswith(("SI", "DQ"))
+    compare = 3 if approximate else 0 if not nan else 2 if plain.endswith(("PD", "SD")) else 1  # of runner.h
     row = (f'{{"{integer.CODE[ins.code]}: {ins}", {{{",".join(map(str, raw))}}}, {len(raw)}, {{}}, {pointers:#x}, {pointers & ~written:#x}, '
-           f"{small:#x}, {ALL_FLAGS & ~undefined:#x}, {prepare}, {argument}, {displacement}, {2 if approximate else int(nan)}}}")
+           f"{small:#x}, {ALL_FLAGS & ~undefined:#x}, {prepare}, {argument}, {displacement}, {compare}}}")
     return row, body
 
 

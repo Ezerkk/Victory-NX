@@ -124,7 +124,7 @@ void recomp_prepare(const Case *test, int number, int round, X64Ctx *ctx) {
 
 uint64_t recomp_vector(uint64_t lane, int compare) {
     if (compare == EXACT) return lane;
-    if ((lane & 0x7ff0000000000000) == 0x7ff0000000000000 && lane << 12) return 0x7ff8000000000000;
+    if (compare == ANY_NAN64) return (lane & 0x7ff0000000000000) == 0x7ff0000000000000 && lane << 12 ? 0x7ff8000000000000 : lane;
     for (int shift = 0; shift < 64; shift += 32) {
         const uint32_t half = (uint32_t)(lane >> shift);
         if ((half & 0x7f800000) == 0x7f800000 && half << 9) lane = (lane & ~(0xffffffffull << shift)) | 0x7fc00000ull << shift;

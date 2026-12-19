@@ -6,7 +6,7 @@
 
 enum { ROUNDS = 24, MEMORY_SIZE = 1024, MEMORY_MIDDLE = MEMORY_SIZE / 2, STACK_SIZE = 1 << 16, PROGRAM_OUTPUT = 4096, PROGRAM_ROUNDS = 8 };
 enum { PREPARE_NONE, PREPARE_COUNT, PREPARE_REPEAT, PREPARE_ALIGNED, PREPARE_DIVIDE, PREPARE_DIVIDE_SIGNED };
-enum { EXACT, ANY_NAN, APPROXIMATE };
+enum { EXACT, ANY_NAN32, ANY_NAN64, APPROXIMATE };
 
 typedef struct {
     const char *name;
@@ -19,7 +19,7 @@ typedef struct {
     uint16_t flags;        /* the ones with a defined result */
     uint8_t prepare, argument;
     int32_t displacement;
-    uint8_t compare;       /* ANY_NAN: which NaN comes out is not compared. APPROXIMATE: only on the PC */
+    uint8_t compare;       /* ANY_NAN: which NaN comes out is not compared, in floats or doubles. APPROXIMATE: only on the PC */
 } Case;
 extern const Case cases[];
 extern const int case_count;
