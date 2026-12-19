@@ -15,7 +15,8 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Memória sob demanda no Switch, testada no console
 - [x] Tradutor de x86-64 para C, comparado com a CPU do PC instrução por instrução
 - [x] O mesmo teste do tradutor passando no console
-- [ ] Ordem da memória entre threads no código traduzido
+- [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
+- [ ] Velocidade do código traduzido
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
