@@ -25,7 +25,7 @@ DT_JMPREL, DT_PLTRELSZ, DT_RELA, DT_RELASZ = 0x61000029, 0x6100002d, 0x6100002f,
 DT_STRTAB, DT_STRSZ, DT_SYMTAB, DT_SYMTABSZ = 0x61000035, 0x61000037, 0x61000039, 0x6100003f
 RELOCATIONS = {0: "NONE", 1: "64", 2: "PC32", 5: "COPY", 6: "GLOB_DAT", 7: "JUMP_SLOT", 8: "RELATIVE", 16: "DTPMOD64",
                17: "DTPOFF64", 18: "TPOFF64", 21: "DTPOFF32", 23: "TPOFF32"}
-STT_OBJECT, STT_TLS = 1, 6
+STT_OBJECT, STT_FUNC, STT_TLS = 1, 2, 6
 SHN_ABS, STB_WEAK = 0xfff1, 2
 DIGITS = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-")}
 SLOT, MODULE_ALIGN, LIMIT = 16, 1 << 16, 1 << 30
@@ -175,7 +175,7 @@ class Linked:
             size = (size + module.size + MODULE_ALIGN - 1) & -MODULE_ALIGN
         self.data = bytearray(size)
         self.imports, self.relocations, self.objects, self.fixed, self.symbols = [], {}, [], {}, {}
-        self.functions = set()  # exported ones
+        self.functions, self.untyped = set(), set()  # exported ones, and what does not say whether it is one
         self.tls = []  # for each module: (distance from its block to the thread pointer, its segment) or None
         self.kinds = kinds
         self.slots = size
@@ -193,7 +193,7 @@ class Linked:
                     if symbol.type != STT_TLS and symbol.section != SHN_ABS:
                         self.symbols.setdefault("#".join(identity[:2]), base + symbol.value)
                     if symbol.type not in (STT_TLS, STT_OBJECT) and symbol.section != SHN_ABS:
-                        self.functions.add(base + symbol.value)
+                        (self.functions if symbol.type == STT_FUNC else self.untyped).add(base + symbol.value)
         index = {}
 
         def exported(identity):

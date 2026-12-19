@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory() as folder:
     for wanted in (" 0 sem tradução", "module.elf: módulo do PS4 em 0x10000", "TPOFF64: 1", "imports: 15 (7 de um dos módulos, 3 de dados)",
                    "imports do sistema: host: 8", "segmento 0x61000000", "0x6100000f (2 vezes)",
                    "não são de funções: 2, 2 no meio do código\n",
-                   "endereço guardado: 1\n", "saltos indiretos de import: 13"):
+                   "endereço guardado: 1\n", "nome sem tipo: 1", "nomes sem tipo que não são de funções: 1\n", "saltos indiretos de import: 13"):
         assert code == 0 and wanted in text, (wanted, text)
     code, text = run(broken, output)
     assert code and "ainda não é feita" in text and not output.exists(), text

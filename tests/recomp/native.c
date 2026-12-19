@@ -18,10 +18,13 @@ static void *executable(size_t size) {
 }
 #endif
 
-typedef struct { uint64_t gpr[16]; X64Vec vec[16]; uint64_t flags, code; uint32_t mxcsr; } Native;
+/* What FNSAVE keeps: the registers are in the order of the stack */
+typedef struct __attribute__((packed)) { uint32_t control, status, tags, other[4]; struct __attribute__((packed)) { uint64_t m; uint16_t e; } st[8]; } Fpu;
+typedef struct { uint64_t gpr[16]; X64Vec vec[16]; uint64_t flags, code; uint32_t mxcsr; Fpu fpu; } Native;
 Native native_state;
 uint64_t native_host_rsp, native_host_xmm[20];
 uint32_t native_host_mxcsr;
+uint16_t native_host_control;
 void native_run(void);
 extern const char native_back[];
 #define EACH_GPR(op) op(0, rax) op(8, rcx) op(16, rdx) op(24, rbx) op(40, rbp) op(48, rsi) op(56, rdi) op(64, r8) op(72, r9) \
@@ -37,15 +40,17 @@ extern const char native_back[];
 __asm__(".text\n.globl native_run\n.globl native_back\nnative_run:\n"
         "push %rbx\npush %rbp\npush %rsi\npush %rdi\npush %r12\npush %r13\npush %r14\npush %r15\n" HOST_XMM(KEEP_XMM)
         "stmxcsr native_host_mxcsr(%rip)\nldmxcsr native_state+656(%rip)\n" EACH_YMM(LOAD_YMM)
+        "fnstcw native_host_control(%rip)\nfrstor native_state+660(%rip)\n"
         "push native_state+640(%rip)\npopfq\n"
         "mov %rsp, native_host_rsp(%rip)\n" EACH_GPR(LOAD) "mov native_state+32(%rip), %rsp\n"
         "jmp *native_state+648(%rip)\n"
         "native_back:\n" SAVE(32, rsp) "mov native_host_rsp(%rip), %rsp\n" EACH_GPR(SAVE)
         "pushfq\npop native_state+640(%rip)\ncld\n" EACH_YMM(SAVE_YMM) "vzeroupper\n"
+        "fnsave native_state+660(%rip)\nfldcw native_host_control(%rip)\n"
         "ldmxcsr native_host_mxcsr(%rip)\n" HOST_XMM(GIVE_XMM)
         "pop %r15\npop %r14\npop %r13\npop %r12\npop %rdi\npop %rsi\npop %rbp\npop %rbx\nret\n");
 _Static_assert(offsetof(Native, vec) == 128 && offsetof(Native, flags) == 640 && offsetof(Native, code) == 648 &&
-               offsetof(Native, mxcsr) == 656, "the assembly has these numbers");
+               offsetof(Native, mxcsr) == 656 && offsetof(Native, fpu) == 660 && sizeof(Fpu) == 108, "the assembly has these numbers");
 
 static jmp_buf trapped;
 static const char *trap_message;
@@ -69,6 +74,28 @@ static int close_enough(uint64_t a, uint64_t b) {
     return 1;
 }
 
+static void fpu_to_cpu(const X64Fpu *from, Fpu *to) {
+    memset(to, 0, sizeof *to);
+    to->control = from->control;
+    to->status = from->status | (uint32_t)from->top << 11;
+    for (int i = 0; i < 8; ++i) {
+        const X64F80 v = from->st[(from->top + i) & 7];
+        to->st[i].m = v.m; to->st[i].e = v.e;
+        if (!(from->used >> i & 1)) to->tags |= 3u << (2 * i);
+    }
+}
+
+static void fpu_from_cpu(const Fpu *from, X64Fpu *to) {
+    to->control = (uint16_t)from->control;
+    to->status = from->status & 0x477f;
+    to->top = from->status >> 11 & 7;
+    to->used = 0;
+    for (int i = 0; i < 8; ++i) {
+        to->st[(to->top + i) & 7] = (X64F80){from->st[i].m, from->st[i].e};
+        if ((from->tags >> (2 * i) & 3) != 3) to->used |= (uint8_t)(1 << i);
+    }
+}
+
 static int run_case(int number, uint8_t *code, FILE *expected) {
     static const char *const flag_names[] = {"CF", "", "PF", "", "", "", "ZF", "SF", "", "", "DF", "OF"};
     static uint8_t memory[MEMORY_SIZE];
@@ -86,12 +113,15 @@ static int run_case(int number, uint8_t *code, FILE *expected) {
         memcpy(native_state.vec, ctx.vec, sizeof ctx.vec);
         native_state.flags = x64_get_rflags(&ctx);
         native_state.mxcsr = ctx.mxcsr;
+        if (!test->fpu) x64_fpu_reset(&ctx);
+        fpu_to_cpu(&ctx.fpu, &native_state.fpu);
         native_state.code = (uint64_t)(uintptr_t)code;
         native_run();
         cpu = ctx;
         memcpy(cpu.gpr, native_state.gpr, sizeof cpu.gpr);
         memcpy(cpu.vec, native_state.vec, sizeof cpu.vec);
         x64_set_rflags(&cpu, native_state.flags);
+        fpu_from_cpu(&native_state.fpu, &cpu.fpu);
         fprintf(expected, "%#x,", recomp_hash(test, &cpu));
         for (int i = 0; i < MEMORY_SIZE; ++i) { uint8_t v = recomp_memory[i]; recomp_memory[i] = memory[i]; memory[i] = v; }
 
@@ -119,6 +149,16 @@ static int run_case(int number, uint8_t *code, FILE *expected) {
             const uint64_t a = recomp_vector(X64_M64(memory + i), test->compare), b = recomp_vector(X64_M64(recomp_memory + i), test->compare);
             if (a != b && !bad++) show(test->name, round, "memoria", a, b);
         }
+        if (test->fpu) {
+            const uint64_t a = (uint64_t)cpu.fpu.used << 32 | (uint64_t)cpu.fpu.control << 16 | x64_fpu_status(&cpu);
+            const uint64_t b = (uint64_t)ctx.fpu.used << 32 | (uint64_t)ctx.fpu.control << 16 | x64_fpu_status(&ctx);
+            if (a != b && !bad++) show(test->name, round, "estado do x87", a, b);
+            for (int i = 0; i < 8; ++i) {
+                const X64F80 x = cpu.fpu.st[i], y = ctx.fpu.st[i];
+                char name[16]; snprintf(name, sizeof name, "x87, %d", i);
+                if (cpu.fpu.used >> i & 1 && (x.m != y.m || x.e != y.e) && !bad++) show(test->name, round, name, x.m, y.m);
+            }
+        }
         if (bad) return 1;
     }
     return 0;
@@ -133,6 +173,8 @@ static int run_program(int number, uint8_t *image, FILE *expected) {
         memset(&native_state, 0, sizeof native_state);
         native_state.mxcsr = X64_MXCSR_PS4;
         native_state.flags = 0x202;
+        native_state.fpu.control = X64_FPU_CONTROL_PS4;
+        native_state.fpu.tags = 0xffff;
         native_state.gpr[4] = (uint64_t)(uintptr_t)stack + STACK_SIZE - 72;
         X64_M64(native_state.gpr[4]) = (uint64_t)(uintptr_t)native_back;
         native_state.gpr[7] = (uint64_t)(uintptr_t)output;

@@ -7,6 +7,7 @@ are the registers, which registers.py declares, as it does with what starts with
 """
 from iced_x86 import Code, ConditionCode, FlowControl, MemorySizeExt, Mnemonic, OpKind, Register
 
+import fpu
 from simd import translate_simd
 
 M = Mnemonic
@@ -687,3 +688,4 @@ for value, name in MNEMONIC.items():
     if name.startswith(("SET", "CMOV")) and name not in ("SETSSBSY",) or name in (
             "JO JNO JB JAE JE JNE JBE JA JS JNS JP JNP JL JGE JLE JG".split()):
         HANDLERS.setdefault(value, conditional)
+HANDLERS.update(fpu.HANDLERS)

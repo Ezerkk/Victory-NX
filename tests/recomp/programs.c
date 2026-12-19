@@ -389,3 +389,38 @@ PROGRAM registers(u64 *out, u64 seed) {
     }
     return sum;
 }
+
+/* The 80 bits of x87, with what the compiler does around them: arguments on the stack, results in ST(0), the rounding
+ * mode changed for a moment, the status word read after a loop */
+KEEP long double polynomial(long double x, int n) { return n ? polynomial(x, n - 1) * x + 1 / (long double)n : 1; }
+KEEP long double rest(long double a, long double b) {
+    __asm__ volatile("1: fprem1\n\tfnstsw %%ax\n\ttestb $4, %%ah\n\tjnz 1b" : "+t"(a) : "u"(b) : "rax", "cc");
+    return a;
+}
+KEEP u64 digits(u8 *out, long double value) { /* as printf does it */
+    int exponent = 0;
+    while (value >= 10) { value /= 10; ++exponent; }
+    while (value < 1) { value *= 10; --exponent; }
+    for (int i = 0; i < 19; ++i) { const int digit = (int)value; out[i] = (u8)('0' + digit); value = (value - digit) * 10; }
+    return (u64)(s64)exponent;
+}
+PROGRAM long_doubles(u8 *out, u64 seed) {
+    u64 sum = 0; u16 control, up;
+    for (int i = 0; i < 60; ++i) {
+        u64 v = next(&seed);
+        const long double a = (long double)(s64)v / (1 << (v & 15)), b = (long double)(v >> 11) * 0x1p-40L, c = a * b - (double)a;
+        long double *const values = (long double *)(out + i * 64);
+        values[0] = polynomial(b, 6); values[1] = rest(a, b + 1); values[2] = a < b ? a : c > b ? -c : __builtin_sqrtl(b);
+        sum += (u64)(s64)(a / 3) + (u64)(s32)(c / a) + (u64)b + digits(out + i * 64 + 42, b + 1e-9L);
+        sum ^= (u64)(a == b) + (u64)(a != a) * 2 + (u64)__builtin_signbitl(a) * 4;
+        *(double *)(out + i * 64 + 32) = (double)(a + b);
+    }
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    up = control | 2 << 10;
+    __asm__ volatile("fldcw %0" : : "m"(up));
+    volatile long double one = 1, three = 3;
+    *(long double *)(out + 3900) = one / three;
+    __asm__ volatile("fldcw %0" : : "m"(control));
+    *(long double *)(out + 3920) = one / three;
+    return sum + control;
+}

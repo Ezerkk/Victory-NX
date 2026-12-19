@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "recomp"))
 from iced_x86 import (CpuidFeature, Decoder, Encoder, EncodingKind, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,  # noqa: E402
                       OpCodeInfo, OpCodeOperandKind, OpKind, Register, RflagsBits)
+import fpu  # noqa: E402
 import instructions as integer  # noqa: E402
 import order  # noqa: E402
 import registers  # noqa: E402
@@ -66,7 +67,7 @@ SHIFTS = {M.SHL, M.SAL, M.SHR, M.SAR, M.ROL, M.ROR, M.RCL, M.RCR, M.SHLD, M.SHRD
 APPROXIMATE = {"RCPPS", "RCPSS", "RSQRTPS", "RSQRTSS"}
 NAN_MAKERS = ("ADD", "SUB", "MUL", "DIV", "SQRT", "HADD", "HSUB", "CVT", "ROUND", "MIN", "MAX")
 UNTRANSLATED = set()  # forms that this makes of instructions that have a translation, without one
-NONE, COUNT, REPEAT, ALIGNED, DIVIDE, DIVIDE_SIGNED = range(6)  # `prepare` of runner.h
+NONE, COUNT, REPEAT, ALIGNED, DIVIDE, DIVIDE_SIGNED, REMAINDER = range(7)  # `prepare` of runner.h
 
 
 def memory_operand(ins, rng, base, index, aligned):
@@ -171,6 +172,31 @@ def forms(code, rng, factory):
             yield ins
 
 
+def x87():
+    """Each one with a few registers of its stack or places in memory, some times over: what it calculates depends on the
+    numbers, which are others each time."""
+    for code, name in integer.CODE.items():
+        info = OpCodeInfo(code)
+        if not (info.is_instruction and info.mode64 and info.mnemonic in fpu.HANDLERS and info.encoding == EncodingKind.LEGACY):
+            continue
+        if name in ("FNSTENV_M14BYTE", "FLDENV_M14BYTE"):
+            continue
+        kinds = info.op_kinds()
+        memory = K.MEM in kinds
+        for n in range(4 if kinds or info.mnemonic in (M.FSQRT, M.FSCALE, M.FPREM, M.FPREM1, M.FRNDINT, M.FXTRACT) else 1):
+            ins = Instruction.create(code)
+            for i, kind in enumerate(kinds):
+                ins.set_op_kind(i, OpKind.MEMORY if kind == K.MEM else OpKind.REGISTER)
+                if kind == K.AX:
+                    ins.set_op_register(i, Register.AX)
+                elif kind != K.MEM:
+                    ins.set_op_register(i, Register.ST0 + (0 if kind == K.ST0 else (1, 2, 5, 0)[n]))
+            if memory:
+                ins.memory_base, ins.memory_displacement = (Register.RBX, Register.RSI, Register.R12, Register.R13)[n], n * 12
+                ins.memory_displ_size = 1
+            yield ins, name
+
+
 def indivisible(ins):
     """ARM only takes multiples of the size in these."""
     return ins.has_lock_prefix or ins.mnemonic in (M.XCHG, M.XADD, M.CMPXCHG, M.CMPXCHG16B) and OpKind.MEMORY in (ins.op0_kind, ins.op1_kind)
@@ -185,7 +211,7 @@ def strings():
                 yield (size if prefix == "66" else b"") + bytes.fromhex(repeat) + (size if prefix == "48" else b"") + bytes([opcode + wide])
 
 
-def case(raw, factory):
+def case(raw, factory, empty=None):
     """(what goes in the table, translation), or None when it cannot be tested alone."""
     ins = next(iter(Decoder(64, raw, ip=0)))
     assert ins.len == len(raw) and not ins.is_invalid, raw.hex()
@@ -229,6 +255,8 @@ def case(raw, factory):
         undefined = 0 if constant is not None and constant < 2 else 0x800
         if constant is None and width < 32:
             prepare, argument = COUNT, width
+    if ins.mnemonic in (M.FPREM, M.FPREM1):
+        prepare = REMAINDER
     if ins.mnemonic in (M.DIV, M.IDIV):
         prepare, argument, undefined = DIVIDE_SIGNED if ins.mnemonic == M.IDIV else DIVIDE, t.width(ins, 0), ALL_FLAGS
         if ins.op0_kind == OpKind.MEMORY:
@@ -244,8 +272,9 @@ def case(raw, factory):
     approximate = plain in APPROXIMATE
     nan = ins.mnemonic in simd.HANDLERS and plain.startswith(NAN_MAKERS) and not plain.endswith(("SI", "DQ"))
     compare = 3 if approximate else 0 if not nan else 2 if plain.endswith(("PD", "SD")) else 1  # of runner.h
+    unit = 0 if empty is None else empty + 1
     row = (f'{{"{integer.CODE[ins.code]}: {ins}", {{{",".join(map(str, raw))}}}, {len(raw)}, {{}}, {pointers:#x}, {pointers & ~written:#x}, '
-           f"{small:#x}, {ALL_FLAGS & ~undefined:#x}, {prepare}, {argument}, {displacement}, {compare}}}")
+           f"{small:#x}, {ALL_FLAGS & ~undefined:#x}, {prepare}, {argument}, {displacement}, {compare}, {unit}}}")
     return row, body
 
 
@@ -253,8 +282,8 @@ def main():
     rng, factory, rows, functions, seen = random.Random(1), InstructionInfoFactory(), [], [], set()
     codes = 0
 
-    def add(raw):
-        made = case(raw, factory) if raw not in seen else None
+    def add(raw, empty=None):
+        made = case(raw, factory, empty) if empty is not None or raw not in seen else None
         seen.add(raw)
         if made is None:
             return False
@@ -267,7 +296,7 @@ def main():
         info = OpCodeInfo(code)
         if not (info.is_instruction and info.mode64 and info.encoding in (EncodingKind.LEGACY, EncodingKind.VEX)):
             continue
-        if info.mnemonic in SKIP or info.mnemonic not in integer.HANDLERS and info.mnemonic not in simd.HANDLERS:
+        if info.mnemonic in SKIP or info.mnemonic in fpu.HANDLERS or info.mnemonic not in integer.HANDLERS and info.mnemonic not in simd.HANDLERS:
             continue
         if {CpuidFeature.MMX, CpuidFeature.KNC} & set(Instruction.create(code).cpuid_features()):
             continue
@@ -288,6 +317,17 @@ def main():
         codes += any_made
     for raw in strings():
         add(raw)
+    last = None
+    for ins, name in x87():
+        encoder = Encoder(64)
+        encoder.encode(ins, 0)
+        # The ones that fill a register need an empty one; FLDENV takes whatever is in memory, as do the others
+        fills = name.startswith(("FLD", "FILD", "FXTRACT")) and not name.startswith(("FLDCW", "FLDENV"))
+        raw = encoder.take_buffer()
+        for _ in range(3 if ins.op_count or name in ("FSQRT", "FSCALE", "FPREM", "FPREM1", "FRNDINT", "FXTRACT") else 1):
+            assert add(raw, int(fills)), name
+        codes += name != last
+        last = name
     assert not UNTRANSLATED, f"sem tradução: {sorted(UNTRANSLATED)}"
     folder, start = Path(sys.argv[1]), '/* Written by tests/recomp/forms.py */\n#include "runner.h"\n'
     for old in folder.glob("cases*.c"):

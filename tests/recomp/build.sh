@@ -47,7 +47,7 @@ link=(ld.lld -m elf_x86_64 --eh-frame-hdr --hash-style=sysv -z relro)
 clang "${guest[@]}" -fvisibility=default -c tests/recomp/ps4_host.c -o "$out/ps4_host.o"
 for part in module program; do clang "${guest[@]}" -c "tests/recomp/ps4_$part.c" -o "$out/ps4_$part.o"; done
 "${link[@]}" -shared -o "$out/ps4_host.so" "$out/ps4_host.o"
-"${link[@]}" -shared -z defs -init=module_start -o "$out/ps4_module.so" "$out/ps4_module.o" "$out/ps4_host.so"
+"${link[@]}" -shared -z defs --no-rosegment -init=module_start -o "$out/ps4_module.so" "$out/ps4_module.o" "$out/ps4_host.so"
 "${link[@]}" -pie --export-dynamic -e guest_start -o "$out/ps4_program.so" "$out/ps4_program.o" "$out/ps4_module.so" "$out/ps4_host.so"
 "$PY" tests/recomp/make_ps4.py "$out/ps4_module.so" "$out/ps4_module.elf" --name module --module --import "host=$out/ps4_host.so"
 "$PY" tests/recomp/make_ps4.py "$out/ps4_program.so" "$out/ps4_program.elf" --name program --program \
@@ -65,15 +65,20 @@ compile() { # source, more flags
 }
 for source in "$out"/cases*.c "$out"/programs/*.c; do compile "$source" "${generated[@]}"; done
 for source in "$out"/unordered_*.c; do compile "$source" "${generated[@]}" -DX64_UNORDERED; done
-for source in recomp/runtime/x64ctx.c recomp/runtime/x64image.c tests/recomp/runner.c; do compile "$source"; done
+for source in recomp/runtime/*.c tests/recomp/runner.c; do compile "$source"; done
 clang "${flags[@]}" -c tests/recomp/native.c -o "$out/native.o" & pids+=($!)
+clang "${flags[@]}" -o "$out/test_fpu.exe" tests/recomp/test_fpu.c recomp/runtime/x64fpu.c & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
 clang -o "$out/native.exe" "$out/native.o" "${shared[@]}" -lm -pthread
+"./$out/test_fpu.exe" > "$out/test_fpu.txt" & pids=($!)
 "./$out/native.exe" "$out/expected.inc.new"
 mv "$out/expected.inc.new" "$out/expected.inc"
 # The same test that the Switch runs, in another process: nothing in the answers may depend on addresses
 clang "${flags[@]}" -o "$out/test_recomp.exe" tests/recomp/test_recomp.c "${shared[@]}" -lm -pthread
 "./$out/test_recomp.exe"
+wait "${pids[0]}" || { cat "$out/test_fpu.txt"; exit 1; }
+cat "$out/test_fpu.txt"
+pids=()
 # On Windows the threads library goes inside: the first DLL on the PATH may be an older one
 static=(); [[ $OSTYPE == msys* || $OSTYPE == cygwin* ]] && static=(-static)
 clang "${flags[@]}" "${static[@]}" -o "$out/test_order.exe" tests/recomp/test_order.c "${shared[@]}" -lm -pthread

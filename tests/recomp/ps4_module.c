@@ -54,6 +54,15 @@ PUBLIC uint64_t module_tick(void) {
 
 PUBLIC uint64_t module_replaced(uint64_t value) { return value + 1; }
 
+/* Constants that a module exports are among its code. One of them does not even say that it is not a function, and neither
+ * does a function next to it. */
+PUBLIC extern const char module_name[];
+PUBLIC const char module_name[] = "monomial: no longer only one name, unknown moon"; /* l, m, n and o: INS and OUTS */
+#ifdef GUEST
+__asm__(".pushsection .rodata.untyped, \"a\"\n.globl module_untyped\nmodule_untyped: .ascii \"lemon pulp\"\n.popsection\n"
+        ".pushsection .text.untyped, \"ax\"\n.globl module_no_type\nmodule_no_type: lea 1(%rdi), %rax\nret\n.popsection\n");
+#endif
+
 #ifdef GUEST
 __asm__(".globl module_absolute\n.set module_absolute, 0x123456789\n");
 #endif

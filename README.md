@@ -18,7 +18,8 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
 - [x] Velocidade do código traduzido, primeira parte: registradores em variáveis, leituras ordenadas e vetores (2,2 vezes mais rápido no console)
 - [x] Leitura do formato de executável do PS4 (relocações, imports, módulos e variáveis de thread), testada no PC e no console com um programa feito para isso
-- [x] O leitor aceita o executável do jogo; falta terminar a conferência das instruções e incluir as bibliotecas do jogo
+- [x] Todas as instruções do executável do jogo têm tradução
+- [ ] As das duas bibliotecas que vêm com o jogo também (contas de 80 bits feitas e testadas no PC; falta conferir com elas)
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
@@ -67,6 +68,8 @@ bash tests/recomp/build.sh
 Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando chama outra função ou termina ([recomp/registers.py](recomp/registers.py)).
 
 O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console.
+
+A biblioteca C do PS4 faz contas de 80 bits (x87), que o ARM não tem. Elas são feitas só com inteiros, com o mesmo resultado da CPU até o último bit ([recomp/runtime/x64fpu.c](recomp/runtime/x64fpu.c)).
 
 Um programa do PS4 entra já como ELF legível, com os módulos que vão junto dele ([recomp/ps4.py](recomp/ps4.py)):
 

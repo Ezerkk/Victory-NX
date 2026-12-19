@@ -50,6 +50,7 @@ void x64_image_thread(const X64Image *image, uint8_t *memory, X64Ctx *ctx, void 
     X64_M64(pointer + 8) = (uint64_t)(uintptr_t)image;
     memset(ctx, 0, sizeof *ctx);
     ctx->mxcsr = X64_MXCSR_PS4;
+    x64_fpu_reset(ctx);
     ctx->fs_base = pointer;
     ctx->image_base = (uint64_t)(uintptr_t)memory;
     ctx->functions = image->functions;

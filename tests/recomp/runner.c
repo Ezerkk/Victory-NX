@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "runner.h"
 #include "x64image.h"
+#include "fpu_values.h"
 #include "image.inc"
 
 #define PROGRAM(name) {#name, RVA_##name},
@@ -99,6 +100,21 @@ static void prepare_division(const Case *test, X64Ctx *ctx) {
     }
 }
 
+/* Numbers that fit the instruction: for the ones that read memory, what is there too */
+static void prepare_fpu(const Case *test, X64Ctx *ctx) {
+    ctx->fpu.control = random_control(next);
+    ctx->fpu.top = next() & 7;
+    ctx->fpu.status = next() & 0x4700;
+    for (int i = 0; i < 8; ++i) x64_fpu_set(ctx, i, random_f80(next));
+    if (test->prepare == PREPARE_REMAINDER) { /* near enough: the CPU would need to repeat the instruction */
+        X64F80 *divisor = &ctx->fpu.st[(ctx->fpu.top + 1) & 7];
+        const int exponent = (x64_st(ctx, 0).e & 0x7fff) - (int)(next() % 64) + 1;
+        if (divisor->m && exponent > 0) *divisor = (X64F80){divisor->m | 1ull << 63, (uint16_t)exponent};
+        else *divisor = (X64F80){~0ull, 0x7ffe};
+    }
+    for (int i = 0; i < test->fpu - 1; ++i) { x64_fpu_set(ctx, 7 - i, (X64F80){0, 0}); x64_fpu_free(ctx, 7 - i); }
+}
+
 void recomp_prepare(const Case *test, int number, int round, X64Ctx *ctx) {
     seed((uint64_t)number * 64 + (uint64_t)round);
     memset(ctx, 0, sizeof *ctx);
@@ -121,7 +137,8 @@ void recomp_prepare(const Case *test, int number, int round, X64Ctx *ctx) {
     ctx->mxcsr = X64_MXCSR_PS4;
     if (test->prepare == PREPARE_COUNT) ctx->rcx = (ctx->rcx & ~0xffull) | (next() % (test->argument + 1u) + next() % 7 * 32);
     if (test->prepare == PREPARE_REPEAT) ctx->rcx = next() % 20;
-    if (test->prepare >= PREPARE_DIVIDE) prepare_division(test, ctx);
+    if (test->prepare == PREPARE_DIVIDE || test->prepare == PREPARE_DIVIDE_SIGNED) prepare_division(test, ctx);
+    if (test->fpu) prepare_fpu(test, ctx);
 }
 
 uint64_t recomp_vector(uint64_t lane, int compare) {
@@ -146,6 +163,10 @@ uint32_t recomp_hash(const Case *test, const X64Ctx *ctx) {
     if (test->compare != APPROXIMATE)
         for (int i = 0; i < 16; ++i) for (int k = 0; k < 4; ++k) hash = mix(hash, recomp_vector(ctx->vec[i].u64[k], test->compare));
     hash = mix(hash, x64_get_rflags(ctx) & test->flags);
+    if (test->fpu) {
+        hash = mix(hash, (uint64_t)ctx->fpu.used << 32 | (uint64_t)ctx->fpu.control << 16 | x64_fpu_status(ctx));
+        for (int i = 0; i < 8; ++i) if (ctx->fpu.used >> i & 1) hash = mix(mix(hash, ctx->fpu.st[i].m), ctx->fpu.st[i].e);
+    }
     for (int i = 0; i < MEMORY_SIZE; i += 8) hash = mix(hash, recomp_vector(X64_M64(recomp_memory + i), test->compare));
     return (uint32_t)hash;
 }
@@ -172,6 +193,7 @@ int recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva, uint
     X64Ctx ctx;
     memset(&ctx, 0, sizeof ctx);
     ctx.mxcsr = X64_MXCSR_PS4;
+    x64_fpu_reset(&ctx);
     ctx.image_base = (uint64_t)(uintptr_t)image;
     ctx.functions = functions;
     ctx.function_count = x64_function_count;

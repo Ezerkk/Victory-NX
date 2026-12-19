@@ -35,8 +35,8 @@ def array(kind, name, rows, static=True):
     return f"{'static ' * static}const {kind} {name}[] = {{\n" + "".join(f"    {row},\n" for row in rows or ["{0}"]) + "};\n"
 
 
-def write_image(folder, image, name, prefix):
-    """image.c"""
+def write_image(folder, image, name, prefix, functions):
+    """image.c. `functions`: the addresses that have one"""
     linked, slot = image.ps4, lambda n: image.slots + n * ps4.SLOT
     modules, tls_size, tls_align = [], 0, 16
     for module, base, tls in zip(linked.modules, linked.bases, linked.tls) if linked else ():
@@ -46,7 +46,7 @@ def write_image(folder, image, name, prefix):
             tls_size, tls_align = max(tls_size, tls[0]), max(tls_align, tls[1].align)
         modules.append(f"{{{c_string(module.name)}, {', '.join(f'{v:#x}' for v in (base, start, stop, *block))}}}")
     tls_size = (tls_size + tls_align - 1) // tls_align * tls_align
-    imports = [f"{{{c_string(i.name)}, {f'{prefix}f_{i.guest:x}' if i.guest is not None and not i.object else 'NULL'}, {int(i.object)}, {int(i.guest is not None)}}}"
+    imports = [f"{{{c_string(i.name)}, {f'{prefix}f_{i.guest:x}' if i.guest in functions and not i.object else 'NULL'}, {int(i.object)}, {int(i.guest is not None)}}}"
                for i in image.imports]
     tables = {"relocations": ("X64Place", [f"{{{a:#x}, {b:#x}}}" for a, b in sorted(image.relocations.items())]),
               "objects": ("X64ObjectPlace", [f"{{{a:#x}, {n}, {b}}}" for a, n, b in linked.objects] if linked else []),
@@ -88,7 +88,7 @@ def write(folder, image, split, name=None):
     rows = [f"{{{a:#x}, {prefix}f_{a:x}}}" for a in everything]
     (folder / "table.c").write_text(include + array("X64Function", f"{name}_functions", rows, static=False) +
                                     f"const size_t {name}_function_count = {len(everything)};\n", "utf-8")
-    write_image(folder, image, name, prefix)
+    write_image(folder, image, name, prefix, program.functions)
     (folder / "image.inc").write_text("".join(
         f"#define RVA_{symbol} {value:#x}\n" for symbol, value in sorted(image.symbols.items()) if symbol.isidentifier()), "utf-8")
     return program
@@ -117,7 +117,7 @@ def check(image):
     for kind, count in sorted(jumps.items()):
         print(f"saltos indiretos {kind}: {count}")
     places("tabelas não reconhecidas", program, suspects)
-    places("instruções sem tradução", program, program.missing)
+    missing_places(program)
     return program
 
 
@@ -147,6 +147,21 @@ def places(title, program, found):
         print(f"  e mais {len(found) - MOST_PLACES}")
 
 
+def missing_places(program):
+    """The instructions without a translation, by function."""
+    found = {}
+    for start, ip, name in program.missing:
+        found.setdefault(start, []).append((ip, name))
+    if found:
+        print(f"instruções sem tradução, em {len(found)} funções (função, de onde ela veio: quantas, entre quais endereços, quais):")
+    for start, rows in sorted(found.items())[:MOST_PLACES]:
+        names = collections.Counter(name for _, name in rows).most_common()
+        print(f"  {start:#x}, {program.origin[start]}: {len(rows)}, {rows[0][0]:#x} a {rows[-1][0]:#x}, " +
+              ", ".join(f"{name} {count}" for name, count in names[:6]) + (" e outras" if len(names) > 6 else ""))
+    if len(found) > MOST_PLACES:
+        print(f"  e mais {len(found) - MOST_PLACES} funções")
+
+
 def report(image, program):
     for module, base, tls in zip(image.ps4.modules, image.ps4.bases, image.ps4.tls):
         print(f"{module.name}: {ps4.TYPES[module.type]} do PS4 em {base:#x}, {module.size:#x} bytes"
@@ -160,6 +175,8 @@ def report(image, program):
     print(f"imports: {len(image.imports)} ({inside} de um dos módulos, {sum(i.object for i in image.imports)} de dados)")
     outside = collections.Counter(i.name.split("#", 1)[1] for i in image.imports if i.guest is None)
     print("imports do sistema: " + (", ".join(f"{library}: {count}" for library, count in sorted(outside.items())) or "nenhum"))
+    if program.not_functions:
+        print(f"nomes sem tipo que não são de funções: {len(program.not_functions)}")
     if program.refused:
         among = sum(map(program.in_text, program.refused))
         print(f"endereços guardados que não são de funções: {len(program.refused)}, {among} no meio do código")

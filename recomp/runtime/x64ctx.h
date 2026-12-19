@@ -36,6 +36,12 @@ typedef union {
     double f64[4];
 } X64Vec;
 
+/* The x87 unit (x64fpu.h). The status is kept without the top of the stack, and the registers are in their own order. */
+typedef struct { uint64_t m; uint16_t e; } X64F80; /* mantissa; sign and exponent */
+typedef struct { X64F80 st[8]; uint16_t control, status; uint8_t top, used; } X64Fpu;
+enum { X64_FPU_C0 = 0x100, X64_FPU_C1 = 0x200, X64_FPU_C2 = 0x400, X64_FPU_C3 = 0x4000 };
+enum { X64_FPU_CONTROL_PS4 = 0x37f }; /* for every new thread, as MXCSR: all 64 bits of mantissa, to the nearest */
+
 typedef struct X64Ctx X64Ctx;
 typedef void (*X64Func)(X64Ctx *ctx);
 typedef struct { uint64_t rva; X64Func run; } X64Function;
@@ -52,6 +58,7 @@ struct X64Ctx {
     uint64_t image_base;            /* where the translated image is; code addresses are image_base + rva */
     const X64Function *functions;   /* sorted by rva */
     size_t function_count;
+    X64Fpu fpu;
     uint64_t host_fp;               /* the host's floating point mode, kept by x64_enter */
 };
 
@@ -199,4 +206,5 @@ static inline int x64_cas128(uint64_t address, uint64_t *low, uint64_t *high, ui
 }
 
 #include "x64simd.h"
+#include "x64fpu.h"
 #endif

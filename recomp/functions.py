@@ -35,8 +35,9 @@ class Image:
         self.functions = functions  # {start: size}, from the unwind tables
         self.constants = []         # [(start, end)] that nobody can write
         self.relocations = {}       # {place: rva written there, plus the address of the image}
-        self.symbols = {}           # {name: rva}
+        self.symbols = {}           # {name: rva}, of functions and of data
         self.entries = []           # functions known by other means
+        self.untyped = []           # names that may be of functions or of data
         self.text = None            # [(start, end)] where functions known only by their address may be; None: anywhere
         self.imports = []           # of ps4.py; number n is called at slots + n * ps4.SLOT
         self.slots = 0
@@ -97,6 +98,7 @@ class Image:
         image.constants, image.text, image.ps4 = constants, text, linked
         image.relocations, image.symbols, image.fixed = linked.relocations, linked.symbols, linked.fixed
         image.imports, image.slots = linked.imports, linked.slots
+        image.untyped = sorted(linked.untyped - linked.functions)
         image.entries = sorted(linked.functions) + [base + address for module, base in zip(linked.modules, linked.bases)
                                                     for address in (module.entry or None, module.start, module.stop) if address is not None]
         return image
@@ -114,10 +116,12 @@ class Image:
         if DT_HASH in entries:
             symbols, = struct.unpack_from("<I", data, entries[DT_HASH] + 4)
             for i in range(1, symbols):
-                name, _, _, section, value, _ = struct.unpack_from("<IBBHQQ", data, entries[DT_SYMTAB] + i * 24)
+                name, info, _, section, value, _ = struct.unpack_from("<IBBHQQ", data, entries[DT_SYMTAB] + i * 24)
                 start = entries[DT_STRTAB] + name
                 if section:
                     self.symbols[data[start:data.index(b"\0", start)].decode()] = value
+                    if info & 15 == ps4.STT_FUNC:
+                        self.entries.append(value)
 
 
 class Program:
@@ -132,7 +136,16 @@ class Program:
         self.origin = {}     # how each one was found
         self._add(image.functions, "tabela de funções")
         # Functions without unwind information are known by who calls them or keeps their address
-        self._add([a for a in image.symbols.values() if image.executable(a)] + image.entries, "nome ou início")
+        # (the names of data do not count: the constants of a module are in the same segment as its code)
+        self._add(image.entries, "nome ou início")
+        self.not_functions = []  # names without a type that are not of functions
+        for start in image.untyped:
+            if start in self.functions or not image.executable(start):
+                continue
+            if not self._inside_known(start) and self._all_code(start):
+                self._add([start], "nome sem tipo")
+            else:
+                self.not_functions.append(start)
         self.refused = []    # addresses that the image keeps and that are not of functions
         for start in sorted(set(image.relocations.values())):
             if start in self.functions or not image.executable(start) or self._inside_known(start):
