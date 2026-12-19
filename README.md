@@ -14,7 +14,8 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Programa de teste no Switch: imagem com deko3d e testes das 47 funções funcionam no console
 - [x] Memória sob demanda no Switch, testada no console
 - [x] Tradutor de x86-64 para C, comparado com a CPU do PC instrução por instrução
-- [ ] O mesmo teste do tradutor passando no console
+- [x] O mesmo teste do tradutor passando no console
+- [ ] Ordem da memória entre threads no código traduzido
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
