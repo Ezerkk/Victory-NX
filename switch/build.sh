@@ -31,7 +31,10 @@ for source in out/recomp/cases*.c out/recomp/programs/*.c; do
     compile "$source" "recomp_$(basename "${source%.c}")" "${translated[@]}" -Wno-unused-variable -Wno-unused-parameter
 done
 for source in recomp/runtime/x64ctx.c tests/recomp/runner.c; do compile "$source" "$(basename "${source%.c}")" "${translated[@]}"; done
-compile tests/recomp/test_recomp.c test_recomp "${translated[@]}" -Dmain=test_recomp
+for source in out/recomp/unordered_*.c; do
+    compile "$source" "$(basename "${source%.c}")" "${translated[@]}" -DX64_UNORDERED -Wno-unused-variable -Wno-unused-parameter
+done
+for test in recomp order; do compile "tests/recomp/test_$test.c" "test_$test" "${translated[@]}" "-Dmain=test_$test"; done
 for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.

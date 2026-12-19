@@ -47,6 +47,29 @@ typedef uint64_t __attribute__((may_alias, aligned(1))) x64_u64;
 #define X64_M32(address) (*(x64_u32 *)(uintptr_t)(address))
 #define X64_M64(address) (*(x64_u64 *)(uintptr_t)(address))
 
+/* Barriers that recomp/order.py puts in the translated code, so that other threads see its loads and stores in the
+ * order x86 promises: what comes after waits for the loads (LOADS), what is stored after waits for the stores
+ * (STORES), or both. A native function called by translated code starts with X64_ORDER_ALL(): what the caller did
+ * last may still be on its way. X64_UNORDERED leaves them out, only to measure what they cost. */
+#if defined(X64_ORDER_WATCH) /* tests/recomp/order_watch.c */
+void x64_order_watch(int loads, int stores);
+#define X64_ORDER_LOADS() x64_order_watch(1, 0)
+#define X64_ORDER_STORES() x64_order_watch(0, 1)
+#define X64_ORDER_ALL() x64_order_watch(1, 1)
+#elif defined(X64_UNORDERED)
+#define X64_ORDER_LOADS() __asm__ volatile("" : : : "memory")
+#define X64_ORDER_STORES() X64_ORDER_LOADS()
+#define X64_ORDER_ALL() X64_ORDER_LOADS()
+#elif defined(__aarch64__)
+#define X64_ORDER_LOADS() __asm__ volatile("dmb ishld" : : : "memory")
+#define X64_ORDER_STORES() __asm__ volatile("dmb ishst" : : : "memory")
+#define X64_ORDER_ALL() __asm__ volatile("dmb ish" : : : "memory")
+#else /* the CPU does it by itself; only the compiler has to be told */
+#define X64_ORDER_LOADS() __asm__ volatile("" : : : "memory")
+#define X64_ORDER_STORES() X64_ORDER_LOADS()
+#define X64_ORDER_ALL() X64_ORDER_LOADS()
+#endif
+
 /* The PS4 starts every thread with this: denormals count as zero and are never produced */
 enum { X64_MXCSR_PS4 = 0x9fc0 };
 
@@ -126,6 +149,7 @@ static inline int x64_cas128(uint64_t address, uint64_t *low, uint64_t *high, ui
     old_low = *low; old_high = *high;
     __asm__ volatile("lock cmpxchg16b %2\n\tsete %3" : "+a"(old_low), "+d"(old_high),
                      "+m"(*(unsigned char (*)[16])(uintptr_t)address), "=q"(equal) : "b"(new_low), "c"(new_high) : "cc", "memory");
+    X64_ORDER_ALL(); /* done by the instruction */
 #endif
     *low = old_low; *high = old_high;
     return equal;

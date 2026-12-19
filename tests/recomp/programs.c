@@ -321,3 +321,46 @@ PROGRAM flags_across_jumps(u64 *out, u64 seed) {
     }
     return seed;
 }
+
+/* Places where the barriers of the translation are easy to get wrong: after a call that reads, and where a path
+ * that has just read meets one that has just waited */
+KEEP u64 read_one(const volatile u64 *p) { return *p; }
+PROGRAM memory_order(volatile u64 *out, u64 seed) {
+    u64 sum = 0;
+    for (int i = 0; i < 64; ++i) out[i] = next(&seed);
+    for (int i = 0; i < 60; ++i) {
+        __asm__ volatile("mfence" : : : "memory");
+        sum += read_one(&out[i]);
+        sum ^= out[i + 1];
+        if (sum & 1) sum += out[i + 2]; else __asm__ volatile("mfence" : : : "memory");
+        sum ^= out[i + 3];
+        if (sum & 1) __asm__ volatile("mfence" : : : "memory"); else sum += out[i + 2];
+        sum ^= out[i + 3];
+        __asm__ volatile("mfence" : : : "memory");
+        if (sum & 1) out[64 + i] = sum;
+        out[128 + i] = sum;
+    }
+    return sum;
+}
+
+/* For two threads at the same time (test_order.c). The sender writes the data and then says that it is there, with
+ * ordinary stores, as a queue without locks does on x86; each thing in its own cache line. */
+typedef struct { volatile u64 ready, unused[15], data[8][16]; } Mailbox;
+PROGRAM order_send(Mailbox *box, u64 count) {
+    for (u64 i = 1; i <= count; ++i) {
+        box->data[i & 7][0] = i;
+        box->ready = i;
+    }
+    return 0;
+}
+/* How many times the data was older than what was said to be there */
+PROGRAM order_receive(Mailbox *box, u64 count) {
+    u64 wrong = 0, ready = 0, at = 0;
+    while (ready < count) {
+        at = (at + 1) & 7;
+        ready = box->ready;
+        u64 data = box->data[at][0];
+        wrong += data + 8 <= ready; /* this one was last written at most 7 messages ago */
+    }
+    return wrong;
+}

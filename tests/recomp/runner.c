@@ -7,6 +7,7 @@ const ProgramTest programs[] = {
 #include "programs.inc"
 };
 const int program_count = sizeof programs / sizeof *programs;
+const uint64_t recomp_order_send = RVA_order_send, recomp_order_receive = RVA_order_receive;
 _Alignas(64) uint8_t recomp_memory[MEMORY_SIZE];
 
 static uint64_t state;
@@ -150,9 +151,6 @@ uint32_t recomp_hash(const Case *test, const X64Ctx *ctx) {
 
 /* Programs */
 
-extern const X64Function x64_functions[];
-extern const size_t x64_function_count;
-
 size_t recomp_image_size(void) { return sizeof image_bytes; }
 
 void recomp_load(uint8_t *image) {
@@ -169,25 +167,31 @@ uint64_t recomp_output_hash(uint64_t result, const uint8_t *output) {
     return hash;
 }
 
-uint64_t recomp_run_program(uint8_t *image, int number, int round, uint8_t *output) {
-    static _Alignas(64) uint8_t stack[STACK_SIZE];
+int recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva, uint8_t *stack, void *first, uint64_t second, uint64_t *result) {
     X64Ctx ctx;
     memset(&ctx, 0, sizeof ctx);
-    memset(output, 0, PROGRAM_OUTPUT);
     ctx.mxcsr = X64_MXCSR_PS4;
     ctx.image_base = (uint64_t)(uintptr_t)image;
-    ctx.functions = x64_functions;
+    ctx.functions = functions;
     ctx.function_count = x64_function_count;
     ctx.rsp = (uint64_t)(uintptr_t)stack + STACK_SIZE - 72; /* aligned to 16 before the return address */
-    ctx.rdi = (uint64_t)(uintptr_t)output;
-    ctx.rsi = recomp_seed(round);
+    ctx.rdi = (uint64_t)(uintptr_t)first;
+    ctx.rsi = second;
     for (int i = 12; i < 16; ++i) ctx.gpr[i] = (uint64_t)i * 0x123456789;
     const X64Ctx before = ctx;
     x64_enter(&ctx);
-    x64_dispatch(&ctx, ctx.image_base + programs[number].rva);
+    x64_dispatch(&ctx, ctx.image_base + rva);
     x64_leave(&ctx);
     /* What every function must give back as it was */
-    const int kept = ctx.rsp == before.rsp + 8 && ctx.rbx == before.rbx && ctx.rbp == before.rbp && ctx.r12 == before.r12 &&
-                     ctx.r13 == before.r13 && ctx.r14 == before.r14 && ctx.r15 == before.r15;
-    return kept ? recomp_output_hash(ctx.rax, output) : 0;
+    *result = ctx.rax;
+    return ctx.rsp == before.rsp + 8 && ctx.rbx == before.rbx && ctx.rbp == before.rbp && ctx.r12 == before.r12 &&
+           ctx.r13 == before.r13 && ctx.r14 == before.r14 && ctx.r15 == before.r15;
+}
+
+uint64_t recomp_run_program(uint8_t *image, int number, int round, uint8_t *output) {
+    static _Alignas(64) uint8_t stack[STACK_SIZE];
+    uint64_t result;
+    memset(output, 0, PROGRAM_OUTPUT);
+    return recomp_call(image, x64_functions, programs[number].rva, stack, output, recomp_seed(round), &result) ?
+        recomp_output_hash(result, output) : 0;
 }

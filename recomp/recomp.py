@@ -17,6 +17,7 @@ from pathlib import Path
 
 from iced_x86 import FlowControl
 
+import order
 from functions import Image, Program
 
 INCLUDE = '#include "x64ctx.h"\n#include "functions.h"\n'
@@ -51,6 +52,10 @@ def check(image):
     jumps = collections.Counter(
         "com tabela" if ins.ip in program.translator.jump_tables else "sem tabela (chamada final, import ou tabela não reconhecida)"
         for code in program.functions.values() for ins in code if ins.flow_control == FlowControl.INDIRECT_BRANCH)
+    accesses = sum(1 for code in program.functions.values() for ins in code if ins.op_count and any(
+        used.access not in order.NOT_AN_ACCESS for used in order.FACTORY.info(ins).used_memory()))
+    print(f"instruções com memória: {accesses}; barreiras: {sum(program.barriers.values())} "
+          f"({', '.join(f'{name} {count}' for name, count in sorted(program.barriers.items()))})")
     print("Só conferência: relocações e imports não foram lidos, e funções que só aparecem neles ficam de fora.")
     for kind, count in sorted(jumps.items()):
         print(f"saltos indiretos {kind}: {count}")

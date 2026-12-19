@@ -61,6 +61,8 @@ pip install -r recomp/requirements.txt
 bash tests/recomp/build.sh
 ```
 
+O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console.
+
 Com `--check` no lugar da pasta de saída, o tradutor só lista o que há no programa, sem gerar código. O formato de executável do PS4 só é aceito assim por enquanto.
 
 O resultado da tradução de um jogo é derivado do jogo: não publique.
@@ -73,7 +75,7 @@ Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`), e 
 bash switch/build.sh    # gera out/switch/victory-nx.nro
 ```
 
-Copie o `.nro` para a pasta `switch` do cartão SD. Pelo Álbum a memória é reduzida. Para as condições que o port vai usar, crie no Sphaira um atalho (forwarder) do `.nro` com endereços de 39 bits e 4 núcleos; abrir o hbmenu segurando R ao iniciar um jogo também dá a memória completa, mas os endereços e os núcleos dependem do jogo. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão. Se o tradutor der alguma diferença, os detalhes ficam em `tradutor.txt`, na mesma pasta.
+Copie o `.nro` para a pasta `switch` do cartão SD. Pelo Álbum a memória é reduzida. Para as condições que o port vai usar, crie no Sphaira um atalho (forwarder) do `.nro` com endereços de 39 bits e 4 núcleos; abrir o hbmenu segurando R ao iniciar um jogo também dá a memória completa, mas os endereços e os núcleos dependem do jogo. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão. Se o tradutor der alguma diferença, os detalhes ficam em `tradutor.txt`, na mesma pasta. O custo das barreiras fica em `medidas.txt`.
 
 ### Versão de referência no PC
 

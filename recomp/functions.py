@@ -4,12 +4,14 @@
 Adapted from scripts/add_missing_functions.py and scripts/add_cluster_auto.py of OlympusPort, by KaueSantosOFC.
 """
 import bisect
+import collections
 import struct
 
 from iced_x86 import Decoder, FlowControl, Mnemonic, OpKind, RflagsBits
 
 import ehframe
 import jumptables
+import order
 from instructions import FLAGS, HANDLERS, IMMEDIATES, STOPS, Translator, shift, rotate, rotate_carry, double_shift, string
 
 PT_SCE_DYNLIBDATA, PT_SCE_RELRO = 0x61000000, 0x61000010
@@ -26,11 +28,15 @@ class Image:
         self.data = data            # bytes, as loaded
         self.code = code            # [(start, end)] that can run
         self.functions = functions  # {start: size}, from the unwind tables
+        self.constants = []         # [(start, end)] that nobody can write
         self.relocations = {}       # {place: rva written there, plus the address of the image}
         self.symbols = {}           # {name: rva}
 
     def executable(self, rva):
         return any(start <= rva < end for start, end in self.code)
+
+    def constant(self, rva):
+        return any(start <= rva < end for start, end in self.constants)
 
     @classmethod
     def from_elf(cls, file, only_code=False):
@@ -50,6 +56,7 @@ class Image:
         unwind = next((s[3] for s in segments if s[0] == 0x6474e550), None)
         functions = ehframe.function_ranges(bytes(data), unwind, 0, 0) if unwind is not None else {}
         image = cls(bytes(data), [(s[3], s[3] + s[5]) for s in loads if s[1] & 1], functions)
+        image.constants = [(s[3], s[3] + s[6]) for s in loads if not s[1] & 2]
         dynamic = next((s for s in segments if s[0] == 2), None)
         if dynamic and not only_code:
             entries = {}
@@ -84,6 +91,7 @@ class Program:
         self.image = image
         self.translator = Translator()
         self.functions = {}  # start: instructions, in address order
+        self.barriers = collections.Counter()
         self._starts = sorted(image.functions)
         # Functions without unwind information are known by who calls them or keeps their address
         work = list(image.functions) + [a for a in image.symbols.values() if image.executable(a)]
@@ -141,15 +149,21 @@ class Program:
         t, code = self.translator, self.functions[start]
         t.inside = {ins.ip for ins in code}
         t.calls = [ins.ip for ins in code if ins.flow_control in CALLS]
-        live = live_flags(code)
+        following = successors(code)
+        live = live_flags(code, following)
+        tables = [a for ins in code for a in t.jump_tables.get(ins.ip, ())]
+        before = order.barriers(code, following, self.image.constant, [start, *tables])
+        self.barriers.update(filter(None, before))
         lines, jumped = [], set()
         for k, ins in enumerate(code):
             body = t.translate(ins, live[k])
-            following = ins.ip + ins.len
-            if ins.flow_control in CONTINUES and ins.mnemonic not in STOPS and (k + 1 == len(code) or code[k + 1].ip != following):
+            if before[k]:
+                body.insert(0, f"X64_ORDER_{before[k]}();")
+            next_one = ins.ip + ins.len
+            if ins.flow_control in CONTINUES and ins.mnemonic not in STOPS and (k + 1 == len(code) or code[k + 1].ip != next_one):
                 # The next one in memory is not the next one here: bytes read in two ways, or the end after a call
                 # that does not return
-                body.append(f"goto L_{following:x};" if following in t.inside else t.go(following))
+                body.append(f"goto L_{next_one:x};" if next_one in t.inside else t.go(next_one))
             lines.append((ins.ip, body))
             for line in body:
                 jumped.update(part.split(";")[0] for part in line.split("goto L_")[1:])
@@ -176,24 +190,29 @@ def may_keep_flags(ins):
     return handler in (shift, rotate, rotate_carry, double_shift) and ins.op_kind(ins.op_count - 1) not in IMMEDIATES
 
 
-def live_flags(code):
-    """For each instruction, the flags that someone may read after it. The others are not computed, which is most of
-    them. Calls and returns end their life: no function receives or gives back anything in the flags."""
-    everything = frozenset(FLAGS)
-    index = {ins.ip: k for k, ins in enumerate(code)}
-    after, following, reads, writes = [frozenset()] * len(code), [], [], []
+def successors(code):
+    """Where each instruction may go to. None: somewhere unknown."""
+    following = []
     for ins in code:
         flow, next_one = ins.flow_control, ins.ip + ins.len
-        if flow == FLOW.RETURN or flow in CALLS:
-            following.append([])
-        elif flow == FLOW.CONDITIONAL_BRANCH:
+        if flow == FLOW.CONDITIONAL_BRANCH:
             following.append([next_one, ins.near_branch_target])
         elif flow == FLOW.UNCONDITIONAL_BRANCH:
             following.append([ins.near_branch_target])
         elif flow == FLOW.INDIRECT_BRANCH:
             following.append([None])
         else:
-            following.append([next_one])
+            following.append([] if flow == FLOW.RETURN else [next_one])
+    return following
+
+
+def live_flags(code, following):
+    """For each instruction, the flags that someone may read after it. The others are not computed, which is most of
+    them. Calls and returns end their life: no function receives or gives back anything in the flags."""
+    everything = frozenset(FLAGS)
+    index = {ins.ip: k for k, ins in enumerate(code)}
+    after, reads, writes = [frozenset()] * len(code), [], []
+    for ins in code:
         reads.append(flag_names(ins.rflags_read))
         writes.append(frozenset() if may_keep_flags(ins) else flag_names(ins.rflags_modified))
     before = [frozenset()] * len(code)
@@ -202,6 +221,8 @@ def live_flags(code):
         changed = False
         for k in range(len(code) - 1, -1, -1):
             out = frozenset().union(*(before[index[a]] if a in index else everything for a in following[k]))
+            if code[k].flow_control in CALLS:
+                out = frozenset()
             into = reads[k] | (out - writes[k])
             if out != after[k] or into != before[k]:
                 after[k], before[k], changed = out, into, True

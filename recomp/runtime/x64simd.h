@@ -11,6 +11,9 @@ static inline X64Vec xv_load(uint64_t address, int bytes) {
     X64Vec v;
     memset(&v, 0, sizeof v);
     memcpy(&v, (const void *)(uintptr_t)address, (size_t)bytes);
+#ifdef X64_ORDER_WATCH
+    __asm__("" : "+m"(v)); /* the whole of it: when only some lanes matter, the compiler reads only them, one by one */
+#endif
     return v;
 }
 

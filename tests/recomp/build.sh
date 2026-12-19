@@ -27,7 +27,15 @@ clang --target=x86_64-unknown-linux-gnu -march=btver2 -std=c23 -O2 -ffreestandin
     -fasynchronous-unwind-tables -ffp-contract=off -Wall -Wextra -Werror -c tests/recomp/programs.c -o "$out/guest.o"
 ld.lld -m elf_x86_64 -shared -z defs -Bsymbolic --eh-frame-hdr --hash-style=sysv -z norelro -o "$out/programs.so" "$out/guest.o"
 "$PY" recomp/recomp.py "$out/programs.so" "$out/programs"
+# The same functions with other names, to be compiled without the barriers
+rm -f "$out"/unordered_*
+for source in "$out"/programs/{functions_*.c,functions.h,table.c}; do
+    name=$(basename "$source")
+    sed -E 's/\bf_([0-9a-f]+)/u_\1/g; s/x64_functions/x64_unordered_functions/; s/x64_function_count/x64_unordered_function_count/; s/"functions.h"/"unordered_functions.h"/' \
+        "$source" > "$out/unordered_$name"
+done
 "$PY" tests/recomp/test_reader.py "$out/programs.so"
+"$PY" tests/recomp/test_order.py
 "$PY" tests/recomp/forms.py "$out"
 
 flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wall -Wextra -Werror
@@ -40,6 +48,7 @@ compile() { # source, more flags
     clang "${flags[@]}" "${@:2}" -c "$1" -o "$object" & pids+=($!)
 }
 for source in "$out"/cases*.c "$out"/programs/*.c; do compile "$source" "${generated[@]}"; done
+for source in "$out"/unordered_*.c; do compile "$source" "${generated[@]}" -DX64_UNORDERED; done
 for source in recomp/runtime/x64ctx.c tests/recomp/runner.c; do compile "$source"; done
 clang "${flags[@]}" -c tests/recomp/native.c -o "$out/native.o" & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
@@ -49,3 +58,21 @@ mv "$out/expected.inc.new" "$out/expected.inc"
 # The same test that the Switch runs, in another process: nothing in the answers may depend on addresses
 clang "${flags[@]}" -o "$out/test_recomp.exe" tests/recomp/test_recomp.c "${shared[@]}" -lm -pthread
 "./$out/test_recomp.exe"
+# On Windows the threads library goes inside: the first DLL on the PATH may be an older one
+static=(); [[ $OSTYPE == msys* || $OSTYPE == cygwin* ]] && static=(-static)
+clang "${flags[@]}" "${static[@]}" -o "$out/test_order.exe" tests/recomp/test_order.c "${shared[@]}" -lm -pthread
+"./$out/test_order.exe"
+
+# The barriers: every access of the programs is watched
+watched=()
+pids=()
+for source in "$out"/programs/functions_*.c; do
+    object=$out/watch_$(basename "${source%.c}").o
+    watched+=("$object")
+    clang "${flags[@]}" "${generated[@]}" -DX64_ORDER_WATCH -Xclang -fsanitize=thread -mllvm -tsan-instrument-read-before-write=1 \
+        -mllvm -tsan-instrument-func-entry-exit=0 -c "$source" -o "$object" & pids+=($!)
+done
+clang "${flags[@]}" -c tests/recomp/order_watch.c -o "$out/order_watch.o" & pids+=($!)
+for pid in "${pids[@]}"; do wait "$pid"; done
+clang -o "$out/order_watch.exe" "$out/order_watch.o" "${watched[@]}" "$out/table.o" "$out/x64ctx.o" "$out/runner.o" -lm -pthread
+"./$out/order_watch.exe"
