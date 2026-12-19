@@ -31,7 +31,7 @@ int main(void) {
        i_term = FN(F0, "B6HVJtDYxEE#libSceInvitationDialog");
     F1 i_open = FN(F1, "0zU0G+wiVLA#libSceInvitationDialog"), i_result = FN(F1, "8XKR6wa64iQ#libSceInvitationDialog");
     struct { uint8_t base[48]; uint32_t size; int32_t mode, user; void *arg, *data; uint8_t pad[64]; } ip;
-    struct { void *arg; int32_t error; uint32_t result; void *users; uint8_t pad[32]; } ir;
+    struct { void *arg; int32_t error; uint32_t result; void *users; uint8_t pad[32]; } ir = {0};
     memset(&ip, 0, sizeof ip); ip.mode = 1; ip.arg = &ep;
     CHECK_EQ(i_result(&ir), CD(3)); CHECK_EQ(i_open(&ip), CD(6));
     CHECK_EQ(i_init(), 0); CHECK_EQ(i_result(&ir), CD(5)); CHECK_EQ(i_open(NULL), CD(0xD));
@@ -43,7 +43,7 @@ int main(void) {
     /* Commerce: the status belongs to the core, which owns Initialize/Open */
     F0 c_status = FN(F0, "CCbC+lqqvF0#libSceNpCommerce"), c_close = FN(F0, "NU3ckGHMFXo#libSceNpCommerce");
     F1 c_result = FN(F1, "r42bWcQbtZY#libSceNpCommerce");
-    struct { int32_t result; uint8_t authorized, pad[3]; void *user; uint8_t rest[32]; } cr;
+    struct { int32_t result; uint8_t authorized, pad[3]; void *user; uint8_t rest[32]; } cr = {0};
     CHECK_EQ(c_status(), 0); CHECK_EQ(c_close(), CD(3)); CHECK_EQ(c_result(&cr), CD(5));
     victory_set_commerce_status(running); CHECK_EQ(c_status(), 2); CHECK_EQ(c_result(&cr), CD(5));
     victory_set_commerce_status(finished); memset(&cr, 0xAA, sizeof cr);

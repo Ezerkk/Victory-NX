@@ -12,18 +12,23 @@ flags=(-std=c11 -O1 -g -Wall -Wextra -Werror)
 mkdir -p out/tests
 # Compilers outside MSYS2 cannot use its /tmp.
 TMP=$(cygpath -m "$PWD/out/tests" 2>/dev/null || echo "$PWD/out/tests"); export TMP TEMP=$TMP TMPDIR=$TMP
+# The slowest one, at the same time as the others
+(if bash tests/recomp/build.sh --check; then bash tests/recomp/build.sh; else echo "tradutor: teste pulado"; fi) > out/tests/recomp.txt 2>&1 &
+recomp=$!
+trap wait EXIT # it must not go on alone when another test fails
 "$PY" -I tests/test_check_repo.py
 for t in event_flag offline imports; do
     PATH=$cc_path "$CC" "${flags[@]}" -o "out/tests/$t.exe" "tests/test_$t.c" src/*.c -pthread
-    PATH=$cc_path "./out/tests/$t.exe"
+    PATH=$cc_path timeout 60 "./out/tests/$t.exe"
 done
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/page.exe tests/test_page.c switch/page.c
-PATH=$cc_path ./out/tests/page.exe
+PATH=$cc_path timeout 60 ./out/tests/page.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/memory.exe tests/test_memory.c
-PATH=$cc_path ./out/tests/memory.exe
+PATH=$cc_path timeout 60 ./out/tests/memory.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/demand.exe tests/test_demand.c switch/demand.c -pthread
-PATH=$cc_path ./out/tests/demand.exe
-if bash tests/recomp/build.sh --check; then bash tests/recomp/build.sh; else echo "tradutor: teste pulado"; fi
+PATH=$cc_path timeout 60 ./out/tests/demand.exe
+wait "$recomp" || { cat out/tests/recomp.txt; exit 1; }
+cat out/tests/recomp.txt
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
 if [[ -x $A64 || -x $A64.exe ]]; then
     for s in src/*.c; do
