@@ -7,6 +7,8 @@ O que já foi reaproveitado:
 | `src/event_flag.c` | Adaptado de `port/src/runtime_tlg.c` do gr2_pc, de HayatoG |
 | `src/offline_services.c` | Códigos de erro, estruturas e ordem das chamadas conforme o shadPS4 |
 | `pc/core_hooks.c` | Escrito para os pontos de encaixe do ps4_core, de HayatoG |
+| `switch/demand.c`, `switch/demand_switch.c` | Ideia e uso do kernel conforme `switch/source/lazy_mem.c` do OlympusPort, de KaueSantosOFC |
+| `switch/demand_entry.S` | Adaptado de `switch/source/lazy_mem_entry.s` do OlympusPort, de KaueSantosOFC |
 | `switch/graphics.c` | Sequência de início do deko3d conforme o exemplo `deko_basic` do [switch-examples](https://github.com/switchbrew/switch-examples), de fincs e contribuidores do devkitPro |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.

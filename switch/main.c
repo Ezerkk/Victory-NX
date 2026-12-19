@@ -37,11 +37,13 @@ static void __attribute__((format(printf, 2, 3))) add(uint32_t color, const char
 int test_event_flag(void);
 int test_offline(void);
 int test_imports(void);
+int test_demand(void); /* test_demand.c, here */
 enum { WAITING, RUNNING, PASSED, FAILED };
 static struct { const char *name; int (*run)(void); atomic_int state; char message[128]; } tests[] = {
     {"Sincronização (event flags)", test_event_flag, WAITING, ""},
     {"Diálogos e serviços sem internet", test_offline, WAITING, ""},
     {"As 47 funções têm resposta", test_imports, WAITING, ""},
+    {"Memória sob demanda", test_demand, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };
 static int current;         /* only the test thread uses these two */
@@ -52,6 +54,14 @@ _Noreturn void check_failed(const char *file, int line, const char *what, long l
     snprintf(tests[current].message, sizeof tests[current].message, "%s:%d %s = %#llx, esperado %#llx",
              name ? name + 1 : file, line, what, (unsigned long long)got, (unsigned long long)want);
     longjmp(test_failed, 1);
+}
+
+/* Something worth seeing from a test that passed */
+void __attribute__((format(printf, 1, 2))) test_note(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(tests[current].message, sizeof tests[current].message, format, arguments);
+    va_end(arguments);
 }
 
 static void *run_tests(void *unused) {
@@ -98,7 +108,7 @@ static bool add_tests(bool stuck) {
         int state = atomic_load(&tests[i].state);
         bool frozen = stuck && state == RUNNING;
         add(frozen ? RED : colors[state], "  %-8s %s", frozen ? "TRAVOU" : words[state], tests[i].name);
-        if (state == FAILED) add(RED, "    %s", tests[i].message);
+        if (state >= PASSED && tests[i].message[0]) add(state == FAILED ? RED : GRAY, "    %s", tests[i].message);
         passed += state == PASSED;
         done += state >= PASSED;
     }
@@ -182,8 +192,9 @@ int main(void) {
                 progress = now;
                 line_count = fixed;
                 finished = add_tests(stuck);
+                const bool saved = save(); /* at each step: if a test closes the program, the file says which */
                 if (finished) {
-                    add(GRAY, "%s", save() ? "Salvo em " FOLDER "/resultado.txt" : "Não consegui salvar o resultado no cartão SD.");
+                    add(GRAY, "%s", saved ? "Salvo em " FOLDER "/resultado.txt" : "Não consegui salvar o resultado no cartão SD.");
                     add(GRAY, "Aperte + para sair.");
                 }
                 show(font);

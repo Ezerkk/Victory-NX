@@ -22,10 +22,11 @@ compile() { # source, name, more flags
     "$cc" "${flags[@]}" "${@:3}" -c "$1" -o "$out/obj/$2.o"
     objects+=("$out/obj/$2.o")
 }
-for source in switch/*.c src/*.c; do compile "$source" "$(basename "$source" .c)"; done
+for source in switch/*.c switch/*.S src/*.c; do compile "$source" "$(basename "${source%.*}")"; done
 for test in event_flag offline imports; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
-"$cc" -specs="$DEVKITPRO/libnx/switch.specs" -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
+# The wrap puts demand_entry.S before libnx's exception entry.
+"$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
     -ldeko3dd -lnx -lm -o "$out/victory-nx.elf"
 version=$(git describe --always --dirty 2>/dev/null || echo dev)
 "$DKP/tools/bin/nacptool" --create "Victory-Nx" "Ezerkk" "$version" "$out/victory-nx.nacp"

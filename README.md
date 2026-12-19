@@ -12,6 +12,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] As 47 funções que faltavam no PS4 Core, com testes
 - [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
 - [x] Programa de teste no Switch: imagem com deko3d e testes das 47 funções funcionam no console
+- [x] Memória sob demanda escrita e testada no PC (falta confirmar no console)
 - [ ] Jogo rodando no PC, como referência
 - [ ] Tradução do código x86-64 para ARM64
 - [ ] Início do jogo no Switch
@@ -28,7 +29,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 |---|---|
 | `src/` | Funções do sistema usadas no PC e no Switch |
 | `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
-| `switch/` | Programa de teste para o Switch |
+| `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |
 | `tests/` | Testes |
