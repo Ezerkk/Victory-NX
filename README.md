@@ -13,8 +13,10 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
 - [x] Programa de teste no Switch: imagem com deko3d e testes das 47 funções funcionam no console
 - [x] Memória sob demanda no Switch, testada no console
+- [x] Tradutor de x86-64 para C, comparado com a CPU do PC instrução por instrução
+- [ ] O mesmo teste do tradutor passando no console
 - [ ] Jogo rodando no PC, como referência
-- [ ] Tradução do código x86-64 para ARM64
+- [ ] Tradução do código do jogo
 - [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
@@ -29,6 +31,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 |---|---|
 | `src/` | Funções do sistema usadas no PC e no Switch |
 | `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
+| `recomp/` | Tradutor de x86-64 para C e o que o código traduzido usa |
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |
@@ -48,15 +51,26 @@ Para testar, é preciso Python 3.12 ou mais novo e GCC ou Clang. Com o devkitPro
 bash tests/run.sh
 ```
 
+### Tradutor
+
+`recomp/recomp.py` transforma um programa x86-64 em C, que é compilado para o Switch. O teste dele monta milhares de instruções, traduz alguns programas pequenos escritos para isso e compara tudo com a CPU do PC. Precisa de um PC com AVX, Clang e LLD no `PATH`, e do iced-x86:
+
+```sh
+pip install -r recomp/requirements.txt
+bash tests/recomp/build.sh
+```
+
+O resultado da tradução de um jogo é derivado do jogo: não publique.
+
 ### Programa de teste no Switch
 
-Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`). Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
+Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`), e do que o teste do tradutor precisa. Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
 
 ```sh
 bash switch/build.sh    # gera out/switch/victory-nx.nro
 ```
 
-Copie o `.nro` para a pasta `switch` do cartão SD. Pelo Álbum a memória é reduzida. Para as condições que o port vai usar, crie no Sphaira um atalho (forwarder) do `.nro` com endereços de 39 bits e 4 núcleos; abrir o hbmenu segurando R ao iniciar um jogo também dá a memória completa, mas os endereços e os núcleos dependem do jogo. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão.
+Copie o `.nro` para a pasta `switch` do cartão SD. Pelo Álbum a memória é reduzida. Para as condições que o port vai usar, crie no Sphaira um atalho (forwarder) do `.nro` com endereços de 39 bits e 4 núcleos; abrir o hbmenu segurando R ao iniciar um jogo também dá a memória completa, mas os endereços e os núcleos dependem do jogo. O resultado aparece na tela e fica em `switch/victory-nx/resultado.txt` no cartão. Se o tradutor der alguma diferença, os detalhes ficam em `tradutor.txt`, na mesma pasta.
 
 ### Versão de referência no PC
 

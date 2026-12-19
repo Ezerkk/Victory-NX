@@ -1,0 +1,323 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Small programs for the translator, built for the PS4's processor (btver2) by the same family of compilers it uses.
+ * Each one fills `out` (4096 bytes) and returns a number; the real CPU and the translation must agree. */
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64;
+typedef signed char s8; typedef short s16; typedef int s32; typedef long s64;
+typedef float f4 __attribute__((vector_size(16)));
+typedef float f8 __attribute__((vector_size(32)));
+#define PROGRAM __attribute__((visibility("default"), noinline)) u64
+#define KEEP __attribute__((noinline)) static
+
+/* The compiler calls these by itself */
+void *memset(void *to, int value, u64 size) { u8 *p = to; while (size--) { *p++ = (u8)value; __asm__ volatile("" : : : "memory"); } return to; }
+void *memcpy(void *to, const void *from, u64 size) {
+    u8 *p = to; const u8 *q = from;
+    while (size--) { *p++ = *q++; __asm__ volatile("" : : : "memory"); }
+    return to;
+}
+
+static u64 next(u64 *seed) { *seed ^= *seed << 13; *seed ^= *seed >> 7; *seed ^= *seed << 17; return *seed; }
+
+KEEP u64 fib(u64 n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+PROGRAM fibonacci(u64 *out, u64 seed) {
+    for (u64 i = 0; i < 12; ++i) out[i] = fib(i + (seed & 3));
+    return fib(15);
+}
+
+KEEP void quick(s32 *a, s64 low, s64 high) {
+    while (low < high) {
+        s32 pivot = a[(low + high) / 2]; s64 i = low, j = high;
+        while (i <= j) {
+            while (a[i] < pivot) ++i;
+            while (a[j] > pivot) --j;
+            if (i <= j) { s32 t = a[i]; a[i++] = a[j]; a[j--] = t; }
+        }
+        if (j - low < high - i) { quick(a, low, j); low = i; } else { quick(a, i, high); high = j; }
+    }
+}
+PROGRAM sort(s32 *out, u64 seed) {
+    for (int i = 0; i < 1024; ++i) out[i] = (s32)next(&seed) >> (seed & 15);
+    quick(out, 0, 1023);
+    u64 ordered = 0;
+    for (int i = 1; i < 1024; ++i) ordered += out[i - 1] <= out[i];
+    return ordered;
+}
+
+typedef struct Node { u32 key, value; u16 next; } Node;
+PROGRAM hash_table(u8 *out, u64 seed) {
+    static Node nodes[200]; static u16 heads[64];
+    u32 used = 1, found = 0;
+    for (int i = 0; i < 64; ++i) heads[i] = 0;
+    for (int i = 0; i < 400; ++i) {
+        u32 key = (u32)next(&seed) % 150, slot = key * 2654435761u >> 26; u16 n = heads[slot];
+        while (n && nodes[n].key != key) n = nodes[n].next;
+        if (!n) { n = (u16)used++; nodes[n] = (Node){key, 0, heads[slot]}; heads[slot] = n; } else ++found;
+        nodes[n].value += (u32)i;
+    }
+    for (u32 i = 0; i < used; ++i) ((u32 *)out)[i] = nodes[i].key ^ nodes[i].value << 8;
+    return (u64)found << 32 | used;
+}
+
+PROGRAM checksum(u32 *out, u64 seed) {
+    u32 table[256], crc = ~0u; u64 a = 1, b = 0;
+    for (u32 i = 0; i < 256; ++i) { u32 c = i; for (int k = 0; k < 8; ++k) c = c & 1 ? c >> 1 ^ 0xedb88320 : c >> 1; table[i] = c; }
+    for (int i = 0; i < 1000; ++i) {
+        u8 byte = (u8)next(&seed);
+        crc = crc >> 8 ^ table[(crc ^ byte) & 255]; a = (a + byte) % 65521; b = (b + a) % 65521;
+        out[i] = crc;
+    }
+    return (b << 16 | a) ^ (u64)~crc << 32;
+}
+
+KEEP int number(char *to, s64 value, u32 base) {
+    char digits[70]; int n = 0, at = 0; u64 v = value < 0 ? -(u64)value : (u64)value;
+    do { digits[n++] = "0123456789abcdefghijklmnopqrstuvwxyz"[v % base]; v /= base; } while (v);
+    if (value < 0) to[at++] = '-';
+    while (n) to[at++] = digits[--n];
+    to[at] = 0;
+    return at;
+}
+PROGRAM text(char *out, u64 seed) {
+    u64 sum = 0; int at = 0;
+    for (int i = 0; i < 40; ++i) {
+        u32 base = 2 + (u32)(next(&seed) % 35); s64 value = (s64)next(&seed) >> (i % 50), back = 0;
+        int length = number(out + at, value, base);
+        for (const char *p = out + at + (out[at] == '-'); *p; ++p) back = back * base + (*p <= '9' ? *p - '0' : *p - 'a' + 10);
+        sum += (out[at] == '-' ? -back : back) == value;
+        at += length + 1;
+    }
+    return sum;
+}
+
+PROGRAM switches(u32 *out, u64 seed) {
+    u64 stack[64]; int top = 0; u64 result = 0;
+    for (int i = 0; i < 1000; ++i) {
+        u64 r = next(&seed); u64 a = top > 0 ? stack[top - 1] : 1, b = top > 1 ? stack[top - 2] : 2;
+        switch (r >> 8 & 15) {
+        case 0: case 1: case 2: if (top < 64) stack[top++] = r >> 20; break;
+        case 3: if (top > 1) { --top; stack[top - 1] = a + b; } break;
+        case 4: if (top > 1) { --top; stack[top - 1] = a - b; } break;
+        case 5: if (top > 1) { --top; stack[top - 1] = a * b; } break;
+        case 6: if (top > 1) { --top; stack[top - 1] = b / (a | 1); } break;
+        case 7: if (top) stack[top - 1] = ~a; break;
+        case 8: if (top) stack[top - 1] = a << (b & 63); break;
+        case 9: if (top) stack[top - 1] = (u64)((s64)a >> (b & 63)); break;
+        case 10: if (top > 1) { stack[top - 1] = b; stack[top - 2] = a; } break;
+        case 11: if (top) stack[top - 1] = a % 1000003; break;
+        case 13: if (top) --top; break;
+        case 15: result ^= a; break;
+        default: result = result << 7 | result >> 57;
+        }
+        out[i] = (u32)(top ? stack[top - 1] : 0) ^ (u32)top;
+    }
+    return result;
+}
+
+KEEP u64 op_add(u64 a, u64 b) { return a + b; }
+KEEP u64 op_mix(u64 a, u64 b) { return (a ^ b >> 31) * 0x94d049bb133111eb; }
+KEEP u64 op_min(u64 a, u64 b) { return a < b ? a : b; }
+KEEP u64 op_turn(u64 a, u64 b) { return a << (b & 63) | a >> (-b & 63); }
+typedef struct { u64 (*apply)(u64, u64); const char *name; } Operation;
+static const Operation operations[] = {{op_add, "add"}, {op_mix, "mix"}, {op_min, "min"}, {op_turn, "turn"}};
+PROGRAM indirect_calls(u64 *out, u64 seed) {
+    u64 value = seed;
+    for (int i = 0; i < 500; ++i) {
+        const Operation *op = &operations[next(&seed) >> 11 & 3];
+        value = op->apply(value, seed) + (u64)op->name[i % 3];
+        out[i] = value;
+    }
+    return value;
+}
+
+PROGRAM wide_integers(u64 *out, u64 seed) {
+    unsigned __int128 sum = 1; __int128 balance = -5;
+    for (int i = 0; i < 120; i += 4) {
+        u64 a = next(&seed), b = next(&seed) >> (i & 31) | 1;
+        sum = sum * a + b; balance -= (__int128)(s64)a * (s64)b; balance = balance << 3 | (balance >> 125 & 7);
+        sum ^= sum >> (i & 63);
+        out[i] = (u64)sum; out[i + 1] = (u64)(sum >> 64); out[i + 2] = (u64)balance; out[i + 3] = (u64)(balance >> 64);
+        out[i] += a / b; out[i + 1] += a % b; out[i + 2] += (u64)((s64)a / (s64)b); out[i + 3] += (u64)((s32)a / ((s32)b | 1));
+    }
+    return balance < 0;
+}
+
+/* -ffp-contract: a fused multiply and add would change these */
+KEEP void multiply(float *restrict r, const float *a, const float *b) {
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+        float sum = 0;
+        for (int k = 0; k < 4; ++k) sum += a[i * 4 + k] * b[k * 4 + j];
+        r[i * 4 + j] = sum;
+    }
+}
+PROGRAM matrices(float *out, u64 seed) {
+    float a[16], b[16], c[16];
+    for (int i = 0; i < 16; ++i) { a[i] = (float)(s32)next(&seed) * 0x1p-31f; b[i] = (float)(s32)next(&seed) * 0x1p-30f; }
+    for (int n = 0; n < 60; ++n) {
+        multiply(c, a, b);
+        f4 length = {0};
+        for (int i = 0; i < 4; ++i) { f4 row = *(f4 *)__builtin_assume_aligned(&c[i * 4], 4); length += row * row; }
+        f8 wide = {1, 2, 3, 4, 5, 6, 7, 8};
+        for (int i = 0; i < 8; ++i) wide[i] *= c[i] + length[i & 3];
+        wide = wide * wide + wide;
+        for (int i = 0; i < 16; ++i) { a[i] = b[i]; b[i] = c[i] / (1 + length[i >> 2]); out[n * 16 + i] = b[i] + wide[i & 7]; }
+    }
+    return (u64)(s64)(out[7] * 1000);
+}
+
+KEEP double sine(double x) {
+    double k = __builtin_floor(x / 6.283185307179586 + 0.5), y = x - k * 6.283185307179586, term = y, sum = y;
+    for (int i = 1; i < 12; ++i) { term *= -y * y / ((2 * i) * (2 * i + 1)); sum += term; }
+    return sum;
+}
+PROGRAM float_math(double *out, u64 seed) {
+    for (int i = 0; i < 100; ++i) {
+        double x = (double)(s64)next(&seed) * 0x1p-55; float f = (float)x;
+        out[i * 5] = sine(x); out[i * 5 + 1] = __builtin_sqrt(x < 0 ? -x : x) + __builtin_ceil(x);
+        out[i * 5 + 2] = (f < 1 ? f : 1) + (f > -2 ? f : -2) * 3; out[i * 5 + 3] = __builtin_truncf(f) - __builtin_rintf(f);
+        out[i * 5 + 4] = f * 1e-38f * 1e-5f; /* too small: zero, in the PS4's mode */
+    }
+    return out[4] == 0;
+}
+
+PROGRAM conversions(s64 *out, u64 seed) {
+    static const double special[] = {0, -0.0, 0.5, 1.5, 2.5, -0.5, -2.5, 2147483647, 2147483648, -2147483648, -2147483649.0, 4e9, 1e18, 9.3e18,
+                                     -9.3e18, 1e300, __builtin_inf(), -__builtin_inf(), __builtin_nan("")};
+    int at = 0;
+    for (u32 i = 0; i < 60; ++i) {
+        volatile double d = i < sizeof special / 8 ? special[i] : (double)(s64)next(&seed) / (double)(1ul << (seed & 63));
+        volatile float f = (float)d; s64 a, b; s32 c, e;
+        __asm__("vcvttsd2si %1, %0" : "=r"(a) : "x"(d)); __asm__("vcvtsd2si %1, %0" : "=r"(b) : "x"(d));
+        __asm__("vcvttss2si %1, %0" : "=r"(c) : "x"(f)); __asm__("vcvtss2si %1, %0" : "=r"(e) : "x"(f));
+        out[at++] = a; out[at++] = b; out[at++] = (s64)c << 32 | (u32)e;
+        out[at++] = (s64)((double)(u64)a * 0.5 < 1e19); out[at++] = (s64)((float)(u32)c + (float)(s16)e);
+        out[at++] = (d < 1) | (d <= 1) << 1 | (d == d) << 2 | (f > 2) << 3 | (f != 2.5f) << 4 | (d >= 0) << 5;
+    }
+    return (u64)at;
+}
+
+PROGRAM bits(u64 *out, u64 seed) {
+    u64 total = 0;
+    for (int i = 0; i < 500; ++i) {
+        u64 v = next(&seed) >> (i & 63), r = 0;
+        r += (u64)__builtin_popcountll(v); r += v ? (u64)__builtin_clzll(v) * 100 : 7; r += v ? (u64)__builtin_ctzll(v) * 10000 : 9;
+        r ^= __builtin_bswap64(v) ^ __builtin_bswap32((u32)v) ^ __builtin_bswap16((u16)v); r += v & -v; r ^= v & (v - 1); r += ~v & seed;
+        r ^= v >> 5 & 0x3ff; r += (u64)(s8)v + (u64)(s16)(v >> 8) + (u64)(s32)(v >> 16);
+        if (v >> (seed & 63) & 1) r = ~r;
+        out[i] = r; total += r;
+    }
+    return total;
+}
+
+KEEP u64 eleven(u8 a, s16 b, s32 c, u64 d, float e, double f, s8 *g, u64 h, u64 i, s32 j, float k) {
+    return a + (u64)b * 3 + (u64)c * 5 + d * 7 + (u64)(s64)(e * 11) + (u64)(s64)(f * 13) + (u64)*g * 17 + h * 19 + i * 23 + (u64)j * 29 + (u64)(s64)(k * 31);
+}
+typedef struct { u64 a, b, c; float d; } Large;
+KEEP Large large(u64 x, float y) { return (Large){x, x * 3, ~x, y / 3}; }
+PROGRAM many_arguments(u64 *out, u64 seed) {
+    u64 sum = 0;
+    for (int i = 0; i < 200; i += 2) {
+        u64 v = next(&seed); s8 byte = (s8)(v >> 3);
+        out[i] = eleven((u8)v, (s16)v, (s32)v, v, (float)(v & 1023) / 8, (double)(v & 65535) / 64, &byte, v >> 1, v >> 2, (s32)(v >> 7), (float)(v & 255));
+        Large l = large(v, (float)(v & 4095));
+        out[i + 1] = l.a ^ l.b ^ l.c ^ (u64)(l.d * 64);
+        sum += out[i] ^ out[i + 1];
+    }
+    return sum;
+}
+
+static u64 counter = 100; static u8 grid[32][32]; static const u64 *pointer = &counter;
+KEEP u64 count(u64 by) { counter += by; return *pointer; }
+PROGRAM global_state(u64 *out, u64 seed) {
+    for (int i = 0; i < 32; ++i) for (int j = 0; j < 32; ++j) grid[i][j] = next(&seed) >> 40 & 1;
+    for (int step = 0; step < 4; ++step) {
+        u8 old[32][32]; u64 alive = 0;
+        for (int i = 0; i < 32; ++i) for (int j = 0; j < 32; ++j) old[i][j] = grid[i][j];
+        for (int i = 0; i < 32; ++i) for (int j = 0; j < 32; ++j) {
+            int n = 0;
+            for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) if (x | y) n += old[(i + y) & 31][(j + x) & 31];
+            grid[i][j] = n == 3 || (n == 2 && old[i][j]); alive += grid[i][j];
+        }
+        out[step] = count(alive);
+    }
+    for (int i = 0; i < 1024; ++i) ((u8 *)out)[64 + i] = grid[i >> 5][i & 31];
+    return counter;
+}
+
+KEEP u64 odd(u64 n, u64 x);
+KEEP u64 even(u64 n, u64 x) { if (n == 0) return x; [[clang::musttail]] return odd(n - 1, x * 3 + 1); }
+KEEP u64 odd(u64 n, u64 x) { if (n == 0) return ~x; [[clang::musttail]] return even(n - 1, x ^ n); }
+KEEP u64 last(u64 a, u64 b) { if (a & 1) [[clang::musttail]] return operations[b & 3].apply(a, b); return b; }
+PROGRAM tail_calls(u64 *out, u64 seed) {
+    for (u64 i = 0; i < 50; ++i) { out[i] = even(i * 3, seed) + last(next(&seed), i); }
+    return even(2001, seed);
+}
+
+/* The compiler may keep things in the 128 bytes below RSP: the first LEA goes past them */
+PROGRAM stack_tricks(u64 *out, u64 seed) {
+    u64 flags, again, where; u32 mode;
+    for (int i = 0; i < 30; ++i) {
+        u64 a = next(&seed), b = i & 1 ? a : next(&seed), moved = 0;
+        __asm__ volatile("lea -128(%%rsp), %%rsp\n\tcmp %3, %2\n\tpushfq\n\tpop %0\n\ttest %%rsp, %%rsp\n\tpush %0\n\tpopfq\n\tpushfq\n\tpop %1\n\t"
+                         "lea 128(%%rsp), %%rsp"
+                         : "=&r"(flags), "=&r"(again) : "r"(a), "r"(b) : "cc", "memory");
+        out[i * 4] = flags & 0x8c5; out[i * 4 + 1] = again & 0x8c5;
+        __asm__ volatile("lea -128(%%rsp), %%rsp\n\tmov %%rsp, %0\n\tpush %1\n\tpush (%%rsp)\n\tpop 8(%%rsp)\n\tpushq $-7\n\tpop %%rcx\n\t"
+                         "pop %1\n\tadd %%rcx, %1\n\tsub %%rsp, %0\n\tlea 128(%%rsp), %%rsp"
+                         : "=&r"(where), "+r"(a) : : "rcx", "cc", "memory");
+        out[i * 4 + 2] = a + where;
+        __asm__ volatile("mov %1, %%rcx\n\tand $15, %%rcx\n1:\tadd %1, %0\n\tloop 1b\n\tjrcxz 2f\n\tnot %0\n2:" : "+r"(moved) : "r"(a | 1) : "rcx", "cc");
+        out[i * 4 + 3] = moved;
+    }
+    __asm__ volatile("stmxcsr %0" : "=m"(mode));
+    __asm__ volatile("ldmxcsr %0" : : "m"((u32){0x1f80 | 1 << 13})); /* round down, for one sum */
+    volatile float one = 1, third = 3; out[200] = (u64)(one / third * 0x1p40f); out[201] = (u64)(s64)__builtin_rint(-(double)one / 2);
+    __asm__ volatile("ldmxcsr %0" : : "m"(mode));
+    out[202] = (u64)(one / third * 0x1p40f);
+    return mode & 0xffc0;
+}
+
+PROGRAM atomics(u64 *out, u64 seed) {
+    u64 value = seed; u32 small = (u32)seed; _Alignas(16) unsigned __int128 wide = seed;
+    for (int i = 0; i < 100; i += 5) {
+        u64 v = next(&seed), expected = i % 2 ? value : v;
+        out[i] = __atomic_fetch_add(&value, v, 5); out[i + 1] = __atomic_exchange_n(&small, (u32)v, 5);
+        out[i + 2] = __atomic_compare_exchange_n(&value, &expected, v * 3, 0, 5, 5) + expected; __atomic_fetch_or(&small, 0x10, 5);
+        out[i + 3] = __sync_sub_and_fetch(&value, 1) ^ small;
+        unsigned __int128 want = i % 2 ? wide : 1;
+        out[i + 4] = __sync_bool_compare_and_swap(&wide, want, want + ((unsigned __int128)v << 32));
+        __atomic_thread_fence(5);
+    }
+    return value ^ (u64)wide ^ (u64)(wide >> 64);
+}
+
+PROGRAM string_instructions(u8 *out, u64 seed) {
+    u64 left; u8 *end;
+    for (int i = 0; i < 256; ++i) out[i] = (u8)next(&seed) & 7;
+    void *to = out + 256, *from = out; u64 n = 100;
+    __asm__ volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(n) : : "memory");
+    to = out + 1001; from = out + 1000; n = 50; out[1000] = 0x5a; /* a copy over itself repeats the pattern */
+    __asm__ volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(n) : : "memory");
+    to = out + 2000; n = 33;
+    __asm__ volatile("rep stosq" : "+D"(to), "+c"(n) : "a"(seed) : "memory");
+    left = 256; end = out;
+    __asm__ volatile("repne scasb" : "+D"(end), "+c"(left) : "a"(5) : "cc", "memory");
+    to = out + 256; from = out; n = 100;
+    __asm__ volatile("repe cmpsb" : "+D"(to), "+S"(from), "+c"(n) : : "cc", "memory");
+    to = out + 3000 + 8 * 9; from = out + 8 * 9; u64 m = 10;
+    __asm__ volatile("std\n\trep movsq\n\tcld" : "+D"(to), "+S"(from), "+c"(m) : : "cc", "memory");
+    return left << 32 | (u64)(end - out) << 16 | n;
+}
+
+/* Flags made before a jump and read only where it lands, and a carry that lives through a whole loop */
+PROGRAM flags_across_jumps(u64 *out, u64 seed) {
+    for (int i = 0; i < 100; i += 5) {
+        u64 a[4], b[4], a0 = next(&seed), b0 = next(&seed), r = next(&seed), carry = 0, n = 4, at = 0, t;
+        for (int k = 0; k < 4; ++k) { a[k] = next(&seed) | (k & 1 ? 0 : ~0ul << 8); b[k] = i & 1 ? ~a[k] : next(&seed); }
+        __asm__ volatile("cmp %2, %1\n\tjs 1f\n\ttest %1, %1\n\tjmp 2f\n1:\tadc %1, %0\n2:" : "+&r"(r) : "r"(a0), "r"(b0) : "cc");
+        out[i] = r;
+        __asm__ volatile("clc\n1:\tmov (%4,%1,8), %3\n\tadc (%5,%1,8), %3\n\tmov %3, (%6,%1,8)\n\tlea 1(%1), %1\n\tdec %2\n\tjnz 1b\n\tadc $0, %0"
+                         : "+&r"(carry), "+&r"(at), "+&r"(n), "=&r"(t) : "r"(a), "r"(b), "r"(a) : "cc", "memory");
+        for (int k = 0; k < 4; ++k) out[i + 1 + k] = a[k] + carry;
+    }
+    return seed;
+}

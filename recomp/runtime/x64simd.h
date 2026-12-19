@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Helpers of the SSE/AVX code written by recomp/simd.py.
+ * Adapted from switch/include/x64simd.h of OlympusPort, by KaueSantosOFC. */
+#ifndef VICTORY_X64SIMD_H
+#define VICTORY_X64SIMD_H
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+static inline X64Vec xv_load(uint64_t address, int bytes) {
+    X64Vec v;
+    memset(&v, 0, sizeof v);
+    memcpy(&v, (const void *)(uintptr_t)address, (size_t)bytes);
+    return v;
+}
+
+static inline void xv_store(uint64_t address, const X64Vec *v, int bytes) {
+    memcpy((void *)(uintptr_t)address, v, (size_t)bytes);
+}
+
+/* What MINPS and MAXPS give: with the PS4's MXCSR, a denormal comes out as zero even though nothing was calculated.
+ * Done on the bits, because a comparison and a selection alone leave it as it was. */
+static inline uint32_t xv_flush32(float x) {
+    uint32_t bits;
+    memcpy(&bits, &x, 4);
+    return bits & 0x7f800000 ? bits : bits & 0x80000000;
+}
+static inline uint64_t xv_flush64(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    return bits & 0x7ff0000000000000 ? bits : bits & 0x8000000000000000;
+}
+
+/* Predicates of CMPPS and the others. Signaling and quiet ones only differ in exceptions, which are masked. */
+static inline int xv_compare(double a, double b, int predicate) {
+    switch (predicate & 15) {
+    case 0: return a == b;
+    case 1: return a < b;
+    case 2: return a <= b;
+    case 3: return a != a || b != b;
+    case 4: return a != b;
+    case 5: return !(a < b);
+    case 6: return !(a <= b);
+    case 7: return a == a && b == b;
+    case 8: return !(a < b) && !(a > b);
+    case 9: return !(a >= b);
+    case 10: return !(a > b);
+    case 11: return 0;
+    case 12: return a < b || a > b;
+    case 13: return a >= b;
+    case 14: return a > b;
+    default: return 1;
+    }
+}
+
+/* ROUNDPS and the others: bit 2 takes the mode of MXCSR, which is the CPU's while translated code runs */
+static inline float xv_roundf(float x, int mode) {
+    switch (mode & 4 ? 4 : mode & 3) {
+    case 0: return __builtin_roundevenf(x);
+    case 1: return floorf(x);
+    case 2: return ceilf(x);
+    case 3: return truncf(x);
+    default: return nearbyintf(x);
+    }
+}
+static inline double xv_round(double x, int mode) {
+    switch (mode & 4 ? 4 : mode & 3) {
+    case 0: return __builtin_roundeven(x);
+    case 1: return floor(x);
+    case 2: return ceil(x);
+    case 3: return trunc(x);
+    default: return nearbyint(x);
+    }
+}
+
+/* Float to integer: x86 answers 0x80000000 to NaN and to anything out of range, ARM answers 0 or the nearest limit */
+static inline int32_t xv_to_i32(double x, int truncate) {
+    if (!truncate) x = nearbyint(x);
+    return x > -2147483649.0 && x < 2147483648.0 ? (int32_t)x : INT32_MIN;
+}
+static inline int64_t xv_to_i64(double x, int truncate) {
+    if (!truncate) x = nearbyint(x);
+    return x >= -9223372036854775808.0 && x < 9223372036854775808.0 ? (int64_t)x : INT64_MIN;
+}
+
+static inline int16_t xv_sat16(int32_t v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v; }
+#endif

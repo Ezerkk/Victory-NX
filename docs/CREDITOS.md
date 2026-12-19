@@ -10,6 +10,11 @@ O que já foi reaproveitado:
 | `switch/demand.c`, `switch/demand_switch.c` | Ideia e uso do kernel conforme `switch/source/lazy_mem.c` do OlympusPort, de KaueSantosOFC |
 | `switch/demand_entry.S` | Adaptado de `switch/source/lazy_mem_entry.s` do OlympusPort, de KaueSantosOFC |
 | `switch/graphics.c` | Sequência de início do deko3d conforme o exemplo `deko_basic` do [switch-examples](https://github.com/switchbrew/switch-examples), de fincs e contribuidores do devkitPro |
+| `recomp/instructions.py`, `recomp/simd.py` | Adaptados de `recompiler.py` e `simd.py`, em `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
+| `recomp/ehframe.py`, `recomp/jumptables.py` | De `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
+| `recomp/functions.py` | Adaptado de `scripts/add_missing_functions.py` e `scripts/add_cluster_auto.py` do OlympusPort, de KaueSantosOFC |
+| `recomp/runtime/` | Adaptado de `x64ctx.c`, `x64ctx.h` e `x64simd.h` do OlympusPort, de KaueSantosOFC |
+| `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
 
@@ -33,6 +38,8 @@ O OlympusPort também deriva do SpartanPort e traz partes do [GOW3rehooked](http
 O bbport pede que quem reutilizar seu código mantenha os avisos e o arquivo `NOTICE`, e informe a origem com link para o repositório.
 
 O programa do Switch usa [devkitA64 e libnx](https://github.com/switchbrew/libnx) (ISC; a fonte da tela vem da libnx) e [deko3d](https://github.com/devkitPro/deko3d) (zlib), de fincs, Switchbrew e devkitPro.
+
+O tradutor lê as instruções com o [iced-x86](https://github.com/icedland/iced) (MIT), de 0xd4d e contribuidores, que cada pessoa instala à parte.
 
 Ferramentas usadas na análise: Ghidra (Apache-2.0). Os nomes das funções vêm da lista pública de NIDs do shadPS4.
 

@@ -38,12 +38,14 @@ int test_event_flag(void);
 int test_offline(void);
 int test_imports(void);
 int test_demand(void); /* test_demand.c, here */
+int test_recomp(void); /* tests/recomp */
 enum { WAITING, RUNNING, PASSED, FAILED };
 static struct { const char *name; int (*run)(void); atomic_int state; char message[128]; } tests[] = {
     {"Sincronização (event flags)", test_event_flag, WAITING, ""},
     {"Diálogos e serviços sem internet", test_offline, WAITING, ""},
     {"As 47 funções têm resposta", test_imports, WAITING, ""},
     {"Memória sob demanda", test_demand, WAITING, ""},
+    {"Tradutor de x86-64", test_recomp, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };
 static int current;         /* only the test thread uses these two */

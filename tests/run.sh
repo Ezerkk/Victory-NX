@@ -23,6 +23,7 @@ PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/memory.exe tests/test_memory.c
 PATH=$cc_path ./out/tests/memory.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/demand.exe tests/test_demand.c switch/demand.c -pthread
 PATH=$cc_path ./out/tests/demand.exe
+if bash tests/recomp/build.sh --check; then bash tests/recomp/build.sh; else echo "tradutor: teste pulado"; fi
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
 if [[ -x $A64 || -x $A64.exe ]]; then
     for s in src/*.c; do

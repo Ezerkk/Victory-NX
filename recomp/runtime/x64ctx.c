@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Runtime of the translated code. Adapted from tools/x64recomp/runtime/x64ctx.c of OlympusPort, by KaueSantosOFC. */
+#include "x64ctx.h"
+#ifdef __SWITCH__
+#include <switch.h>
+#else
+#include <sched.h>
+#endif
+
+enum { MXCSR_DAZ = 1 << 6, MXCSR_FTZ = 1 << 15 };
+
+#ifdef __aarch64__
+static uint64_t get_fp(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+static void set_fp(uint64_t v) { __asm__ volatile("msr fpcr, %0\n\tisb" : : "r"(v)); }
+/* FZ covers both directions. The rounding modes are the same four, with up and down swapped. */
+static uint64_t host_mode(uint32_t mxcsr) {
+    static const uint8_t rounding[] = {0, 2, 1, 3};
+    return (uint64_t)rounding[mxcsr >> 13 & 3] << 22 | (uint64_t)((mxcsr & (MXCSR_DAZ | MXCSR_FTZ)) != 0) << 24;
+}
+#else
+static uint64_t get_fp(void) { uint32_t v; __asm__ volatile("stmxcsr %0" : "=m"(v)); return v; }
+static void set_fp(uint64_t mode) { uint32_t v = (uint32_t)mode; __asm__ volatile("ldmxcsr %0" : : "m"(v)); }
+static uint64_t host_mode(uint32_t mxcsr) { return mxcsr; }
+#endif
+
+void x64_enter(X64Ctx *ctx) { ctx->host_fp = get_fp(); set_fp(host_mode(ctx->mxcsr)); }
+void x64_leave(X64Ctx *ctx) { set_fp(ctx->host_fp); }
+void x64_set_mxcsr(X64Ctx *ctx, uint32_t mxcsr) { ctx->mxcsr = mxcsr; set_fp(host_mode(mxcsr)); }
+
+uint64_t x64_get_rflags(const X64Ctx *ctx) {
+    return 0x202 | ctx->cf | (uint64_t)ctx->pf << 2 | (uint64_t)ctx->zf << 6 | (uint64_t)ctx->sf << 7 |
+           (uint64_t)ctx->df << 10 | (uint64_t)ctx->of << 11;
+}
+
+void x64_set_rflags(X64Ctx *ctx, uint64_t flags) {
+    ctx->cf = flags & 1; ctx->pf = flags >> 2 & 1; ctx->zf = flags >> 6 & 1;
+    ctx->sf = flags >> 7 & 1; ctx->df = flags >> 10 & 1; ctx->of = flags >> 11 & 1;
+}
+
+void x64_dispatch(X64Ctx *ctx, uint64_t address) {
+    const uint64_t rva = address - ctx->image_base;
+    size_t low = 0, high = ctx->function_count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (ctx->functions[middle].rva < rva) low = middle + 1;
+        else high = middle;
+    }
+    if (low < ctx->function_count && ctx->functions[low].rva == rva) ctx->functions[low].run(ctx);
+    else x64_trap(ctx, address, "endereço que não é de uma função");
+}
+
+void x64_yield(void) {
+#ifdef __SWITCH__
+    svcSleepThread(YieldType_ToAnyThread);
+#else
+    sched_yield();
+#endif
+}

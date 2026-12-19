@@ -1,0 +1,129 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * The x86-64 machine as the translated code sees it: registers, flags, memory and calls by address.
+ * Adapted from switch/include/x64ctx.h of OlympusPort, by KaueSantosOFC.
+ *
+ * Guest addresses are host addresses. Translated code must be built with -ffp-contract=off (a fused multiply-add
+ * rounds once, x86 rounds twice), -fno-math-errno and -fwrapv, and run between x64_enter and x64_leave. */
+#ifndef VICTORY_X64CTX_H
+#define VICTORY_X64CTX_H
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef union {
+    uint8_t u8[32];   int8_t s8[32];
+    uint16_t u16[16]; int16_t s16[16];
+    uint32_t u32[8];  int32_t s32[8];
+    uint64_t u64[4];  int64_t s64[4];
+    float f32[8];
+    double f64[4];
+} X64Vec;
+
+typedef struct X64Ctx X64Ctx;
+typedef void (*X64Func)(X64Ctx *ctx);
+typedef struct { uint64_t rva; X64Func run; } X64Function;
+
+struct X64Ctx {
+    union {
+        struct { uint64_t rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15; };
+        uint64_t gpr[16];
+    };
+    uint8_t cf, pf, zf, sf, of, df; /* AF only serves decimal arithmetic, which 64-bit code does not have */
+    uint32_t mxcsr, spins;
+    X64Vec vec[16];
+    uint64_t fs_base, gs_base;
+    uint64_t image_base;            /* where the translated image is; code addresses are image_base + rva */
+    const X64Function *functions;   /* sorted by rva */
+    size_t function_count;
+    uint64_t host_fp;               /* the host's floating point mode, kept by x64_enter */
+};
+
+/* Memory of the guest: any alignment, any type */
+typedef uint16_t __attribute__((may_alias, aligned(1))) x64_u16;
+typedef uint32_t __attribute__((may_alias, aligned(1))) x64_u32;
+typedef uint64_t __attribute__((may_alias, aligned(1))) x64_u64;
+#define X64_M8(address) (*(uint8_t *)(uintptr_t)(address))
+#define X64_M16(address) (*(x64_u16 *)(uintptr_t)(address))
+#define X64_M32(address) (*(x64_u32 *)(uintptr_t)(address))
+#define X64_M64(address) (*(x64_u64 *)(uintptr_t)(address))
+
+/* The PS4 starts every thread with this: denormals count as zero and are never produced */
+enum { X64_MXCSR_PS4 = 0x9fc0 };
+
+/* Around every run of translated code in a thread: puts the guest's floating point mode in the CPU, and back */
+void x64_enter(X64Ctx *ctx);
+void x64_leave(X64Ctx *ctx);
+void x64_set_mxcsr(X64Ctx *ctx, uint32_t mxcsr);
+
+uint64_t x64_get_rflags(const X64Ctx *ctx);
+void x64_set_rflags(X64Ctx *ctx, uint64_t flags);
+
+/* Runs the function at an address, until its RET */
+void x64_dispatch(X64Ctx *ctx, uint64_t address);
+
+/* Provided by the program: something translated code cannot go on from (invalid instruction, division by zero,
+ * a call to an address that is not a function...). Should not return. */
+void x64_trap(X64Ctx *ctx, uint64_t address, const char *what);
+
+/* A loop without calls may be waiting for another thread: let it run once in a while */
+void x64_yield(void);
+#define X64_SPIN_POINT(ctx) do { if (__builtin_expect((++(ctx)->spins & 0xfff) == 0, 0)) x64_yield(); } while (0)
+
+/* PF: even number of ones in the low byte */
+static inline uint8_t x64_parity(uint8_t value) {
+    value ^= value >> 4;
+    return (0x9669 >> (value & 15)) & 1;
+}
+
+/* DIV and IDIV: 0 when the CPU would refuse it (division by zero, or a result that does not fit) */
+#define X64_DIVISION(w, wide) \
+    static inline int x64_div##w(wide a, uint##w##_t b, uint##w##_t *q, uint##w##_t *r) { \
+        if (b == 0 || (wide)(a / b) >> w != 0) return 0; \
+        *q = (uint##w##_t)(a / b); \
+        *r = (uint##w##_t)(a % b); \
+        return 1; \
+    } \
+    static inline int x64_idiv##w(wide a, uint##w##_t b, uint##w##_t *q, uint##w##_t *r) { \
+        const int a_negative = (int)(a >> (2 * w - 1)), b_negative = b >> (w - 1), negative = a_negative != b_negative; \
+        if (a_negative) a = (wide)-a; \
+        if (b_negative) b = (uint##w##_t)-b; \
+        if (b == 0 || a / b > ((wide)1 << (w - 1)) - !negative) return 0; \
+        *q = (uint##w##_t)(a / b); \
+        *r = (uint##w##_t)(a % b); \
+        if (negative) *q = (uint##w##_t)-*q; \
+        if (a_negative) *r = (uint##w##_t)-*r; \
+        return 1; \
+    }
+X64_DIVISION(8, uint16_t)
+X64_DIVISION(16, uint32_t)
+X64_DIVISION(32, uint64_t)
+X64_DIVISION(64, unsigned __int128)
+#undef X64_DIVISION
+
+/* CMPXCHG16B: true when the value was {low, high} and became {new_low, new_high}; the old one goes to low and high */
+static inline int x64_cas128(uint64_t address, uint64_t *low, uint64_t *high, uint64_t new_low, uint64_t new_high) {
+    uint64_t old_low, old_high;
+#ifdef __aarch64__
+    uint32_t failed;
+    int equal;
+    do {
+        __asm__ volatile("ldaxp %0, %1, [%2]" : "=&r"(old_low), "=&r"(old_high) : "r"(address) : "memory");
+        equal = old_low == *low && old_high == *high;
+        /* when it differs, what was read is stored again: only a store that worked proves both halves are from
+         * the same moment */
+        __asm__ volatile("stlxp %w0, %2, %3, [%1]" : "=&r"(failed) : "r"(address), "r"(equal ? new_low : old_low),
+                         "r"(equal ? new_high : old_high) : "memory");
+    } while (failed);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#else
+    uint8_t equal;
+    old_low = *low; old_high = *high;
+    __asm__ volatile("lock cmpxchg16b %2\n\tsete %3" : "+a"(old_low), "+d"(old_high),
+                     "+m"(*(unsigned char (*)[16])(uintptr_t)address), "=q"(equal) : "b"(new_low), "c"(new_high) : "cc", "memory");
+#endif
+    *low = old_low; *high = old_high;
+    return equal;
+}
+
+#include "x64simd.h"
+#endif
