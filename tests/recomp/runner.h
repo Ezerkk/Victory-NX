@@ -15,7 +15,7 @@ typedef struct {
     X64Func run;
     uint16_t pointers;     /* registers that start with an address of the memory */
     uint16_t pointers_out; /* and that still depend on it when the instruction ends */
-    uint16_t small;        /* registers that start between -16 and 15: indexes (with PREPARE_ALIGNED, multiples of 32) */
+    uint16_t small;        /* registers that start between -16 and 15: indexes (with PREPARE_ALIGNED, multiples of `argument`) */
     uint16_t flags;        /* the ones with a defined result */
     uint8_t prepare, argument;
     int32_t displacement;

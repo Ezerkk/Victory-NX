@@ -103,7 +103,7 @@ void recomp_prepare(const Case *test, int number, int round, X64Ctx *ctx) {
     const uint64_t middle = (uint64_t)(uintptr_t)recomp_memory + MEMORY_MIDDLE;
     for (int i = 0; i < 16; ++i) {
         ctx->gpr[i] = random_integer();
-        if (test->small >> i & 1) ctx->gpr[i] = test->prepare == PREPARE_ALIGNED ? next() % 4 * 32 - 64 : next() % 32 - 16;
+        if (test->small >> i & 1) ctx->gpr[i] = test->prepare == PREPARE_ALIGNED ? (next() % 4 - 2) * test->argument : next() % 32 - 16;
         if (test->pointers >> i & 1) ctx->gpr[i] = middle + next() % 4 * 64 - 128;
     }
     ctx->rsp = middle;

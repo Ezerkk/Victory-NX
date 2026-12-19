@@ -303,6 +303,11 @@ def one_flag(t, ins):
             M.STD: "ctx->df = 1;"}[ins.mnemonic]
 
 
+def atomic(t, ins, width):
+    """The address of an indivisible operation. x86 takes any; ARM only multiples of the size, and faults otherwise."""
+    return f"x64_aligned(ctx, {t.address(ins)}, {width // 8})"
+
+
 # Arithmetic
 
 @on(M.ADD, M.SUB, M.CMP, M.AND, M.OR, M.XOR, M.TEST, M.INC, M.DEC, M.NEG, M.NOT)
@@ -317,7 +322,7 @@ def arithmetic(t, ins):
         name = {"+": "add", "-": "sub", "&": "and", "|": "or", "^": "xor"}[operator]
         if m == M.NEG:
             return None
-        lines = [f"uint{w}_t b = (uint{w}_t)({b}), a = __atomic_fetch_{name}((uint{w}_t *)(uintptr_t)({t.address(ins)}), b, "
+        lines = [f"uint{w}_t b = (uint{w}_t)({b}), a = __atomic_fetch_{name}((uint{w}_t *)(uintptr_t){atomic(t, ins, w)}, b, "
                  f"__ATOMIC_SEQ_CST), r = (uint{w}_t)(a {operator} b);", "(void)r; " + FENCE]
     else:
         lines = [f"uint{w}_t a = (uint{w}_t)({a}), b = (uint{w}_t)({b}), r = (uint{w}_t)(a {operator} b);"]
@@ -526,7 +531,7 @@ def exchange(t, ins):
     memory = next((i for i in (0, 1) if ins.op_kind(i) == OpKind.MEMORY), None)
     if memory is None:
         return block(f"const uint{w}_t a = {t.get(ins, 0)}, b = {t.get(ins, 1)};", t.put(ins, 0, "b"), t.put(ins, 1, "a"))
-    return block(f"const uint{w}_t a = __atomic_exchange_n((uint{w}_t *)(uintptr_t)({t.address(ins)}), "
+    return block(f"const uint{w}_t a = __atomic_exchange_n((uint{w}_t *)(uintptr_t){atomic(t, ins, w)}, "
                  f"{t.get(ins, 1 - memory)}, __ATOMIC_SEQ_CST);", FENCE, t.put(ins, 1 - memory, "a"))
 
 
@@ -534,7 +539,7 @@ def exchange(t, ins):
 def exchange_add(t, ins):
     w = t.width(ins, 0)
     if ins.op0_kind == OpKind.MEMORY:
-        read = f"__atomic_fetch_add((uint{w}_t *)(uintptr_t)({t.address(ins)}), b, __ATOMIC_SEQ_CST)"
+        read = f"__atomic_fetch_add((uint{w}_t *)(uintptr_t){atomic(t, ins, w)}, b, __ATOMIC_SEQ_CST)"
         after = [FENCE, t.put(ins, 1, "a")]
     else:  # in this order: XADD AL, AL leaves the sum
         read, after = t.get(ins, 0), [t.put(ins, 1, "a"), t.put(ins, 0, "r")]
@@ -547,7 +552,7 @@ def compare_exchange(t, ins):
     rax = {64: Register.RAX, 32: Register.EAX, 16: Register.AX, 8: Register.AL}[w]
     start = f"const uint{w}_t a = {t.reg(rax)}, n = {t.get(ins, 1)};"
     if ins.op0_kind == OpKind.MEMORY:
-        work = [f"uint{w}_t b = a; const int same = __atomic_compare_exchange_n((uint{w}_t *)(uintptr_t)({t.address(ins)}), "
+        work = [f"uint{w}_t b = a; const int same = __atomic_compare_exchange_n((uint{w}_t *)(uintptr_t){atomic(t, ins, w)}, "
                 "&b, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);", FENCE]
     else:
         work = [f"const uint{w}_t b = {t.get(ins, 0)}; const int same = a == b; if (same) {{ {t.put(ins, 0, 'n')} }}"]
@@ -557,7 +562,7 @@ def compare_exchange(t, ins):
 
 @on(M.CMPXCHG16B)
 def compare_exchange_16(t, ins):
-    return f"ctx->zf = (uint8_t)x64_cas128({t.address(ins)}, &ctx->rax, &ctx->rdx, ctx->rbx, ctx->rcx);"
+    return f"ctx->zf = (uint8_t)x64_cas128({atomic(t, ins, 128)}, &ctx->rax, &ctx->rdx, ctx->rbx, ctx->rcx);"
 
 
 # Strings

@@ -2,6 +2,7 @@
  * First program for the console: measures the memory, runs the tests of src/ on the real hardware and
  * shows the result with deko3d. The same text goes to sdmc:/switch/victory-nx/resultado.txt.
  * Nothing here uses or needs the game. */
+#include "exception.h"
 #include "graphics.h"
 #include "memory.h"
 #include "page.h"
@@ -39,6 +40,7 @@ int test_offline(void);
 int test_imports(void);
 int test_demand(void); /* test_demand.c, here */
 int test_recomp(void); /* tests/recomp */
+int test_crash(void); /* test_crash.c, here */
 enum { WAITING, RUNNING, PASSED, FAILED };
 static struct { const char *name; int (*run)(void); atomic_int state; char message[128]; } tests[] = {
     {"Sincronização (event flags)", test_event_flag, WAITING, ""},
@@ -46,6 +48,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"As 47 funções têm resposta", test_imports, WAITING, ""},
     {"Memória sob demanda", test_demand, WAITING, ""},
     {"Tradutor de x86-64", test_recomp, WAITING, ""},
+    {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };
 static int current;         /* only the test thread uses these two */
@@ -66,13 +69,43 @@ void __attribute__((format(printf, 1, 2))) test_note(const char *format, ...) {
     va_end(arguments);
 }
 
+/* A fault in the test thread: it goes on in crashed(), which ends the test, or tells the test if it asked to know */
+void (*volatile test_on_crash)(const char *what);
+static void *test_thread;
+static ExceptionInfo crash;
+extern char _start[]; /* of the program: addr2line understands what is after it */
+
+static _Noreturn void crashed(void) {
+    static char what[128];
+    const u32 class = crash.esr >> 26, status = crash.esr & 0x3f;
+    const bool data = class == 0x24 || class == 0x25;
+    snprintf(what, sizeof what, "quebrou em %#llx: %s %#llx (esr %#x)", (unsigned long long)(crash.pc - (u64)_start),
+             data && status == 0x21 ? "endereço desalinhado" : data ? "memória proibida" : "exceção", (unsigned long long)crash.far, crash.esr);
+    void (*tell)(const char *) = test_on_crash;
+    test_on_crash = NULL;
+    if (tell) tell(what);
+    test_note("%s", what);
+    longjmp(test_failed, 1);
+}
+
+static bool catch_crash(ExceptionInfo *info) {
+    if (armGetTls() != test_thread) return false;
+    crash = *info;
+    info->sp &= ~15ull;
+    info->pc = (u64)crashed;
+    return true;
+}
+
 static void *run_tests(void *unused) {
     (void)unused;
+    test_thread = armGetTls();
+    exception_handler = catch_crash;
     for (current = 0; current < TESTS; ++current) {
         atomic_store(&tests[current].state, RUNNING);
         int bad = setjmp(test_failed) ? 1 : tests[current].run();
         atomic_store(&tests[current].state, bad ? FAILED : PASSED);
     }
+    exception_handler = NULL;
     return NULL;
 }
 

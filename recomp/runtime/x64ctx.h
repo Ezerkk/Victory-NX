@@ -100,6 +100,12 @@ X64_DIVISION(32, uint64_t)
 X64_DIVISION(64, unsigned __int128)
 #undef X64_DIVISION
 
+/* Indivisible operations: an address that the Switch would refuse stops the program with a message, on the PC too */
+static inline uint64_t x64_aligned(X64Ctx *ctx, uint64_t address, unsigned size) {
+    if (__builtin_expect((address & (size - 1)) != 0, 0)) x64_trap(ctx, address, "operação atômica em endereço desalinhado");
+    return address;
+}
+
 /* CMPXCHG16B: true when the value was {low, high} and became {new_low, new_high}; the old one goes to low and high */
 static inline int x64_cas128(uint64_t address, uint64_t *low, uint64_t *high, uint64_t new_low, uint64_t new_high) {
     uint64_t old_low, old_high;

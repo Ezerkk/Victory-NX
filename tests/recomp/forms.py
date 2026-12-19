@@ -168,6 +168,11 @@ def forms(code, rng, factory):
             yield ins
 
 
+def indivisible(ins):
+    """ARM only takes multiples of the size in these."""
+    return ins.has_lock_prefix or ins.mnemonic in (M.XCHG, M.XADD, M.CMPXCHG, M.CMPXCHG16B) and OpKind.MEMORY in (ins.op0_kind, ins.op1_kind)
+
+
 def strings():
     """String instructions have no operands to choose: prefix, size and repetition."""
     for opcode in (0xa4, 0xaa, 0xac, 0xae, 0xa6):
@@ -203,7 +208,9 @@ def case(raw, factory):
         if ins.memory_index != Register.NONE:
             small |= 1 << integer.NAMES.index(integer.GPR[ins.memory_index][0])
             if ins.mnemonic in simd.HANDLERS or ins.mnemonic == M.CMPXCHG16B:
-                prepare = ALIGNED
+                prepare, argument = ALIGNED, 32
+            elif indivisible(ins):
+                prepare, argument = ALIGNED, 8
         if ins.mnemonic in (M.BT, M.BTS, M.BTR, M.BTC) and ins.op1_kind == OpKind.REGISTER:
             small |= 1 << integer.NAMES.index(integer.GPR[ins.op1_register][0])
     if pointers & small:
@@ -262,6 +269,8 @@ def main():
                 if lock and not any(ins.op_kind(i) == OpKind.MEMORY for i in range(ins.op_count)):
                     continue
                 ins.has_lock_prefix = lock
+                if indivisible(ins):
+                    ins.memory_displacement &= ~7 & (1 << 64) - 1
                 encoder = Encoder(64)
                 try:
                     encoder.encode(ins, 0)

@@ -10,8 +10,10 @@
 #include <sys/stat.h>
 #define REPORT "sdmc:/switch/victory-nx/tradutor.txt"
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern void (*volatile test_on_crash)(const char *what); /* switch/main.c */
 #else
 #define REPORT "out/recomp/tradutor.txt"
+static void (*volatile test_on_crash)(const char *what); /* here, the PC's own debugger is better */
 #define test_note(...) (printf("tradutor: " __VA_ARGS__), printf("\n"))
 #endif
 enum { MOST_REPORTED = 40 };
@@ -20,6 +22,11 @@ static jmp_buf trapped;
 static const char *volatile trap_message;
 void x64_trap(X64Ctx *ctx, uint64_t address, const char *what) {
     (void)ctx; (void)address;
+    trap_message = what;
+    longjmp(trapped, 1);
+}
+
+static void crashed(const char *what) {
     trap_message = what;
     longjmp(trapped, 1);
 }
@@ -39,11 +46,13 @@ static void report_case(FILE *file, const Case *test, int number, int round, con
 static int case_differs(int number, int round, X64Ctx *ctx) {
     recomp_prepare(&cases[number], number, round, ctx);
     trap_message = NULL;
+    test_on_crash = crashed;
     if (setjmp(trapped) == 0) {
         x64_enter(ctx);
         cases[number].run(ctx);
     }
     x64_leave(ctx);
+    test_on_crash = NULL;
     return trap_message || recomp_hash(&cases[number], ctx) != expected_cases[number * ROUNDS + round];
 }
 
@@ -54,8 +63,10 @@ static uint64_t run_program(uint8_t *image, int number, int round, X64Ctx *mode)
     trap_message = NULL;
     recomp_load(image);
     x64_enter(mode); /* only so that there is something to go back to when the program stops in the middle */
+    test_on_crash = crashed;
     if (setjmp(trapped) == 0) result = recomp_run_program(image, number, round, output);
     x64_leave(mode);
+    test_on_crash = NULL;
     return result;
 }
 
