@@ -124,6 +124,15 @@ static bool save(void) {
     return fclose(file) == 0;
 }
 
+/* As an application, ask the system to close it instead of going back to the loader: the one in Sphaira's
+ * forwarders aborts when its own way of closing fails. From the album, going back leads to hbmenu. */
+extern u32 __nx_applet_exit_mode;
+static bool close_application(void) {
+    bool application = appletGetAppletType() == AppletType_Application;
+    if (application) __nx_applet_exit_mode = 1;
+    return application;
+}
+
 /* Without graphics the only way to say something is the text console */
 static int fail(const char *why) {
     consoleInit(NULL);
@@ -140,6 +149,7 @@ static int fail(const char *why) {
 }
 
 int main(void) {
+    const bool application = close_application();
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     add(ORANGE, "Victory-Nx - base para o Switch");
     add(GRAY, "Este programa não contém nem usa arquivos do jogo.");
@@ -183,7 +193,7 @@ int main(void) {
     }
     graphics_stop();
     romfsExit();
-    if (stuck || !finished) svcExitProcess(); /* a test thread is still running inside this program */
-    pthread_join(thread, NULL);
+    if (finished && !stuck) pthread_join(thread, NULL);
+    else if (!application) svcExitProcess(); /* the loader cannot unload it while a test thread still runs */
     return 0;
 }
