@@ -61,6 +61,8 @@ pip install -r recomp/requirements.txt
 bash tests/recomp/build.sh
 ```
 
+Com `--check` no lugar da pasta de saída, o tradutor só lista o que há no programa, sem gerar código. O formato de executável do PS4 só é aceito assim por enquanto.
+
 O resultado da tradução de um jogo é derivado do jogo: não publique.
 
 ### Programa de teste no Switch

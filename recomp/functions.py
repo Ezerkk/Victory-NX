@@ -12,6 +12,7 @@ import ehframe
 import jumptables
 from instructions import FLAGS, HANDLERS, IMMEDIATES, STOPS, Translator, shift, rotate, rotate_carry, double_shift, string
 
+PT_SCE_DYNLIBDATA, PT_SCE_RELRO = 0x61000000, 0x61000010
 FLOW = FlowControl
 CONTINUES = {FLOW.NEXT, FLOW.CONDITIONAL_BRANCH, FLOW.CALL, FLOW.INDIRECT_CALL, FLOW.INTERRUPT}
 CALLS = {FLOW.CALL, FLOW.INDIRECT_CALL}
@@ -32,13 +33,17 @@ class Image:
         return any(start <= rva < end for start, end in self.code)
 
     @classmethod
-    def from_elf(cls, file):
+    def from_elf(cls, file, only_code=False):
+        """`only_code`: to look at the instructions, without relocations nor symbols."""
         if file[:5] != b"\x7fELF\x02":
             raise ValueError("não é um ELF de 64 bits")
         headers, = struct.unpack_from("<Q", file, 0x20)
         count, = struct.unpack_from("<H", file, 0x38)
         segments = [struct.unpack_from("<IIQQQQQQ", file, headers + i * 56) for i in range(count)]
-        loads = [s for s in segments if s[0] == 1]
+        if any(s[0] == PT_SCE_DYNLIBDATA for s in segments) and not only_code:
+            raise ValueError("executável no formato do PS4: as relocações e os imports dele ainda não são lidos; "
+                             "use --check para só conferir as instruções")
+        loads = [s for s in segments if s[0] in (1, PT_SCE_RELRO)]
         data = bytearray(max(s[3] + s[6] for s in loads))
         for _, _, offset, address, _, size, _, _ in loads:
             data[address:address + size] = file[offset:offset + size]
@@ -46,7 +51,7 @@ class Image:
         functions = ehframe.function_ranges(bytes(data), unwind, 0, 0) if unwind is not None else {}
         image = cls(bytes(data), [(s[3], s[3] + s[5]) for s in loads if s[1] & 1], functions)
         dynamic = next((s for s in segments if s[0] == 2), None)
-        if dynamic:
+        if dynamic and not only_code:
             entries = {}
             for tag, value in struct.iter_unpack("<QQ", data[dynamic[3]:dynamic[3] + dynamic[6] // 16 * 16]):
                 if tag == 0:

@@ -27,6 +27,7 @@ clang --target=x86_64-unknown-linux-gnu -march=btver2 -std=c23 -O2 -ffreestandin
     -fasynchronous-unwind-tables -ffp-contract=off -Wall -Wextra -Werror -c tests/recomp/programs.c -o "$out/guest.o"
 ld.lld -m elf_x86_64 -shared -z defs -Bsymbolic --eh-frame-hdr --hash-style=sysv -z norelro -o "$out/programs.so" "$out/guest.o"
 "$PY" recomp/recomp.py "$out/programs.so" "$out/programs"
+"$PY" tests/recomp/test_reader.py "$out/programs.so"
 "$PY" tests/recomp/forms.py "$out"
 
 flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wall -Wextra -Werror

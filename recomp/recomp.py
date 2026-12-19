@@ -3,14 +3,19 @@
 """Translates an x86-64 program to C, to be compiled for the Switch.
 
 recomp.py INPUT.elf OUTPUT_FOLDER [--split N]
+recomp.py INPUT.elf --check
 
 Writes functions.h, functions_NN.c with N functions each, table.c (the functions by address) and image.inc (the
 bytes of the program and what depends on its address). What comes out is derived from what went in: from a game,
-it cannot be published.
+it cannot be published. With --check nothing is written: it only says what is in the program, and takes the PS4's
+format too.
 """
 import argparse
+import collections
 import sys
 from pathlib import Path
+
+from iced_x86 import FlowControl
 
 from functions import Image, Program
 
@@ -39,13 +44,36 @@ def write(folder, image, split):
     return program
 
 
+def check(image):
+    program = Program(image)
+    for start in program.functions:
+        program.translate(start)
+    jumps = collections.Counter(
+        "com tabela" if ins.ip in program.translator.jump_tables else "sem tabela (chamada final, import ou tabela não reconhecida)"
+        for code in program.functions.values() for ins in code if ins.flow_control == FlowControl.INDIRECT_BRANCH)
+    print("Só conferência: relocações e imports não foram lidos, e funções que só aparecem neles ficam de fora.")
+    for kind, count in sorted(jumps.items()):
+        print(f"saltos indiretos {kind}: {count}")
+    return program
+
+
 def main():
     parser = argparse.ArgumentParser(description="Traduz um programa x86-64 para C.")
     parser.add_argument("input", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--split", type=int, default=300, help="funções por arquivo")
+    parser.add_argument("--check", action="store_true", help="só confere, sem gerar código")
     arguments = parser.parse_args()
-    program = write(arguments.output, Image.from_elf(arguments.input.read_bytes()), arguments.split)
+    if arguments.check == (arguments.output is not None):
+        parser.error("indique a pasta de saída ou --check")
+    try:
+        image = Image.from_elf(arguments.input.read_bytes(), only_code=arguments.check)
+    except ValueError as problem:
+        sys.exit(f"{arguments.input.name}: {problem}")
+    if arguments.check:
+        program = check(image)
+    else:
+        program = write(arguments.output, image, arguments.split)
     instructions = sum(map(len, program.functions.values()))
     missing = program.translator.missing
     print(f"{len(program.functions)} funções, {instructions} instruções, {sum(missing.values())} sem tradução")
