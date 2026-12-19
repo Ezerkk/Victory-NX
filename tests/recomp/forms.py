@@ -65,6 +65,7 @@ SKIP = {M.JMP, M.CALL, M.RET, M.LOOP, M.LOOPE, M.LOOPNE, M.JRCXZ, M.JECXZ, M.POP
 SHIFTS = {M.SHL, M.SAL, M.SHR, M.SAR, M.ROL, M.ROR, M.RCL, M.RCR, M.SHLD, M.SHRD}
 APPROXIMATE = {"RCPPS", "RCPSS", "RSQRTPS", "RSQRTSS"}
 NAN_MAKERS = ("ADD", "SUB", "MUL", "DIV", "SQRT", "HADD", "HSUB", "CVT", "ROUND", "MIN", "MAX")
+UNTRANSLATED = set()  # forms that this makes of instructions that have a translation, without one
 NONE, COUNT, REPEAT, ALIGNED, DIVIDE, DIVIDE_SIGNED = range(6)  # `prepare` of runner.h
 
 
@@ -191,6 +192,8 @@ def case(raw, factory):
     t, name = integer.Translator(), integer.MNEMONIC[ins.mnemonic]
     body = t.translate(ins)
     if t.missing:
+        if not ins.has_lock_prefix and integer.CODE[ins.code] not in ("BSWAP_R16", "LEAVEW"):  # no compiler makes these two
+            UNTRANSLATED.add(integer.CODE[ins.code])
         return None
     if order.small_load(ins) and order.accesses(ins, order.Stack([ins]), lambda rva: False)[0]:
         body = order.order_load(body)  # the other kind of load is in the programs
@@ -285,6 +288,7 @@ def main():
         codes += any_made
     for raw in strings():
         add(raw)
+    assert not UNTRANSLATED, f"sem tradução: {sorted(UNTRANSLATED)}"
     folder, start = Path(sys.argv[1]), '/* Written by tests/recomp/forms.py */\n#include "runner.h"\n'
     for old in folder.glob("cases*.c"):
         old.unlink()

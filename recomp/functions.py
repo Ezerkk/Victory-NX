@@ -125,33 +125,55 @@ class Program:
         self.translator = Translator()
         self.functions = {}  # start: instructions, in address order
         self.barriers = collections.Counter()
+        self.missing = []    # (function, address, instruction) without a translation
         self._starts = sorted(image.functions)
+        self.origin = {}     # how each one was found
+        self._add(image.functions, "tabela de funções")
         # Functions without unwind information are known by who calls them or keeps their address
-        work = list(image.functions) + [a for a in image.symbols.values() if image.executable(a)]
-        self._add(work + image.entries)
-        self.refused = 0  # addresses that the image keeps and that are not of functions
+        self._add([a for a in image.symbols.values() if image.executable(a)] + image.entries, "nome ou início")
+        self.refused = []    # addresses that the image keeps and that are not of functions
         for start in sorted(set(image.relocations.values())):
             if start in self.functions or not image.executable(start) or self._inside_known(start):
                 continue
-            if image.text is None or any(low <= start < high for low, high in image.text):
-                _, targets, sound = self._decode(start)
-                if sound and not any(self._inside_known(a) or not image.executable(a) for a in targets):
-                    self._add([start])
-                    continue
-            self.refused += 1
+            if self.in_text(start) and self._all_code(start):
+                self._add([start], "endereço guardado")
+            else:
+                self.refused.append(start)
         slots = [image.slots + n * ps4.SLOT for n in range(len(image.imports))]
         self.translator.functions = {*self.functions, *slots}
         self.translator.fixed = image.fixed
 
-    def _add(self, work):
+    def _add(self, starts, origin):
+        work = [(start, origin) for start in starts]
         while work:
-            start = work.pop()
+            start, origin = work.pop()
             if start in self.functions or not self.image.executable(start):
                 continue
             if start not in self.image.functions:
                 bisect.insort(self._starts, start)
             self.functions[start], targets, _ = self._decode(start)
+            self.origin[start] = origin
+            work += [(a, origin if origin == "endereço guardado" else "chamada") for a in targets]
+
+    def _all_code(self, start):
+        """Whether what is at an address, and every function only known from there, looks like code. Constants can look
+        like a few instructions, but then they call places that do not."""
+        seen, work = set(), [start]
+        while work:
+            address = work.pop()
+            if address in self.functions or address in seen:
+                continue
+            if not self.image.executable(address) or self._inside_known(address):
+                return False
+            _, targets, sound = self._decode(address)
+            if not sound:
+                return False
+            seen.add(address)
             work += targets
+        return True
+
+    def in_text(self, address):
+        return self.image.text is None or any(low <= address < high for low, high in self.image.text)
 
     def _inside_known(self, address):
         i = bisect.bisect_right(self._starts, address) - 1
@@ -199,6 +221,7 @@ class Program:
         """The C function f_<rva>."""
         t, code = self.translator, self.functions[start]
         t.inside = {ins.ip for ins in code}
+        missing = len(t.missing_at)
         t.calls = [ins.ip for ins in code if ins.flow_control in CALLS]
         following = successors(code, t.jump_tables)
         live = live_flags(code, following)
@@ -219,6 +242,7 @@ class Program:
                 # that does not return
                 body.append(f"goto L_{next_one:x};" if next_one in t.inside else t.go(next_one))
             bodies.append(body)
+        self.missing += [(start, *place) for place in t.missing_at[missing:]]
         following = [[index[a] for a in targets if a in index] for targets in following]
         labels = {index[a]: f"L_{a:x}" for a in {int(a, 16) for body in bodies for a in GOTO.findall("\n".join(body))}}
         if code and code[0].ip != start:

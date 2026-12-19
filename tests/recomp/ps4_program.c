@@ -67,16 +67,17 @@ typedef uint64_t HOST Add8(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uin
 static Add8 *volatile stored = host_add8;
 static uint64_t *volatile third = &host_values[2];
 #ifdef GUEST /* Among the functions: one known only by its address, and bytes that are not code */
-__asm__(".pushsection .text.among, \"ax\"\ntimes_three: lea (%rdi, %rdi, 2), %rax\nret\nnot_code: .byte 6, 7, 14, 22\n.popsection");
+__asm__(".pushsection .text.among, \"ax\"\ntimes_three: lea (%rdi, %rdi, 2), %rax\nret\nnot_code: .byte 6, 7, 14, 22\n"
+        "seems_code: .byte 0xb8, 1, 0, 0, 0, 0xe8, 0xf3, 0xff, 0xff, 0xff, 0xc3\n.popsection"); /* it "calls" not_code + 1 */
 extern uint64_t times_three(uint64_t);
-extern const uint8_t not_code[4];
+extern const uint8_t not_code[4], seems_code[11];
 #else
 static uint64_t times_three(uint64_t value) { return value * 3; }
-static const uint8_t not_code[4] = {6, 7, 14, 22};
+static const uint8_t not_code[4] = {6, 7, 14, 22}, seems_code[11] = {0xb8, 1, 0, 0, 0, 0xe8, 0xf3, 0xff, 0xff, 0xff, 0xc3};
 #endif
 static uint64_t (*volatile by_address)(uint64_t) = times_three;
-static const uint8_t *volatile bytes = not_code;
-__attribute__((noinline, section(".text.last"))) static uint64_t last(uint64_t value) { return by_address(value) + bytes[3]; }
+static const uint8_t *volatile bytes = not_code, *volatile more_bytes = seems_code;
+__attribute__((noinline, section(".text.last"))) static uint64_t last(uint64_t value) { return by_address(value) + bytes[3] + more_bytes[5]; }
 
 static uint64_t pointers(uint64_t seed) {
     uint64_t hash = mix(stored == host_add8, *third) + last(seed);

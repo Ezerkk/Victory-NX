@@ -16,13 +16,14 @@ import collections
 import sys
 from pathlib import Path
 
-from iced_x86 import FlowControl
+from iced_x86 import FlowControl, Mnemonic, OpKind, Register, RegisterExt
 
 import order
 import ps4
 from functions import Image, Program
 
 NONE = (1 << 64) - 1
+MOST_PLACES = 60
 
 
 def c_string(text):
@@ -97,9 +98,16 @@ def check(image):
     program = Program(image)
     for start in program.functions:
         program.translate(start)
-    jumps = collections.Counter(
-        "com tabela" if ins.ip in program.translator.jump_tables else "sem tabela (chamada final, import ou tabela não reconhecida)"
-        for code in program.functions.values() for ins in code if ins.flow_control == FlowControl.INDIRECT_BRANCH)
+    jumps, suspects = collections.Counter(), []
+    for start, code in program.functions.items():
+        for k, ins in enumerate(code):
+            if ins.flow_control != FlowControl.INDIRECT_BRANCH:
+                continue
+            kind = "com tabela" if ins.ip in program.translator.jump_tables else "de import" if program.translator.pointed(ins) is not None \
+                else "que parecem de tabela não reconhecida" if from_table(code[max(k - 8, 0):k + 1]) else "sem tabela (chamada final)"
+            jumps[kind] += 1
+            if kind.startswith("que"):
+                suspects.append((start, ins.ip))
     accesses = sum(1 for code in program.functions.values() for ins in code if ins.op_count and any(
         used.access not in order.NOT_AN_ACCESS for used in order.FACTORY.info(ins).used_memory()))
     print(f"instruções com memória: {accesses}; barreiras e " + ", ".join(
@@ -108,7 +116,35 @@ def check(image):
         report(image, program)
     for kind, count in sorted(jumps.items()):
         print(f"saltos indiretos {kind}: {count}")
+    places("tabelas não reconhecidas", program, suspects)
+    places("instruções sem tradução", program, program.missing)
     return program
+
+
+def from_table(code):
+    """Whether the jump at the end takes its target from a list of 4-byte distances, as in jumptables.py. One of 8-byte
+    addresses can be of functions; when it is not, report() counts addresses in the middle of functions."""
+    if code[-1].op0_kind != OpKind.REGISTER:
+        return False
+    wanted = {code[-1].op0_register}
+    for ins in reversed(code[:-1]):
+        if not ins.op_count or ins.mnemonic == Mnemonic.LEA or ins.op0_kind != OpKind.REGISTER or RegisterExt.full_register(ins.op0_register) not in wanted:
+            continue
+        if ins.op_count > 1 and ins.op1_kind == OpKind.REGISTER:
+            wanted.add(RegisterExt.full_register(ins.op1_register))
+        elif ins.op_count > 1 and ins.op1_kind == OpKind.MEMORY:
+            return ins.memory_index != Register.NONE and ins.memory_index_scale == 4
+    return False
+
+
+def places(title, program, found):
+    """Where: only numbers, to look into a program without showing its code."""
+    if found:
+        print(f"{title}, por lugar (função, de onde ela veio: endereço):")
+    for start, ip, *name in found[:MOST_PLACES]:
+        print(f"  {start:#x}, {program.origin[start]}: {ip:#x}{''.join(' ' + n for n in name)}")
+    if len(found) > MOST_PLACES:
+        print(f"  e mais {len(found) - MOST_PLACES}")
 
 
 def report(image, program):
@@ -125,7 +161,12 @@ def report(image, program):
     outside = collections.Counter(i.name.split("#", 1)[1] for i in image.imports if i.guest is None)
     print("imports do sistema: " + (", ".join(f"{library}: {count}" for library, count in sorted(outside.items())) or "nenhum"))
     if program.refused:
-        print(f"endereços guardados que não são de funções: {program.refused}")
+        among = sum(map(program.in_text, program.refused))
+        print(f"endereços guardados que não são de funções: {len(program.refused)}, {among} no meio do código")
+    middle = sum(program._inside_known(a) for a in image.relocations.values())
+    if middle:
+        print(f"endereços guardados que são do meio de uma função: {middle}")
+    print("funções por origem: " + ", ".join(f"{origin}: {count}" for origin, count in collections.Counter(program.origin.values()).most_common()))
 
 
 def main():

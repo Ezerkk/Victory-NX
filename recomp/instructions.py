@@ -59,6 +59,7 @@ class Translator:
         self.jump_tables = {}     # address of an indirect jump: its targets
         self.live = set(FLAGS)    # flags that someone reads after this instruction
         self.missing = {}         # mnemonic: how many were not translated
+        self.missing_at = []      # and where: (address, mnemonic)
 
     # Operands
 
@@ -175,6 +176,7 @@ class Translator:
         if lines is None:
             name = MNEMONIC[ins.mnemonic]
             self.missing[name] = self.missing.get(name, 0) + 1
+            self.missing_at.append((ins.ip, name))
             return [self.trap(ins, f"{name}: instrução sem tradução")]
         return [line for line in ([lines] if isinstance(lines, str) else lines) if line]
 

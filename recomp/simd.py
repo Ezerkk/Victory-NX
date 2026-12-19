@@ -15,6 +15,7 @@ from iced_x86 import EncodingKind, MemorySizeExt, Mnemonic, OpKind, Register
 
 XMM = {getattr(Register, f"XMM{i}"): i for i in range(16)}
 YMM = {getattr(Register, f"YMM{i}"): i for i in range(16)}
+MMX = {getattr(Register, f"MM{i}") for i in range(8)}
 MNEMONIC = {getattr(Mnemonic, k): k for k in dir(Mnemonic) if not k.startswith("_")}
 IMMEDIATES = {getattr(OpKind, k) for k in dir(OpKind) if k.startswith("IMMEDIATE")}
 BITS = {f"{kind}{bits}": bits for kind in "su" for bits in (8, 16, 32, 64)} | {"f32": 32, "f64": 64}
@@ -522,8 +523,7 @@ def translate_simd(t, ins):
     handler = HANDLERS.get(ins.mnemonic)
     if handler is None or ins.op_code().encoding not in (EncodingKind.LEGACY, EncodingKind.VEX):
         return None
-    # MOVSD and CMPSD are also string instructions, and MMX has some of these names: XMM or YMM must be there
-    if handler not in (mxcsr, zero_upper) and not any(
-            ins.op_kind(i) == OpKind.REGISTER and (ins.op_register(i) in XMM or ins.op_register(i) in YMM) for i in range(ins.op_count)):
+    # MOVSD and CMPSD are also string instructions, and MMX has some of these names
+    if ins.is_string_instruction or any(ins.op_kind(i) == OpKind.REGISTER and ins.op_register(i) in MMX for i in range(ins.op_count)):
         return None
     return handler(Op(t, ins))

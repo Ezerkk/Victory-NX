@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "recomp"))
 import ps4
+import recomp
+from iced_x86 import Decoder
 
 PROGRAM, MODULE = ((Path(sys.argv[1]) / name).read_bytes() for name in ("ps4_program.elf", "ps4_module.elf"))
 PT_SCE_DYNLIBDATA, RELA, RELASZ, STRSZ, SYMTABSZ, IMPORT_LIB = 0x61000000, 0x6100002f, 0x61000031, 0x61000037, 0x6100003f, 0x61000015
@@ -90,6 +92,12 @@ alone(changed(MODULE, segment(MODULE, 7)[0], 0, "<I"), "variável de thread")
 alone(PROGRAM, "variável de thread de outro módulo")
 refused([both[0], ("outro.prx", MODULE[:-40])], "outro.prx: tabelas do PS4")
 
+# The jumps of a switch, and not the ones of a list of functions or of an object
+for code, expected in (("4863048e4801c8ffe0", True),            # movsxd rax, [rsi+rcx*4]; add rax, rcx; jmp rax
+                       ("4863048e488d0d000000004801c8ffe0", True),  # with a lea of the table before the add
+                       ("488b04ceffe0", False), ("488b07488b4010ffe0", False), ("ff24ce", False)):
+    assert recomp.from_table(list(Decoder(64, bytes.fromhex(code)))) == expected, code
+
 # Damaged anywhere in its tables: refused or read, but never anything else
 random.seed(1)
 places = [(*segment(MODULE, 1)[:1], 560)] + [(segment(MODULE, kind)[1], struct.unpack_from("<Q", MODULE, segment(MODULE, kind)[0] + 32)[0])
@@ -120,7 +128,8 @@ with tempfile.TemporaryDirectory() as folder:
     code, text = run(program, "--check", "--with", module)
     for wanted in (" 0 sem tradução", "module.elf: módulo do PS4 em 0x10000", "TPOFF64: 1", "imports: 15 (7 de um dos módulos, 3 de dados)",
                    "imports do sistema: host: 8", "segmento 0x61000000", "0x6100000f (2 vezes)",
-                   "não são de funções: 1\n"):
+                   "não são de funções: 2, 2 no meio do código\n",
+                   "endereço guardado: 1\n", "saltos indiretos de import: 13"):
         assert code == 0 and wanted in text, (wanted, text)
     code, text = run(broken, output)
     assert code and "ainda não é feita" in text and not output.exists(), text
