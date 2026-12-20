@@ -30,7 +30,7 @@ clang++ -static -o "$out/corners.exe" "$out/test_corners.o" "$out/test_shaders.o
 timeout 60 "$out/corners.exe"
 rm -f "$out"/*.glsl "$out"/*.dksh "$out"/*.ours
 "$out/pc.exe" "$out"
-for shader in sums:comp steps:comp groups:comp corner:vert plain:frag picture:frag light:frag; do
+for shader in sums:comp steps:comp groups:comp corner:vert plain:frag picture:frag light:frag half:comp; do
     "$DKP/tools/bin/uam" -s "${shader#*:}" -o "$out/${shader%:*}.dksh" "$out/${shader%:*}.glsl"
 done
 echo "shaders: $(ls "$out"/*.dksh | wc -l) traduzidos do PS4 para o Switch"

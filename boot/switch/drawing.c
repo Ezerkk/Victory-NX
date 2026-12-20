@@ -91,8 +91,8 @@ void drawing_report(void) {
     video_stats(&s);
     pthread_mutex_unlock(&lock);
 #define SINCE(name) (unsigned long long)s.name, (unsigned long long)(s.name - before.name)
-    printf("desenho: %llu pedidos (+%llu), %llu feitos (+%llu), %llu deixados (+%llu), %llu limpezas, %llu contas não feitas; %llu quadros com imagem (+%llu), "
-           "%llu sem (+%llu)\n", SINCE(draws), SINCE(drawn), SINCE(skipped), (unsigned long long)s.clears, (unsigned long long)s.dispatches, SINCE(presented),
+    printf("desenho: %llu pedidos (+%llu), %llu feitos (+%llu), %llu deixados (+%llu), %llu limpezas; %llu contas pedidas, %llu feitas (+%llu), %llu desenhos que as usam (+%llu), %llu regravadas; %llu com estêncil (+%llu); %llu quadros com imagem (+%llu), "
+           "%llu sem (+%llu)\n", SINCE(draws), SINCE(drawn), SINCE(skipped), (unsigned long long)s.clears, (unsigned long long)s.dispatches, SINCE(computed), SINCE(fed), (unsigned long long)s.rewritten, SINCE(stencil), SINCE(presented),
            SINCE(missing));
     printf("desenho: %u shaders (%u compilados agora, %u com erro), %u superfícies, %u texturas (%u não lidas, %u trocadas, %u tiradas), %u entradas não lidas, %u recusas, "
            "%llu leituras do que é desenhado, %llu devoluções ao jogo, %llu recortes, %llu vezes sem espaço, %u superfícies que viraram outra coisa; imagens: %llu MiB\n", s.shaders, s.compiled, s.bad_shaders, s.targets, s.textures,

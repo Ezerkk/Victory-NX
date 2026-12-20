@@ -105,6 +105,15 @@ uint32_t *test_shader_draw(int pixel) {
     return registers;
 }
 
+uint32_t *test_shader_dispatch(int which, uint32_t from, uint32_t to, uint32_t count) {
+    memset(registers, 0, sizeof registers);
+    fill(which);
+    buffer(registers + 0x2e40, (uintptr_t)base + from, 4, count, 4, 4);
+    buffer(registers + 0x2e44, (uintptr_t)base + to, 4, count, 4, 4);
+    registers[0x2e01] = (count + GROUP - 1) / GROUP;
+    return registers;
+}
+
 static uint32_t turn(uint32_t v) { return v >> 13 | v << 19; }
 uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
     const uint32_t n = in[i];

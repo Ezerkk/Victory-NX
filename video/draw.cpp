@@ -4,7 +4,8 @@
 // gow3_render_common.cpp), where the rules of shadPS4 (vk_rasterizer.cpp, vk_pipeline_cache.cpp) come from.
 //
 // The memory of the program may be anywhere and come and go, so the video card never reads it: what a draw needs is copied
-// to a ring, and what stays (textures) to images. Nothing that is drawn goes back to the memory yet.
+// to a ring, and what stays (textures) to images. What it computes stays in its own memory, and who asks for that place
+// later reads it there.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -23,6 +24,7 @@
 #include <deko3d.h>
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "corners.h"
+#include "outputs.h"
 #include "texture.h"
 #include "translate.h"
 #include "video.h"
@@ -34,7 +36,7 @@ using AmdGpu::Regs;
 using Shader::HwStage;
 
 constexpr uint32_t Slots = 2, CommandBytes = 8 << 20, RingBytes = 48 << 20, CodeBytes = 48 << 20, ImageBlock = 32 << 20;
-constexpr uint32_t Descriptors = 4096, Samplers = 1024, MostTargets = 8, MostInputs = 16, MostBuffer = 1 << 20, MostUnits = 32, ScreenWidth = 1280, ScreenHeight = 720;
+constexpr uint32_t Descriptors = 4096, Samplers = 1024, MostTargets = 8, MostInputs = 16, MostBuffer = 1 << 20, MostComputed = 16 << 20, Slack = 256, MostUnits = 32, ScreenWidth = 1280, ScreenHeight = 720;
 
 void (*say)(const char*);
 std::string folder; // for the shaders that are ready
@@ -87,15 +89,16 @@ DkMemBlock Block(uint32_t size, uint32_t flags) {
 }
 constexpr uint32_t Shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 
-/* Images live in large blocks; the larger ones alone */
+/* Images live in large blocks; the larger ones alone. The same for what is computed, in other blocks. */
 struct Chunk {
     DkMemBlock block;
     uint32_t size;
     std::map<uint32_t, uint32_t> free; // where: how many bytes
+    bool images;
 };
 std::vector<std::unique_ptr<Chunk>> chunks;
 struct Place { Chunk* chunk = nullptr; uint32_t at = 0, size = 0; };
-Place Take(uint32_t size, uint32_t alignment) {
+Place Take(uint32_t size, uint32_t alignment, bool images = true) {
     size = (size + 0xfff) & ~0xfffu;
     const auto from = [&](Chunk& chunk) -> Place {
         for (auto it = chunk.free.begin(); it != chunk.free.end(); ++it) {
@@ -108,12 +111,12 @@ Place Take(uint32_t size, uint32_t alignment) {
         }
         return {};
     };
-    for (auto& chunk : chunks) if (const Place place = from(*chunk); place.chunk) return place;
+    for (auto& chunk : chunks) if (chunk->images == images) if (const Place place = from(*chunk); place.chunk) return place;
     const uint32_t bytes = std::max(size, ImageBlock);
-    const DkMemBlock block = Block(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    const DkMemBlock block = Block(bytes, DkMemBlockFlags_GpuCached | (images ? DkMemBlockFlags_Image : 0));
     if (!block) return {};
     stats.image_bytes += bytes;
-    chunks.push_back(std::make_unique<Chunk>(Chunk{block, bytes, {{0u, bytes}}}));
+    chunks.push_back(std::make_unique<Chunk>(Chunk{block, bytes, {{0u, bytes}}, images}));
     return from(*chunks.back());
 }
 void Give(const Place& place) {
@@ -355,6 +358,82 @@ uint64_t Sample(uint64_t address, uint64_t span, uint32_t points) {
 }
 constexpr uint32_t Few = 64, Many = 4096;
 
+/* ---- What was computed ---- */
+/* It is not in the program's memory, where the video card of the PS4 writes it: the program's processor does not see it */
+struct Output {
+    uint64_t size;
+    Place place;
+    uint64_t used, batch; // the last frame, and between which waits it was computed
+    uint64_t sum;         // of the program's memory then: if that changes, its processor wrote something else there
+    DkGpuAddr At() const { return dkMemBlockGetGpuAddr(place.chunk->block) + place.at; }
+};
+Video::Outputs<Output> outputs;
+uint64_t batch = 1, computed_at; // the draws that there were when something was computed
+bool fed;                        // the draw that is being made reads something computed
+void WaitComputed() { // and the draws that were reading
+    dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+    ++batch;
+}
+uint64_t Beneath(uint64_t address, uint64_t size) { return Readable(address, size) ? Sample(address, size, Few) : 0; }
+void Drop(std::map<uint64_t, Output>::iterator it) {
+    slots[slot].dead.push_back(it->second.place);
+    outputs.all.erase(it);
+}
+/* A piece of the program's memory for the video card to read, with what was computed there */
+DkGpuAddr Newest(uint64_t address, uint32_t size) {
+    if (outputs.all.empty()) return PushShared(address, size);
+    const auto good = [](auto it) {
+        if (Beneath(it->first, it->second.size) == it->second.sum) return true;
+        ++stats.rewritten;
+        Drop(it);
+        return false;
+    };
+    if (const auto it = outputs.With(address, size, Slack); it != outputs.all.end()) {
+        if (!good(it)) return PushShared(address, size);
+        if (it->second.batch == batch) WaitComputed();
+        it->second.used = frame;
+        fed = true;
+        return it->second.At() + (address - it->first);
+    }
+    bool some = false, wait = false;
+    outputs.Over(address, size, [&](auto it) { if (good(it)) some = true, wait |= it->second.batch == batch; });
+    if (!some) return PushShared(address, size);
+    if (wait) WaitComputed();
+    fed = true;
+    const uint64_t key = Mix(Mix(Mix(1, address), size), batch);
+    if (const auto found = shared.find(key); found != shared.end()) return found->second;
+    const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
+    if (!at) return at;
+    outputs.Over(address, size, [&](auto it) {
+        const uint64_t from = std::max(address, it->first), to = std::min(address + size, it->first + it->second.size);
+        dkCmdBufCopyBuffer(cmd, it->second.At() + (from - it->first), at + (from - address), uint32_t(to - from));
+        it->second.used = frame;
+    });
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+    return shared[key] = at;
+}
+/* Where the video card writes instead of there. What it does not write stays as it was. */
+DkGpuAddr Computed(uint64_t address, uint32_t size) {
+    auto it = outputs.With(address, size, 0);
+    if (it != outputs.all.end() && Beneath(it->first, it->second.size) != it->second.sum) { ++stats.rewritten; Drop(it); it = outputs.all.end(); }
+    if (it != outputs.all.end()) {
+        if (it->second.batch == batch) WaitComputed();
+    } else {
+        const Place place = Take(size + Slack, 256, false);
+        if (!place.chunk) return 0;
+        const DkGpuAddr before = Readable(address, size) ? Newest(address, size) : 0;
+        outputs.Over(address, size, Drop);
+        it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size)}).first;
+        if (before) {
+            dkCmdBufCopyBuffer(cmd, before, it->second.At(), size);
+            dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+        }
+    }
+    it->second.used = frame;
+    it->second.batch = batch;
+    return it->second.At() + (address - it->first);
+}
+
 /* ---- What is drawn on ---- */
 /* Only formats of the same size, both of integers or neither, may look at the same image */
 struct Shape { uint32_t bytes; bool whole; bool operator==(const Shape&) const = default; };
@@ -575,6 +654,9 @@ Texture* TextureFor(const AmdGpu::Image& image) {
 }
 /* What has not been used for a while leaves, when the images take too much */
 void Clean() {
+    if (!(frame % 30))
+        for (auto it = outputs.all.begin(); it != outputs.all.end();)
+            if (const auto now = it++; now->second.used + 120 < frame) Drop(now);
     constexpr uint64_t Most = 700ull << 20, Old = 120;
     if (stats.image_bytes < Most || frame % 30) return;
     for (auto it = textures.begin(); it != textures.end();) {
@@ -711,7 +793,7 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
         r.kinds.push_back(has("sampler2DShadow") ? Kind::Shadow : has("sampler2DArray") ? Kind::Array : has("sampler3D") ? Kind::Volume
                           : has("samplerCube") ? Kind::Cube : Kind::Flat);
     }
-    r.good = stage == SHADER_COMPUTE || Module(r.stage.glsl, stage, r.shader); // those do not run yet
+    r.good = Module(r.stage.glsl, stage, r.shader);
     if (!r.good) ++stats.bad_shaders;
     ++stats.shaders;
     return r.good ? &r : nullptr;
@@ -841,11 +923,16 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
     push.yscale = on.yscale_enable ? v.yscale : 1.f;
     Shader::Backend::Bindings bindings{};
     info.PushUd(bindings, push);
-    for (uint32_t i = 0; i < info.buffers.size(); ++i) {
+    const bool computes = stage == DkStage_Compute;
+    const uint32_t count = uint32_t(info.buffers.size());
+    for (uint32_t turn = 0; turn < (computes ? 2 * count : count); ++turn) { // what it reads comes first
+        const uint32_t i = turn % count;
+        if (i >= DK_NUM_STORAGE_BUFS) continue;
         push.AddOffset(i, 0);
-        if (i >= DK_NUM_STORAGE_BUFS) break;
         if (std::find(r.stage.buffers.begin(), r.stage.buffers.end(), int(i)) == r.stage.buffers.end()) continue;
         const auto& b = info.buffers[i];
+        const bool writes = computes && b.is_written && !b.IsSpecial();
+        if (writes != (turn >= count)) continue;
         static const uint32_t zero[4] = {};
         DkGpuAddr at = 0;
         uint32_t bytes = 0;
@@ -855,19 +942,27 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
             if (bytes) at = Push(from = info.FlatUserData().data(), bytes);
         } else if (!b.IsSpecial()) {
             const auto sharp = b.GetSharp(info);
-            bytes = std::min<uint32_t>(sharp.GetSize(), MostBuffer);
-            if (Readable(sharp.base_address, bytes)) { at = PushShared(sharp.base_address, bytes); from = reinterpret_cast<const void*>(uintptr_t(sharp.base_address)); }
+            bytes = std::min<uint32_t>(sharp.GetSize(), computes ? MostComputed : MostBuffer);
+            if (writes && bytes) at = Computed(sharp.base_address, bytes);
+            if (at) {}
+            else if (Readable(sharp.base_address, bytes)) { at = Newest(sharp.base_address, bytes); from = reinterpret_cast<const void*>(uintptr_t(sharp.base_address)); }
             else bytes = 0;
         }
         if (!bytes) { at = Push(from = zero, sizeof zero); bytes = sizeof zero; }
         dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
         if (tracing && stage == DkStage_Fragment && regs.primitive_type == AmdGpu::PrimitiveType::RectList && bytes >= 4) { // the whole screen at once
-            const uint32_t count = std::min(bytes / 4, 16u);
+            const uint32_t some = std::min(bytes / 4, 16u);
             float numbers[16];
-            memcpy(numbers, from, count * 4);
+            memcpy(numbers, from, some * 4);
             Trace(" | números %u (%u):", i, bytes);
-            for (uint32_t n = 0; n < count; ++n) Trace(" %.4g", double(numbers[n]));
+            for (uint32_t n = 0; n < some; ++n) Trace(" %.4g", double(numbers[n]));
         }
+    }
+    if (computes) { // in the ring: what is pushed only waits for the draws
+        uint8_t numbers[256] = {};
+        memcpy(numbers, &push, sizeof push);
+        dkCmdBufBindUniformBuffer(cmd, stage, 0, Push(numbers, sizeof numbers), sizeof numbers);
+        return;
     }
     const uint32_t index = stage == DkStage_Vertex ? 0 : 1;
     const DkGpuAddr numbers = dkMemBlockGetGpuAddr(constant_memory) + index * 512, first = numbers + 256;
@@ -929,7 +1024,8 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 made = Describe(view);
             }
             id = made;
-            Trace(" | textura %ux%u, formato %u", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()));
+            Trace(" | textura %ux%u, formato %u, linha %u, organização %u, tipo %u, %u níveis", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()),
+                  image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
         } else Trace(" | sem textura");
         if (t.sampler >= 0) sampler = SamplerFor(info.samplers[size_t(t.sampler)].GetSharp(info), kind == Kind::Shadow);
         if (t.unit < int(MostUnits)) dkCmdBufBindTexture(cmd, stage, uint32_t(t.unit), dkMakeTextureHandle(id, sampler));
@@ -998,7 +1094,7 @@ void BindInputs(const Ready& r, const Regs& regs, uint32_t vertices, uint32_t in
         for (uint32_t j = i + 1; j < count; ++j) if (!done[j] && near(inputs[j])) { start = std::min(start, inputs[j].base); end = std::max(end, inputs[j].base + inputs[j].bytes); }
         const bool good = end - start <= RingBytes / 2 && Readable(start, end - start);
         if (good) {
-            buffers[used] = {PushShared(start, uint32_t(end - start)), uint32_t(end - start)};
+            buffers[used] = {Newest(start, uint32_t(end - start)), uint32_t(end - start)};
             states[used] = {inputs[i].stride, inputs[i].divisor};
         } else ++stats.bad_inputs;
         for (uint32_t j = i; j < count; ++j)
@@ -1094,7 +1190,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     }
     DkQueueMaker queue_maker;
     dkQueueMakerDefaults(&queue_maker, device);
-    queue_maker.flags = DkQueueFlags_Graphics;
+    queue_maker.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute;
     queue = dkQueueCreate(&queue_maker);
     Begin();
     Video::Decoded one; // the descriptor 0: where there is no texture
@@ -1132,6 +1228,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     }
     if (!count && !depth) { ++stats.skipped; return; }
     ++serial;
+    fed = false;
     traced.clear();
     DkImageView views[MostTargets], depth_view;
     DkImageView const* bound[MostTargets] = {};
@@ -1212,6 +1309,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         dkCmdBufDrawIndexed(cmd, primitive, draw->count, instances, 0, int32_t(first_vertex), first_instance);
     } else dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
     ++stats.drawn;
+    stats.fed += fed;
+    stats.stencil += raw[0xa200] & 1 && raw[0xa011] & 1; // not done yet
     for (uint32_t i = 0; i < count; ++i) if (color[i]) ++color[i]->draws;
     if (tracing) {
         const std::string read = std::exchange(traced, {});
@@ -1222,6 +1321,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         Trace(", tipo %u, %u pontos x%u, cores %#x e %#x", uint32_t(regs.primitive_type), draw->count, instances, regs.color_target_mask.raw, regs.color_shader_mask.raw);
         if (b.enable) Trace(", mistura %u,%u,%u", uint32_t(b.color_src_factor), uint32_t(b.color_func), uint32_t(b.color_dst_factor));
         Trace(", janela %g%+g %g%+g %g%+g, corte %#x, lados %#x", double(vp.xoffset), double(vp.xscale), double(vp.yoffset), double(vp.yscale), double(vp.zoffset), double(vp.zscale), raw[0xa204], raw[0xa205]);
+        if (raw[0xa200] & 1) Trace(", estêncil %#x, máscaras %#x", raw[0xa10b], raw[0xa10c]);
+        if (fed) Trace(" | usa o que foi calculado");
         traced += read;
         TraceEnd();
     }
@@ -1231,13 +1332,44 @@ extern "C" void video_fill(uint64_t address, uint64_t size) {
     if (metas.size() < 4096 && size >= 64) for (auto& m : metas) if (m.first >= address && m.first < address + size) m.second = true;
 }
 
-/* What it would compute is not computed yet. But a surface is also cleared like this, when the shader fills its table. */
+/* What the shader writes is found later by Newest. And a surface is also cleared like this, when it fills its table. */
 extern "C" void video_dispatch(const uint32_t* raw) {
+    const Regs& regs = *reinterpret_cast<const Regs*>(raw);
+    const auto& cs = regs.cs_program;
     ++stats.dispatches;
-    Ready* r = reinterpret_cast<const Regs*>(raw)->cs_program.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute) : nullptr;
+    if (setjmp(refused)) return;
+    may_refuse = true;
+    struct Done { ~Done() { may_refuse = false; } } done;
+    Ready* r = cs.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute) : nullptr;
     if (!r) return;
+    uint32_t groups[3] = {cs.dim_x, cs.dim_y, cs.dim_z};
+    const uint32_t threads[3] = {cs.num_thread_x.full, cs.num_thread_y.full, cs.num_thread_z.full};
+    if (cs.dispatch_initiator & 1 << 5) // they are threads, and not groups
+        for (int i = 0; i < 3; ++i) groups[i] = (groups[i] + std::max(threads[i], 1u) - 1) / std::max(threads[i], 1u);
+    static uint32_t told;
+    const bool tell = told < 12;
+    if (tell) ++told;
+    traced.clear();
+    const bool was = std::exchange(tracing, tracing || tell);
+    Trace(" conta de %ux%ux%u grupos de %ux%ux%u", groups[0], groups[1], groups[2], threads[0], threads[1], threads[2]);
     for (const auto& b : r->stage.info->buffers)
-        if (b.is_written && !b.IsSpecial()) { const auto v = b.GetSharp(*r->stage.info); video_fill(v.base_address, v.GetSize()); }
+        if (!b.IsSpecial()) {
+            const auto v = b.GetSharp(*r->stage.info);
+            if (b.is_written) video_fill(v.base_address, v.GetSize());
+            Trace(", %s %#llx (%u de %u)", b.is_written ? "grava" : "lê", (unsigned long long)v.base_address, uint32_t(v.num_records), uint32_t(v.GetStride()));
+        }
+    Trace(", %zu texturas, %zu imagens", r->stage.textures.size(), r->stage.images.size());
+    tracing = was;
+    if (tell) Say("%s", traced.c_str() + 1);
+    if (!groups[0] || !groups[1] || !groups[2] || !r->stage.images.empty()) return;
+    if (computed_at != serial) { WaitComputed(); computed_at = serial; } // a draw may still be reading where it writes
+    DkShader const* const shader = &r->shader;
+    dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
+    BindBuffers(*r, regs, DkStage_Compute, 0);
+    BindTextures(*r, DkStage_Compute, nullptr, 0);
+    dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
+    ++stats.computed;
+    TraceEnd();
 }
 
 /* The surface as the screen has it: 1280x720 and opaque, because the PS4 does not look at the alpha of what it shows and the
@@ -1371,6 +1503,9 @@ extern "C" void video_stop(void) {
     dkDeviceDestroy(device);
     chunks.clear();
     targets.clear();
+    outputs.all.clear();
+    batch = 1;
+    computed_at = 0;
     textures.clear();
     metas.clear();
     ready.clear();

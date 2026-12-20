@@ -117,17 +117,22 @@ static void *play(void *unused) {
 
 /* ---- Photos of what the program draws, for who cannot see the screen. They are only for the owner of the program. */
 enum { WIDE = 1280, HIGH = 720, HEADER = 54 };
-static const unsigned photo_times[] = {3, 10, 20, 40, 60, 90, 120, 150}; /* seconds after the first image */
-static void photos(u64 now) {
+static const unsigned photo_times[] = {3, 10, 20, 40, 60, 90, 120, 150, 200, 250, 300, 360, 420}; /* seconds after the first image */
+static void photos(u64 now, bool pressed) { /* at those times, and when who plays asks */
     static uint32_t *pixels;
     static u64 first;
-    static unsigned taken_count;
-    static bool asked;
-    if (!drawing_something() || taken_count == sizeof photo_times / sizeof *photo_times) return;
+    static unsigned taken_count, time_count;
+    static bool asked, wanted;
+    enum { TIMES = sizeof photo_times / sizeof *photo_times, MOST = 60 };
+    wanted |= pressed;
+    if (!drawing_something() || taken_count == MOST) return;
     if (!first) first = now;
     if (!pixels && !(pixels = malloc(WIDE * HIGH * 4))) return;
     if (!asked) {
-        if (now - first < photo_times[taken_count] * 1000000000ull) return;
+        const bool due = time_count < TIMES && now - first >= photo_times[time_count] * 1000000000ull;
+        if (!due && !wanted) return;
+        time_count += due;
+        wanted = false;
         drawing_photo(pixels);
         asked = true;
         return;
@@ -150,7 +155,7 @@ static void photos(u64 now) {
     FILE *file = fopen(name, "wb");
     const bool good = file && fwrite(file_bytes, 1, sizeof file_bytes, file) == sizeof file_bytes;
     if (file) fclose(file);
-    printf("foto %u, aos %u s da primeira imagem: %s\n", taken_count, photo_times[taken_count - 1], good ? name : "não consegui salvar");
+    printf("foto %u, aos %u s da primeira imagem: %s\n", taken_count, (unsigned)((now - first) / 1000000000), good ? name : "não consegui salvar");
 }
 
 static void open_screen(Framebuffer *screen) { /* for the text */
@@ -174,6 +179,7 @@ int main(void) {
     setvbuf(stderr, NULL, _IOLBF, 1024);
 
     const uint16_t *font = consoleGetDefault()->font.gfx;
+    printf("versão: %s\n", VERSION);
     Framebuffer screen;
     open_screen(&screen);
     exception_handler = catch_crash;
@@ -209,7 +215,7 @@ int main(void) {
             boot_progress();
             told = now;
         }
-        photos(now);
+        photos(now, buttons & HidNpadButton_Minus && buttons & HidNpadButton_StickL);
         const bool wanted = drawing_something() && !text && !atomic_load(&stopped);
         if (wanted && !image) {
             framebufferClose(&screen);

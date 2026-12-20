@@ -5,6 +5,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 source switch/flags.sh
+version=$(git describe --always --dirty 2>/dev/null || echo dev)
 out=out/switch
 source boot/sources.sh
 bash tests/recomp/build.sh & recomp=$! # the translated programs, and the answers of this PC's CPU
@@ -27,7 +28,7 @@ compile() { # source, name, more flags
     "$cc" "${flags[@]}" "${@:3}" -c "$1" -o "$out/obj/$2.o" & pids+=($!)
     objects+=("$out/obj/$2.o")
 }
-for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")" -Ishaders -Ivideo --embed-dir=out/shaders/test; done
+for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")" -Ishaders -Ivideo --embed-dir=out/shaders/test "-DVERSION=\"$version\""; done
 compile tests/shaders/test_shaders.c test_shaders -Ishaders --embed-dir=out/shaders/test
 for test in event_flag offline imports sync; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
 translated+=(-Itests/recomp -Iout/recomp --embed-dir=out/recomp)
@@ -53,7 +54,6 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 # The wrap puts demand_entry.S before libnx's exception entry.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
     out/shaders/switch/libshaders.a out/uam/switch/libuam.a -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
-version=$(git describe --always --dirty 2>/dev/null || echo dev)
 "$DKP/tools/bin/nacptool" --create "Victory-Nx" "Ezerkk" "$version" "$out/victory-nx.nacp"
 "$DKP/tools/bin/elf2nro" "$out/victory-nx.elf" "$out/victory-nx.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" \
     --nacp="$out/victory-nx.nacp" --romfsdir="$out/romfs"

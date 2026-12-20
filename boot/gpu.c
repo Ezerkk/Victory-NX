@@ -53,7 +53,7 @@ static uint32_t registers[0xd000], ring_registers[RINGS][REGISTERS]; /* the firs
 static uint32_t *const context_registers = registers + 0xa000, *const user_registers = registers + 0xc000;
 static uint32_t *shader_registers(const Queue *q) { return q == queues ? registers + 0x2c00 : ring_registers[q - queues - 1]; }
 static uint32_t index_type, instances = 1;
-static uint64_t index_base;
+static uint64_t index_base, indirect_base;
 static uint64_t indirect_draws; /* they are not drawn yet */
 static struct { uint64_t submissions, frames, draws, dispatches, unknown; } total;
 
@@ -256,7 +256,12 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
         case DISPATCH_DIRECT: case DISPATCH_INDIRECT:
             __atomic_fetch_add(&total.dispatches, 1, __ATOMIC_RELAXED);
             census_dispatch(shader_registers(q));
-            if (q == queues) drawing_dispatch(registers);
+            if (q == queues && size >= (code == DISPATCH_DIRECT ? 4u : 2u)) {
+                if (code == DISPATCH_DIRECT) memcpy(registers + 0x2e01, p, 3 * sizeof *p);
+                else memcpy(registers + 0x2e01, (const void *)(uintptr_t)(indirect_base + p[0]), 3 * sizeof *p);
+                registers[0x2e00] = p[code == DISPATCH_DIRECT ? 3 : 1];
+                drawing_dispatch(registers);
+            }
             break;
         case COND_EXEC:
             if (size >= 3 && !*(const uint8_t *)(uintptr_t)address_of(p[0] & ~3u, p[1] & 0xffff)) skip = p[2] & 0x3fff;
@@ -302,7 +307,8 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
         case INDEX_BASE: if (size >= 2) index_base = address_of(p[0], p[1] & 0xffff); break;
         case INDEX_TYPE: index_type = p[0]; break;
         case INSTANCES: instances = p[0]; break;
-        case SET_BASE: case CLEAR_STATE: case INDEX_BUFFER_SIZE: case SET_PREDICATION: case CONTEXT_CONTROL:
+        case SET_BASE: if (size >= 3 && (p[0] & 15) == 1) indirect_base = address_of(p[1], p[2] & 0xffff); break;
+        case CLEAR_STATE: case INDEX_BUFFER_SIZE: case SET_PREDICATION: case CONTEXT_CONTROL:
         case STREAM_OUT_UPDATE: case SYNC_ME: case SURFACE_SYNC: case ACQUIRE_MEMORY: case SET_CONFIG:
         case SET_QUEUE: case LOD_STATS: break;
         default: complain(q, packet, "comando desconhecido");

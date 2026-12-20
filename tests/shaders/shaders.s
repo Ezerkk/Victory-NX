@@ -22,7 +22,7 @@
 .endm
 
 base:
-    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base
+    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base, half - base
 
 # sums: out[i] = a few kinds of arithmetic of in[i]. s[0:3] in, s[4:7] out, s8 the group; groups of 64.
 begin sums
@@ -195,3 +195,13 @@ begin light
     v_sqrt_f32 v7, v7
     exp mrt0 v4, v5, v6, v7 done vm
 finish light, 0, 7
+
+# half: corners for a draw: each number of the first buffer, over 2. s[0:3] in, s[4:7] out, s8 the group; groups of 64.
+begin half
+    s_lshl_b32 s8, s8, 6
+    v_add_i32 v0, vcc, s8, v0
+    buffer_load_dword v1, v0, s[0:3], 0 idxen
+    s_waitcnt 0
+    v_mul_f32 v1, 0.5, v1
+    buffer_store_dword v1, v0, s[4:7], 0 idxen
+finish half, 4, 8

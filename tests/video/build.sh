@@ -11,3 +11,5 @@ TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$
 clang -std=gnu23 -O2 -Wall -Wextra -Werror -c tests/video/test_textures.c -o "$out/test_textures.o"
 clang++ -static -o "$out/textures.exe" "$out/test_textures.o" out/shaders/pc/libshaders.a
 timeout 60 "$out/textures.exe"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_outputs.cpp -o "$out/outputs.exe"
+timeout 60 "$out/outputs.exe"

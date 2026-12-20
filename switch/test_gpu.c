@@ -36,10 +36,14 @@ alignas(8) static const unsigned char picture_code[] = {
 alignas(8) static const unsigned char light_code[] = {
 #embed "light.dksh"
 };
+alignas(8) static const unsigned char half_code[] = {
+#embed "half.dksh"
+};
 typedef struct { const void *code; size_t size; } Module;
 static const Module from_pc[SHADERS] = {
     {sums_code, sizeof sums_code}, {steps_code, sizeof steps_code}, {groups_code, sizeof groups_code},
     {corner_code, sizeof corner_code}, {plain_code, sizeof plain_code}, {picture_code, sizeof picture_code}, {light_code, sizeof light_code},
+    {half_code, sizeof half_code},
 };
 
 /* ---- The translator, with a stack for it ---- */

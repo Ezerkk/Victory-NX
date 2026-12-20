@@ -21,7 +21,7 @@ typedef struct {
     uint64_t indices;                      /* where the first one is */
 } VideoDraw;
 typedef struct {
-    uint64_t draws, drawn, dispatches, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
+    uint64_t draws, drawn, dispatches, computed, fed, rewritten, stencil, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
     unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
 } VideoStats;
 /* From who uses it: does the program's processor read what is drawn here? Small surfaces there go back to its memory, as the
@@ -32,7 +32,7 @@ int video_start(const char *shaders, void (*say)(const char *));
 void video_window(void *window); /* a NWindow, where video_present shows. NULL: nowhere, as at the start */
 /* registers: the SHADER_REGISTERS of shaders.h */
 void video_draw(const uint32_t *registers, const VideoDraw *draw);
-void video_dispatch(const uint32_t *registers);
+void video_dispatch(const uint32_t *registers); /* how many groups is also in them */
 void video_fill(uint64_t address, uint64_t size); /* the program filled this memory: it is how it clears a surface */
 int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra); /* the end of the frame. 0: nothing was drawn there */
 void video_written(void); /* the program's memory changed in the middle of a frame */

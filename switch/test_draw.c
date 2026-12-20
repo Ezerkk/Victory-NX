@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
-enum { SIDE = 64, PLAIN = 4, PICTURE = 5, LIGHT = 6, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
+enum { SIDE = 64, PLAIN = 4, PICTURE = 5, LIGHT = 6, HALF = 7, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
 enum { TRIANGLES = 4, FAN = 5, STRIP = 6, RECTANGLES = 17, QUADS = 19 };
 static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
@@ -294,7 +294,34 @@ static void test_light(void) {
     }
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides, test_screen, test_light};
+/* Corners that a shader computes are drawn from where it left them, and the program's memory does not have them */
+static void test_computed(void) {
+    uint32_t *const table = (uint32_t *)(memory + 0x6100), before[2] = {table[0], table[4]};
+    const uint32_t there = (uint32_t)(uintptr_t)memory + TEST_FREE;
+    const uint8_t dark[4] = {128, 0, 0, 128};
+    memset(memory + TEST_FREE, 0, 24 * 4);
+    corners(4, whole, red_color);
+    table[0] = there, table[4] = there + 8;
+    const char *problem_here = NULL;
+    for (int frame = 0; frame < 4 && !problem_here; ++frame) { /* computed in the two first; and at last the program writes there */
+        quiet = true; /* it tells what it computes */
+        if (frame < 2) video_dispatch(test_shader_dispatch(HALF, TEST_CORNERS, TEST_FREE, 24));
+        quiet = false;
+        if (frame == 3) for (int i = 0; i < 24; ++i) ((float *)(memory + TEST_FREE))[i] = ((float *)(memory + TEST_CORNERS))[i] / (i % 6 < 2 ? 1 : 2);
+        begin(PLAIN, FIRST, STRIP);
+        r[0xa202] = 1 << 4;
+        draw(4);
+        if (video_read(FIRST, pixels, sizeof pixels) != sizeof pixels) { problem_here = "nada foi desenhado"; break; }
+        for (int y = 1; y < (frame == 3 ? SIDE : SIDE / 2) - 1; ++y)
+            for (int x = 1; x < (frame == 3 ? SIDE : SIDE / 2) - 1; ++x)
+                for (int i = 0; i < 4; ++i) if (abs(pixels[4 * (y * SIDE + x) + i] - dark[i]) > 1) problem_here = frame == 3 ? "o que o programa gravou depois não vale" : "os pontos calculados não chegaram ao desenho";
+        video_present(FIRST, SIDE, SIDE, 0);
+    }
+    table[0] = before[0], table[4] = before[1];
+    if (problem_here) fail("pontos calculados: %s; %s", problem_here, said);
+}
+
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides, test_screen, test_light, test_computed};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -345,6 +372,6 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("9 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
+    test_note("10 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
     return 0;
 }

@@ -5,11 +5,12 @@
 #include <stdint.h>
 #include "shaders.h"
 
-enum { NUMBERS = 256, GROUP = 64, SHADERS = 7 };
+enum { NUMBERS = 256, GROUP = 64, SHADERS = 8 };
 typedef struct { const char *name; int stage; } TestShader;
 static const TestShader test_shaders[SHADERS] = { /* the three first are computed and compared */
     {"sums", SHADER_COMPUTE}, {"steps", SHADER_COMPUTE}, {"groups", SHADER_COMPUTE},
     {"corner", SHADER_VERTEX}, {"plain", SHADER_PIXEL}, {"picture", SHADER_PIXEL}, {"light", SHADER_PIXEL},
+    {"half", SHADER_COMPUTE},
 };
 enum { TEST_MEMORY = 1 << 16 };
 /* Puts everything in `memory` (TEST_MEMORY bytes, aligned to 256, with an address of 40 bits) */
@@ -20,6 +21,8 @@ char *test_shader_glsl(int which, char *error, size_t size);
  * are from the start of the memory: the four corners (6 floats each), the 4 constants, the 3 of `light`, and the picture of 16x16. */
 enum { TEST_CONSTANTS = 0x6000, TEST_LIGHT = 0x6200, TEST_LIGHT_TABLE = 0x6300, TEST_CORNERS = 0x7000, TEST_PICTURE = 0x8000, TEST_FREE = 0x9000, TEST_PIXEL_DATA = 0x2c0c };
 uint32_t *test_shader_draw(int pixel);
+/* The registers to compute `count` numbers of 4 bytes, from a place of the memory to another one */
+uint32_t *test_shader_dispatch(int which, uint32_t from, uint32_t to, uint32_t count);
 /* What a compute shader has to answer */
 uint32_t test_shader_answer(int which, const uint32_t *in, int i);
 #endif

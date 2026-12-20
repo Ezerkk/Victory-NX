@@ -149,7 +149,7 @@ static bool add_tests(bool stuck) {
     static const char *const words[] = {"espera", "rodando", "passou", "FALHOU"};
     const uint32_t colors[] = {GRAY, YELLOW, GREEN, RED};
     int passed = 0, done = 0;
-    add(WHITE, "Testes no console");
+    add(WHITE, "Testes no console (versão %s)", VERSION);
     for (int i = 0; i < TESTS; ++i) {
         int state = atomic_load(&tests[i].state);
         bool frozen = stuck && state == RUNNING;
