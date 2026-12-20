@@ -6,7 +6,7 @@ Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para 
 
 ## Estado
 
-Em desenvolvimento inicial. **Ainda não roda o jogo.**
+Em desenvolvimento inicial. **Ainda não dá para jogar: falta a imagem e o som.**
 
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
@@ -27,7 +27,6 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC e no console com um programa feito para isso
 - [x] Jogo no laço principal, no PC, sem imagem: 3.592 quadros entregues, a 30 por segundo
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
-- [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
 
