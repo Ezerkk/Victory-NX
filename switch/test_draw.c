@@ -31,7 +31,8 @@ static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *for
     va_end(arguments);
     longjmp(failed, 1);
 }
-static void say(const char *text) { if (!*said) snprintf(said, sizeof said, "%s", text); }
+static bool quiet;
+static void say(const char *text) { if (!*said && !quiet) snprintf(said, sizeof said, "%s", text); }
 
 static void real(uint32_t at, float value) { memcpy(r + at, &value, 4); }
 static void viewport(float height) { /* height: negative, up is up */
@@ -76,7 +77,7 @@ static void same(const char *what, int x, int y, const uint8_t *wanted) {
                  wanted[1], wanted[2], wanted[3], said);
 }
 #define EACH(what, ...) do { for (int y = 0; y < SIDE; ++y) for (int x = 0; x < SIDE; ++x) same(what, x, y, __VA_ARGS__); } while (0)
-static const uint8_t nothing[4], red[4] = {255, 0, 0, 255}, green[4] = {0, 255, 0, 255};
+static const uint8_t nothing[4], red[4] = {255, 0, 0, 255}, blue[4] = {0, 0, 255, 255}, green[4] = {0, 255, 0, 255};
 static const float red_color[4] = {1, 0, 0, 1}, green_color[4] = {0, 1, 0, 1};
 static const float whole[4][2] = {{0, 0}, {SIDE, 0}, {0, SIDE}, {SIDE, SIDE}}, left[4][2] = {{0, 0}, {SIDE / 2, 0}, {0, SIDE}, {SIDE / 2, SIDE}};
 
@@ -147,7 +148,8 @@ static void test_mixing(void) {
 }
 /* Depth, and the part of the surface that may be written */
 static void test_depth(void) {
-    for (int pass = 0; pass < 2; ++pass) {
+    static const float blue_color[4] = {0, 0, 1, 1};
+    for (int pass = 0; pass < 3; ++pass) {
         begin(PLAIN, THIRD, STRIP);
         r[0xa010] = 3; /* floats */
         r[0xa012] = r[0xa014] = DEPTH >> 8;
@@ -156,12 +158,13 @@ static void test_depth(void) {
         r[0xa200] = 1 << 1 | 1 << 2 | 1 << 4; /* what is nearer */
         real(0xa113, 0);
         real(0xa114, pass ? 0.5f : 0.25f);
-        if (pass) r[0xa095] = SIDE | SIDE / 2 << 16, r[0xa292] = 2;
-        corners(4, pass ? whole : left, pass ? green_color : red_color);
+        if (pass == 1) r[0xa095] = SIDE | SIDE / 2 << 16, r[0xa292] = 2;
+        if (pass == 2) r[0xa204] = 0, real(0xa113, 0.5f); /* from -w to w: 0 is the middle, as far as the green */
+        corners(4, pass ? whole : left, pass == 2 ? blue_color : pass ? green_color : red_color);
         draw(4);
         look(THIRD); /* the corners may only change after the frame that uses them */
     }
-    EACH("profundidade e recorte", x < SIDE / 2 ? red : y < SIDE / 2 ? green : nothing);
+    EACH("profundidade e recorte", x < SIDE / 2 ? red : y < SIDE / 2 ? green : blue);
 }
 /* What was drawn is the texture of another draw, which only sees 48x40 of it */
 static void test_surface(void) {
@@ -216,7 +219,43 @@ static void test_sides(void) {
     if (strcmp(seen, "10101010")) fail("lados dos triângulos: vi %s, esperado 10101010", seen);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides};
+/* The surface of the screen has the blue first and no alpha, and what is seen has to be opaque. Each draw reads what the one
+ * before it made, and there is an image in between with the depth from -w to w. */
+static void test_screen(void) {
+    static uint32_t seen[1280 * 720];
+    static const uint32_t steps[] = {0x7100000, 0x7200000, 0x7300000, 0x7400000};
+    memset(seen, 0, sizeof seen);
+    video_photo(seen);
+    look(FIFTH); /* the photo is of the frame after this one */
+    for (int i = 0; i < 4; ++i) {
+        const bool last = i == 3;
+        if (!i) {
+            begin(PLAIN, steps[0], STRIP);
+            r[0xa204] = 0;
+            real(0xa113, 0.5f);
+            real(0xa114, 0.5f);
+            corners(4, whole, (const float[]){1, 0.5f, 0, 0.5f});
+            draw(4);
+            continue;
+        }
+        begin(PICTURE, steps[i], STRIP);
+        if (last) r[0xa31c] |= 1 << 11, r[0xa08e] = 7;
+        const uint32_t words[5] = {steps[i - 1] >> 8, 10 << 20, (SIDE - 1) | (SIDE - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (SIDE - 1) << 13};
+        memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+        r[TEST_PIXEL_DATA + 10] = 0;
+        draw(4);
+    }
+    if (video_read(steps[3], pixels, sizeof pixels) != sizeof pixels) fail("tela: nada foi desenhado; %s", said);
+    EACH("ordem das cores da tela", (const uint8_t[]){0, 128, 255, 0});
+    quiet = true; /* what it tells is for the game */
+    video_present(steps[3], SIDE, SIDE, 1);
+    quiet = false;
+    for (int i = 0; i < 1280 * 720; i += 1279)
+        if ((seen[i] & 0xff) != 255 || abs((int)(seen[i] >> 8 & 0xff) - 128) > 1 || (seen[i] >> 16 & 0xff) || seen[i] >> 24 != 255)
+            fail("tela: ponto %d = %08x, esperado ff0080ff", i, (unsigned)seen[i]);
+}
+
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides, test_screen};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -267,6 +306,6 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("7 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
+    test_note("8 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
     return 0;
 }

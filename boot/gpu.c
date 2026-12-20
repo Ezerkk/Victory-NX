@@ -176,12 +176,17 @@ static void copy_dma(const uint32_t *p) {
     const uint64_t address = address_of(p[3], p[4]);
     if (p[3] == 0x3022c || to == 1) return; /* a register of the cache, or GDS */
     if (from == 1) { from_shared(address, p[1] & 0xffff, size); return; }
-    if (from != 2) { write_memory(address, (const void *)(uintptr_t)address_of(p[1], p[2]), size); return; }
+    if (from != 2) {
+        write_memory(address, (const void *)(uintptr_t)address_of(p[1], p[2]), size);
+        drawing_written();
+        return;
+    }
     drawing_fill(address, size);
     if (address & 3) return;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (uint32_t i = 0; i < size / 4; ++i) ((uint32_t *)(uintptr_t)address)[i] = p[1];
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    drawing_written();
 }
 static void copy_data(const uint32_t *p) {
     const uint32_t from = p[0] & 15, to = p[0] >> 8 & 15, size = p[0] & 1 << 16 ? 8 : 4;
@@ -258,7 +263,9 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
             break;
         case WRITE_DATA: {
             const uint32_t to = p[0] >> 8 & 15;
-            if (size > 3 && (to == 2 || to == 5)) write_memory(address_of(p[1], p[2]), p + 3, (size - 3) * 4);
+            if (size <= 3 || (to != 2 && to != 5)) break;
+            write_memory(address_of(p[1], p[2]), p + 3, (size - 3) * 4);
+            drawing_written();
             break;
         }
         case SEMAPHORE: if (size >= 2) semaphore(q, p); break;

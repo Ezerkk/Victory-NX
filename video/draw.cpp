@@ -34,7 +34,7 @@ using AmdGpu::Regs;
 using Shader::HwStage;
 
 constexpr uint32_t Slots = 2, CommandBytes = 8 << 20, RingBytes = 48 << 20, CodeBytes = 48 << 20, ImageBlock = 32 << 20;
-constexpr uint32_t Descriptors = 4096, Samplers = 1024, MostTargets = 8, MostInputs = 16, MostBuffer = 1 << 20, MostUnits = 32;
+constexpr uint32_t Descriptors = 4096, Samplers = 1024, MostTargets = 8, MostInputs = 16, MostBuffer = 1 << 20, MostUnits = 32, ScreenWidth = 1280, ScreenHeight = 720;
 
 void (*say)(const char*);
 std::string folder; // for the shaders that are ready
@@ -256,12 +256,36 @@ DkImageSwizzle Swizzle(AmdGpu::CompSwizzle c) {
     default: return DkImageSwizzle_Red;
     }
 }
+/* ---- What the program asks in one frame, to find out where an image is lost ---- */
+constexpr size_t FirstLines = 12, LastLines = 36;
+bool tracing;
+std::string traced;             // of the draw that is being made
+std::vector<std::string> trace; // the first draws, and the last ones in a circle
+size_t trace_count;
+void Trace(const char* format, ...) __attribute__((format(printf, 1, 2)));
+void Trace(const char* format, ...) {
+    if (!tracing) return;
+    char text[200];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(text, sizeof text, format, arguments);
+    va_end(arguments);
+    traced += text;
+}
+void TraceEnd() {
+    if (!tracing) return;
+    const size_t at = trace_count < FirstLines ? trace_count : FirstLines + (trace_count - FirstLines) % LastLines;
+    if (at >= trace.size()) trace.resize(at + 1);
+    trace[at] = std::to_string(++trace_count) + ":" + traced;
+    traced.clear();
+}
+
 /* Who reads what was drawn waits for it; only once for each group of draws */
 uint64_t serial = 1, waited;
 void WaitDraws(uint64_t last) {
     if (last <= waited) return;
     dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-    waited = serial;
+    waited = serial - 1; // the draw that asks comes after it
 }
 void SetSwizzle(DkImageView& view, const AmdGpu::CompMapping& m) {
     view.swizzle[0] = Swizzle(m.r);
@@ -337,6 +361,7 @@ struct Target {
     uint32_t width = 0, height = 0;
     DkImageFormat format = DkImageFormat_None;
     Shape shape = FourBytes;
+    uint64_t draws = 0;
     uint64_t last = 0, copied = ~0ull; // the last draw on it, and the one that the cut has
     uint64_t bytes = 0, sum = 0, checked = 0; // in the program's memory, to notice that something else is there now
     std::unordered_map<uint64_t, uint32_t> descriptors; // by format and order of the colors
@@ -690,20 +715,20 @@ DkBlendOp Operation(AmdGpu::BlendControl::BlendFunc f) {
 void SetViewport(const Regs& regs, bool& clamp) {
     DkViewport vp;
     DkViewportSwizzle order{DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
-    clamp = false;
+    const auto& v = regs.viewports[0];
+    const auto& on = regs.viewport_control;
+    /* Depth from -w to w: the shader brings it to 0 to w, so here it starts where -w goes */
+    const float zo = on.zoffset_enable ? v.zoffset : 0, zs = on.zscale_enable ? v.zscale : 1;
+    const float near = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW ? zo - zs : zo;
+    clamp = !regs.clipper_control.ZclipEnable() || regs.IsClipDisabled();
     if (regs.IsClipDisabled()) { // positions are pixels: the shader maps them to a window of 16384
-        vp = {0, 0, 16384, 16384, 0, 1};
+        vp = {0, 0, 16384, 16384, near, zo + zs};
         order.y = DkSwizzle_NegativeY;
     } else {
-        const auto& v = regs.viewports[0];
-        const auto& on = regs.viewport_control;
         const float xo = on.xoffset_enable ? v.xoffset : 0, xs = on.xscale_enable ? v.xscale : 1;
         const float yo = on.yoffset_enable ? v.yoffset : 0, ys = on.yscale_enable ? v.yscale : 1;
-        const float zo = on.zoffset_enable ? v.zoffset : 0, zs = on.zscale_enable ? v.zscale : 1;
         if (ys >= 0) order.y = DkSwizzle_NegativeY;
-        const bool symmetric = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
-        vp = {xo - std::abs(xs), yo - std::abs(ys), std::abs(xs) * 2, std::abs(ys) * 2, zo, zo + zs};
-        clamp = !regs.clipper_control.ZclipEnable() || symmetric;
+        vp = {xo - std::abs(xs), yo - std::abs(ys), std::abs(xs) * 2, std::abs(ys) * 2, near, zo + zs};
     }
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
@@ -843,6 +868,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 made = Describe(view);
             }
             id = made;
+            Trace(" | lê a superfície %#llx, %ux%u", (unsigned long long)image.Address(), uint32_t(image.width) + 1, uint32_t(image.height) + 1);
         } else if (Texture* own = TextureFor(image); own && (kind == Kind::Volume) == (own->type == DkImageType_3D) && (kind != Kind::Cube || own->slices >= 6)) {
             auto& made = own->descriptors[look];
             if (!made) {
@@ -853,7 +879,8 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 made = Describe(view);
             }
             id = made;
-        }
+            Trace(" | textura %ux%u, formato %u", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()));
+        } else Trace(" | sem textura");
         if (t.sampler >= 0) sampler = SamplerFor(info.samplers[size_t(t.sampler)].GetSharp(info), kind == Kind::Shadow);
         if (t.unit < int(MostUnits)) dkCmdBufBindTexture(cmd, stage, uint32_t(t.unit), dkMakeTextureHandle(id, sampler));
     }
@@ -980,10 +1007,10 @@ extern "C" void video_window(void* window) {
         DkImageLayoutMaker maker;
         DkImageLayout layout;
         dkImageLayoutMakerDefaults(&maker, device);
-        maker.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression;
+        maker.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine;
         maker.format = DkImageFormat_RGBA8_Unorm;
-        maker.dimensions[0] = 1280;
-        maker.dimensions[1] = 720;
+        maker.dimensions[0] = ScreenWidth;
+        maker.dimensions[1] = ScreenHeight;
         dkImageLayoutInitialize(&layout, &maker);
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout), size = (uint32_t(dkImageLayoutGetSize(&layout)) + alignment - 1) & ~(alignment - 1);
         swap_memory = Block(size * 2, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
@@ -1055,6 +1082,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     }
     if (!count && !depth) { ++stats.skipped; return; }
     ++serial;
+    traced.clear();
     DkImageView views[MostTargets], depth_view;
     DkImageView const* bound[MostTargets] = {};
     for (uint32_t i = 0; i < count; ++i) {
@@ -1134,6 +1162,19 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         dkCmdBufDrawIndexed(cmd, primitive, draw->count, instances, 0, int32_t(first_vertex), first_instance);
     } else dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
     ++stats.drawn;
+    for (uint32_t i = 0; i < count; ++i) if (color[i]) ++color[i]->draws;
+    if (tracing) {
+        const std::string read = std::exchange(traced, {});
+        const auto& vp = regs.viewports[0];
+        const auto& b = regs.blend_control[0];
+        for (uint32_t i = 0; i < count; ++i) if (color[i]) Trace(" em %#llx", (unsigned long long)regs.color_buffers[i].Address());
+        if (depth) Trace(" prof. %#llx (conta %u, grava %u)", (unsigned long long)regs.depth_buffer.DepthAddress(), uint32_t(regs.depth_control.depth_func), uint32_t(regs.depth_control.depth_write_enable));
+        Trace(", tipo %u, %u pontos x%u, cores %#x e %#x", uint32_t(regs.primitive_type), draw->count, instances, regs.color_target_mask.raw, regs.color_shader_mask.raw);
+        if (b.enable) Trace(", mistura %u,%u,%u", uint32_t(b.color_src_factor), uint32_t(b.color_func), uint32_t(b.color_dst_factor));
+        Trace(", janela %g%+g %g%+g %g%+g, corte %#x, lados %#x", double(vp.xoffset), double(vp.xscale), double(vp.yoffset), double(vp.yscale), double(vp.zoffset), double(vp.zscale), raw[0xa204], raw[0xa205]);
+        traced += read;
+        TraceEnd();
+    }
 }
 
 extern "C" void video_fill(uint64_t address, uint64_t size) {
@@ -1149,32 +1190,96 @@ extern "C" void video_dispatch(const uint32_t* raw) {
         if (b.is_written && !b.IsSpecial()) { const auto v = b.GetSharp(*r->stage.info); video_fill(v.base_address, v.GetSize()); }
 }
 
+/* The surface as the screen has it: 1280x720 and opaque, because the PS4 does not look at the alpha of what it shows and the
+ * Switch does. Without a surface, black. */
+static void Show(const DkImage& image, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
+    DkImageView to;
+    dkImageViewDefaults(&to, &image);
+    if (surface) {
+        DkImageView from;
+        dkImageViewDefaults(&from, &surface->image);
+        from.format = bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm; // as it is in the memory
+        const DkImageRect all = {0, 0, 0, std::min(width, surface->width), std::min(height, surface->height), 1}, screen = {0, 0, 0, ScreenWidth, ScreenHeight, 1};
+        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
+        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    }
+    const DkScissor all = {0, 0, ScreenWidth, ScreenHeight};
+    dkCmdBufBindRenderTarget(cmd, &to, nullptr);
+    dkCmdBufSetScissors(cmd, 0, &all, 1);
+    dkCmdBufClearColorFloat(cmd, 0, surface ? DkColorMask_A : DkColorMask_RGBA, 0, 0, 0, 1);
+}
+/* What an image of 4 bytes by pixel has, for `use`, after the video card does all that was asked */
+template <typename F> static bool Look(const DkImage& image, uint32_t width, uint32_t height, F use) {
+    const uint32_t bytes = width * height * 4;
+    const Room room = Reserve(bytes);
+    if (!room.cpu) return false;
+    DkImageView view;
+    dkImageViewDefaults(&view, &image);
+    const DkImageRect all = {0, 0, 0, width, height, 1};
+    const DkCopyBuf out = {room.gpu, 0, 0};
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufCopyImageToBuffer(cmd, &view, &all, &out, 0);
+    End();
+    dkQueueWaitIdle(queue);
+    use(static_cast<const uint8_t*>(room.cpu), bytes);
+    Begin();
+    return true;
+}
+static uint32_t* photo;
+extern "C" void video_photo(uint32_t* pixels) { photo = pixels; trace.clear(); trace_count = 0; tracing = false; }
+/* The image, what each surface has, and what was asked in the frame */
+static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
+    static const auto tell = [](const char* format, auto... values) { char text[900]; snprintf(text, sizeof text, format, values...); if (say) say(text); };
+    DkImage image;
+    Place place;
+    if (MakeImage(image, place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ScreenWidth, ScreenHeight, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
+        Show(image, surface, width, height, bgra);
+        Look(image, ScreenWidth, ScreenHeight, [&](const uint8_t* bytes, uint32_t size) { memcpy(photo, bytes, size); });
+        slots[slot].dead.push_back(place);
+    }
+    tell("foto do quadro %llu: a tela mostra %#llx, %ux%u%s", (unsigned long long)frame, (unsigned long long)address, width, height, surface ? "" : ", onde nada foi desenhado");
+    for (auto& [where, t] : targets) {
+        if (!t.place.chunk || !t.draws) continue;
+        if (t.format == DkImageFormat_ZF32 || !(t.shape == FourBytes)) { tell("superfície %#llx: %ux%u, formato %d, %llu desenhos", (unsigned long long)where, t.width, t.height, int(t.format), (unsigned long long)t.draws); continue; }
+        Look(t.image, t.width, t.height, [&](const uint8_t* bytes, uint32_t) {
+            uint64_t sum[4] = {}, lit = 0, count = 0;
+            std::vector<uint8_t> row(t.width * 4);
+            for (uint32_t y = t.height / 32; y < t.height; y += std::max(t.height / 16, 1u)) {
+                memcpy(row.data(), bytes + size_t(y) * t.width * 4, row.size()); // slow memory: a row at a time
+                for (uint32_t x = 0; x < t.width; ++x, ++count) {
+                    for (int c = 0; c < 4; ++c) sum[c] += row[4 * x + c];
+                    lit += row[4 * x] > 8 || row[4 * x + 1] > 8 || row[4 * x + 2] > 8;
+                }
+            }
+            count = std::max<uint64_t>(count, 1);
+            tell("superfície %#llx: %ux%u, formato %d, %llu desenhos; média %u %u %u, alfa %u; %u%% não é preto", (unsigned long long)where, t.width, t.height, int(t.format),
+                 (unsigned long long)t.draws, unsigned(sum[0] / count), unsigned(sum[1] / count), unsigned(sum[2] / count), unsigned(sum[3] / count), unsigned(lit * 100 / count));
+        });
+    }
+    const size_t last = trace_count > FirstLines ? trace_count - FirstLines : 0, kept = std::min(last, LastLines);
+    for (size_t i = 0; i < std::min(trace_count, FirstLines); ++i) tell("desenho %s", trace[i].c_str());
+    for (size_t i = last - kept; i < last; ++i) tell("desenho %s", trace[FirstLines + i % LastLines].c_str());
+    photo = nullptr;
+    tracing = false;
+}
+/* Something was written in the program's memory in the middle of the frame: what is in the ring may be old */
+extern "C" void video_written(void) { shared.clear(); }
+
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const auto found = targets.find(address);
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && found->second.format != DkImageFormat_ZF32;
     if (swapchain) {
         const int at = dkQueueAcquireImage(queue, swapchain);
-        DkImageView to;
-        dkImageViewDefaults(&to, &swap_images[at]);
-        if (good) {
-            DkImageView from;
-            dkImageViewDefaults(&from, &found->second.image);
-            from.format = bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm; // as it is in the memory
-            const DkImageRect all = {0, 0, 0, std::min(width, found->second.width), std::min(height, found->second.height), 1}, screen = {0, 0, 0, 1280, 720, 1};
-            dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-            dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
-        } else {
-            const DkScissor all = {0, 0, 1280, 720};
-            dkCmdBufBindRenderTarget(cmd, &to, nullptr);
-            dkCmdBufSetScissors(cmd, 0, &all, 1);
-            dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 1);
-        }
+        Show(swap_images[at], good ? &found->second : nullptr, width, height, bgra);
         End();
         dkQueuePresentImage(queue, swapchain, at);
     } else End();
     ++(good ? stats.presented : stats.missing);
     ++frame;
     Begin();
+    if (tracing) TakePhoto(address, good ? &found->second : nullptr, width, height, bgra);
+    else tracing = photo; // all of the next frame
     Clean();
     return good;
 }
@@ -1224,4 +1329,6 @@ extern "C" void video_stop(void) {
     white = {};
     descriptor_count = sampler_count = code_used = slot = 0;
     stats = {};
+    photo = nullptr;
+    tracing = false;
 }

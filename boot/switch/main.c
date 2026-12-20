@@ -115,6 +115,44 @@ static void *play(void *unused) {
     boot_stopped(0);
 }
 
+/* ---- Photos of what the program draws, for who cannot see the screen. They are only for the owner of the program. */
+enum { WIDE = 1280, HIGH = 720, HEADER = 54 };
+static const unsigned photo_times[] = {3, 10, 20, 40, 60, 90, 120, 150}; /* seconds after the first image */
+static void photos(u64 now) {
+    static uint32_t *pixels;
+    static u64 first;
+    static unsigned taken_count;
+    static bool asked;
+    if (!drawing_something() || taken_count == sizeof photo_times / sizeof *photo_times) return;
+    if (!first) first = now;
+    if (!pixels && !(pixels = malloc(WIDE * HIGH * 4))) return;
+    if (!asked) {
+        if (now - first < photo_times[taken_count] * 1000000000ull) return;
+        drawing_photo(pixels);
+        asked = true;
+        return;
+    }
+    if (!drawing_photo_done()) return;
+    asked = false;
+    static uint8_t file_bytes[HEADER + WIDE * HIGH * 3]; /* a BMP: 24 bits, the last row first */
+    const uint32_t numbers[] = {sizeof file_bytes, 0, HEADER, 40, WIDE, HIGH, 1 | 24 << 16, 0, WIDE * HIGH * 3};
+    memcpy(file_bytes, "BM", 2);
+    memcpy(file_bytes + 2, numbers, sizeof numbers);
+    for (int y = 0; y < HIGH; ++y)
+        for (int x = 0; x < WIDE; ++x) {
+            const uint32_t c = pixels[(HIGH - 1 - y) * WIDE + x];
+            uint8_t *to = file_bytes + HEADER + (y * WIDE + x) * 3;
+            to[0] = (uint8_t)(c >> 16), to[1] = (uint8_t)(c >> 8), to[2] = (uint8_t)c;
+        }
+    char name[80];
+    mkdir(FOLDER "/fotos", 0777);
+    snprintf(name, sizeof name, FOLDER "/fotos/foto%u.bmp", ++taken_count);
+    FILE *file = fopen(name, "wb");
+    const bool good = file && fwrite(file_bytes, 1, sizeof file_bytes, file) == sizeof file_bytes;
+    if (file) fclose(file);
+    printf("foto %u, aos %u s da primeira imagem: %s\n", taken_count, photo_times[taken_count - 1], good ? name : "não consegui salvar");
+}
+
 static void open_screen(Framebuffer *screen) { /* for the text */
     framebufferCreate(screen, nwindowGetDefault(), PAGE_WIDTH, PAGE_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
     framebufferMakeLinear(screen);
@@ -171,6 +209,7 @@ int main(void) {
             boot_progress();
             told = now;
         }
+        photos(now);
         const bool wanted = drawing_something() && !text && !atomic_load(&stopped);
         if (wanted && !image) {
             framebufferClose(&screen);

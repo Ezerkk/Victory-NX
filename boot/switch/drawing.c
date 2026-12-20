@@ -6,6 +6,7 @@
 #include "video.h"
 #include "shaders.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <switch.h>
 #include <sys/stat.h>
@@ -42,12 +43,34 @@ void drawing_fill(uint64_t address, uint64_t size) {
     video_fill(address, size);
     pthread_mutex_unlock(&lock);
 }
+/* The frame after the one that sees the question is the one of the image */
+static _Atomic(uint32_t *) photo;
+static atomic_int photo_step;
+void drawing_photo(uint32_t *to) {
+    atomic_store(&photo, to);
+    atomic_store(&photo_step, 1);
+}
+bool drawing_photo_done(void) { return atomic_load(&photo_step) == 4; }
+static void photo_frame(void) { /* with the lock, before each frame is shown */
+    const int step = atomic_load(&photo_step);
+    if (step == 1) video_photo(atomic_load(&photo));
+    if (step >= 1 && step <= 2) atomic_store(&photo_step, step + 1);
+}
 void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) {
     if (!enter()) return;
+    photo_frame();
+    const bool last = atomic_load(&photo_step) == 3;
     if (video_present((uintptr_t)surface, width, height, bgra) && !something) {
         something = true;
         puts("desenho: primeiro quadro com imagem");
     }
+    if (last) atomic_store(&photo_step, 4);
+    pthread_mutex_unlock(&lock);
+}
+void drawing_written(void) {
+    if (state != WORKS) return;
+    pthread_mutex_lock(&lock);
+    video_written();
     pthread_mutex_unlock(&lock);
 }
 bool drawing_something(void) { return something; }

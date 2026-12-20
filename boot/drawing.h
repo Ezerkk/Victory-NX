@@ -12,6 +12,9 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
 bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
 void drawing_report(void);
+void drawing_written(void);         /* the program's memory changed in the middle of a frame */
+void drawing_photo(uint32_t *to);   /* asks for an image of 1280x720 */
+bool drawing_photo_done(void);      /* it is there */
 enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
 #else
 static inline void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices) {
@@ -21,6 +24,7 @@ static inline void drawing_dispatch(const uint32_t *registers) { (void)registers
 static inline void drawing_fill(uint64_t address, uint64_t size) { (void)address, (void)size; }
 static inline void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) { (void)surface, (void)width, (void)height, (void)bgra; }
 static inline void drawing_report(void) {}
+static inline void drawing_written(void) {}
 enum { DEVICE_STACK = 256 << 10 };
 #endif
 #endif

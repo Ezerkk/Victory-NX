@@ -29,6 +29,9 @@ void video_draw(const uint32_t *registers, const VideoDraw *draw);
 void video_dispatch(const uint32_t *registers);
 void video_fill(uint64_t address, uint64_t size); /* the program filled this memory: it is how it clears a surface */
 int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra); /* the end of the frame. 0: nothing was drawn there */
+void video_written(void); /* the program's memory changed in the middle of a frame */
+/* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say` */
+void video_photo(uint32_t *pixels);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
 void video_stats(VideoStats *out);
 void video_stop(void);
