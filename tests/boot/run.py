@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Runs the program of game.c on the PC: what it does with the system, and what is said of one that stops."""
+import os
 import shutil
 import subprocess
 import sys
@@ -9,7 +10,10 @@ from pathlib import Path
 exe, image, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3])
 # What the program is asked to do, how it has to end and what the report has to say
 CASES = [(None, 0, ["o programa terminou: 0", "primeiro quadro entregue à tela: 1920x1080", "tela: 12 quadros entregues",
-                    "13 quadros,", "1 desenhos", " 0 comandos desconhecidos", "filmes: 1"]),
+                    "13 quadros,", "1 desenhos", " 0 comandos desconhecidos", "filmes: 1",
+                    "arquivo: /app0/dados.bin\n", "memória usada de verdade: ", "medida: 13 quadros, 1 desenhos", "medida: shaders ps: 1, 64 bytes", "medida: shaders vs: 1, 64 bytes",
+                    "medida: tipos de primitiva: 1\n  4: 1 desenhos", ": 1280x720, formato 10, número 0, ordem 0, amostras 1, organização 14: 1",
+                    "medida: texturas: 1\n", "formato 10, número 0, organização 8, tipo 9: 1 texturas"]),
          ("a", 3, ["PAROU: função que ainda não existe", "scePadSetLightBar", "retornos: ", "sceKernelOpen sceKernelRead sceKernelClose"]),
          ("q", 3, ["PAROU: quebrou ao escrever em 0x1230"]),
          ("g", 3, ["PAROU: quebrou ao escrever em 0x1230", "na placa de vídeo, fila 0, comando 0x37"]),
@@ -24,8 +28,10 @@ size = 3 << 20
 for mode, status, expected in CASES:
     if mode:
         (game / "modo.txt").write_text(mode)
-    result = subprocess.run([exe, image, game, user, "2" if mode == "w" else "50"], capture_output=True, timeout=60)
+    result = subprocess.run([exe, image, game, user, "2" if mode == "w" else "50"], capture_output=True, timeout=60,
+                            env={**os.environ, "MEDIR": str(folder / "shaders")})
     text = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
+    text = text.replace("\r\n", "\n")
     wrong = [part for part in expected if part not in text]
     if (mode != "f" and result.returncode != status) or wrong:
         sys.exit(f"{text}\nsistema do jogo: caso {mode}, saída {result.returncode} (esperada {status}), faltou {wrong}")

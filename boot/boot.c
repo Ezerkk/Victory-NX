@@ -25,6 +25,14 @@ static const char *known_name(const char *name) {
     return known ? known : runtime_import_name(name);
 }
 
+/* Says which files the program opens */
+static int32_t (ABI *open_file)(const char *path, int32_t flags, uint32_t mode);
+static ABI int32_t open_and_say(const char *path, int32_t flags, uint32_t mode) {
+    const int32_t result = open_file(path, flags, mode);
+    if (result >= 0) printf("arquivo: %s\n", path);
+    return result;
+}
+
 static int find(const char *name, X64Native *native) {
     for (size_t i = 0; i < image->import_count; ++i) {
         const X64Import *import = &image->imports[i];
@@ -40,7 +48,12 @@ static int find(const char *name, X64Native *native) {
     for (size_t i = 0; known && i < sizeof tables / sizeof *tables; ++i)
         for (const GuestExport *e = tables[i]; e->name; ++e)
             if (!strcmp(e->name, known)) { native->function = e->function; return 1; }
-    return (native->function = (void (*)(void))runtime_resolve(name, 0)) != NULL;
+    native->function = (void (*)(void))runtime_resolve(name, 0);
+    if (known && native->function && !strcmp(known, "sceKernelOpen")) {
+        open_file = (int32_t (ABI *)(const char *, int32_t, uint32_t))native->function;
+        native->function = (void (*)(void))open_and_say;
+    }
+    return native->function != NULL;
 }
 
 static void missing(const X64Import *import) {
@@ -63,6 +76,7 @@ bool boot_load(const Boot *boot) {
     return true;
 }
 
+static uint64_t start_time;
 static uint64_t work(X64Ctx *ctx, void *unused) {
     (void)unused;
     const uint64_t base = (uintptr_t)memory;
@@ -79,6 +93,7 @@ static uint64_t work(X64Ctx *ctx, void *unused) {
 }
 
 uint64_t boot_run(void) {
+    start_time = now_ns();
     const uint64_t result = guest_thread_main(work);
     devices_stop();
     return result;
@@ -109,6 +124,11 @@ static void describe(const X64Ctx *ctx) {
     printf("\n");
 }
 
+void boot_progress(void) {
+    printf("--- aos %llu s, %zu MiB usados\n", (unsigned long long)((now_ns() - start_time) / 1000000000), host_used() >> 20);
+    video_report();
+    gpu_report();
+}
 void boot_report(void) {
     if (!image) return;
     guest_memory_report();
@@ -118,6 +138,7 @@ void boot_report(void) {
     audio_report();
     movie_report();
     pad_report();
+    census_report();
     guest_thread_report(describe);
     fflush(stdout);
 }

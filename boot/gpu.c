@@ -47,6 +47,10 @@ static struct { uint32_t buffer; int64_t argument; } flips[64];
 static unsigned flip_first, flip_last;
 static uint8_t constant_memory[CONSTANTS], shared_memory[SHARED];
 static _Thread_local Queue *current;
+/* All that SET_* wrote, each kind from its own 0. The ones of the shaders are of each queue. */
+enum { REGISTERS = 0x400 };
+static uint32_t context_registers[REGISTERS], user_registers[REGISTERS], shader_registers[1 + RINGS][REGISTERS];
+static uint32_t index_type, instances = 1;
 static struct { uint64_t submissions, frames, draws, dispatches, unknown; } total;
 
 const char *gpu_here(void) {
@@ -193,6 +197,18 @@ static void semaphore(Queue *q, const uint32_t *p) {
     __atomic_fetch_sub(place, 1, __ATOMIC_SEQ_CST);
 }
 
+static void set_registers(const Queue *q, uint32_t *registers, const uint32_t *packet, uint32_t size) {
+    const uint32_t first = packet[1] & 0xffff;
+    if (first > REGISTERS || size - 1 > REGISTERS - first) complain(q, packet, "registrador fora do lugar");
+    else memcpy(registers + first, packet + 2, (size - 1) * 4);
+}
+static void draw(uint32_t code) {
+    ++total.draws;
+    const bool indexed = code != DRAW_INDIRECT && code != DRAW_INDIRECT_MULTI && code != DRAW_AUTO;
+    const bool indirect = code != DRAW_INDEX && code != DRAW_AUTO && code != DRAW_INDEX_OFFSET;
+    census_draw(shader_registers[0], context_registers, user_registers, &(DrawKind){indexed, indirect, index_type, instances});
+}
+
 static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int depth) {
     const uint32_t *const end = packet + count;
     while (packet < end && !devices_stopping) {
@@ -215,10 +231,11 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
             break;
         case DRAW_INDIRECT: case DRAW_INDEX_INDIRECT: case DRAW_INDEX: case DRAW_INDIRECT_MULTI: case DRAW_AUTO: case DRAW_INDEX_OFFSET:
         case DRAW_INDEX_INDIRECT_MULTI: case DRAW_INDEX_INDIRECT_COUNT:
-            ++total.draws;
+            draw(code);
             break;
         case DISPATCH_DIRECT: case DISPATCH_INDIRECT:
             __atomic_fetch_add(&total.dispatches, 1, __ATOMIC_RELAXED);
+            census_dispatch(shader_registers[q - queues]);
             break;
         case COND_EXEC:
             if (size >= 3 && !*(const uint8_t *)(uintptr_t)address_of(p[0] & ~3u, p[1] & 0xffff)) skip = p[2] & 0x3fff;
@@ -256,9 +273,14 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
         case COUNT_DRAWS: ++q->draws_done; break;
         case WAIT_CONSTANTS: if (q->constants_done <= q->draws_done) run_constants(q, false); break;
         /* What these change is of the drawing, which does not exist yet */
-        case SET_BASE: case CLEAR_STATE: case INDEX_BUFFER_SIZE: case SET_PREDICATION: case INDEX_BASE: case CONTEXT_CONTROL: case INDEX_TYPE:
-        case INSTANCES: case STREAM_OUT_UPDATE: case SYNC_ME: case SURFACE_SYNC: case ACQUIRE_MEMORY: case SET_CONFIG: case SET_CONTEXT:
-        case SET_SHADER: case SET_QUEUE: case SET_USER_CONFIG: case LOD_STATS: break;
+        case SET_CONTEXT: set_registers(q, context_registers, packet, size); break;
+        case SET_SHADER: set_registers(q, shader_registers[q - queues], packet, size); break;
+        case SET_USER_CONFIG: set_registers(q, user_registers, packet, size); break;
+        case INDEX_TYPE: index_type = p[0]; break;
+        case INSTANCES: instances = p[0]; break;
+        case SET_BASE: case CLEAR_STATE: case INDEX_BUFFER_SIZE: case SET_PREDICATION: case INDEX_BASE: case CONTEXT_CONTROL:
+        case STREAM_OUT_UPDATE: case SYNC_ME: case SURFACE_SYNC: case ACQUIRE_MEMORY: case SET_CONFIG:
+        case SET_QUEUE: case LOD_STATS: break;
         default: complain(q, packet, "comando desconhecido");
         }
         packet += size + 1;
@@ -270,6 +292,7 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
 
 static void *run_queue(void *argument) {
     Queue *const q = current = argument;
+    host_thread(0);
     pthread_mutex_lock(&lock);
     for (;;) {
         while (!q->count && !devices_stopping) pthread_cond_wait(&work_arrived, &lock);
@@ -329,6 +352,7 @@ void gpu_frame_done(void) {
     pthread_mutex_lock(&lock);
     frame_ended = waiting;
     ++total.frames;
+    census_frame();
     pthread_mutex_unlock(&lock);
 }
 bool gpu_accepts(void) {

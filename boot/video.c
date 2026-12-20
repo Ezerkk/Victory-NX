@@ -40,6 +40,7 @@ static uint64_t refreshes, first_flip, last_flip;
 /* Once for each refresh of the screen: the oldest frame of the queue becomes the one on the screen */
 static void *refresh(void *unused) {
     (void)unused;
+    host_thread(0);
     for (uint64_t next = now_ns(); !devices_stopping;) {
         next += REFRESH;
         const uint64_t now = now_ns();
@@ -143,8 +144,8 @@ static ABI int32_t register_buffers(int32_t handle, int32_t start, const void *c
 static ABI int32_t set_rate(int32_t handle, int32_t value) {
     if (handle != HANDLE || !open) return FAIL(BAD_HANDLE);
     if (value < 0 || value > 2) return FAIL(BAD_VALUE);
-    printf("tela: %d atualizações para cada quadro\n", value + 1);
     pthread_mutex_lock(&lock);
+    if (rate != value) printf("tela: %d atualizações para cada quadro\n", value + 1);
     rate = value;
     pthread_mutex_unlock(&lock);
     return 0;

@@ -17,6 +17,28 @@ void host_forget(void *start, size_t size) {
     memset((void *)last, 0, to - last);
 }
 
+size_t host_used(void) { return demand_stats().committed; }
+
+/* Without this, all the threads stay in one core. Who is ready goes to any free core that its mask allows. Up to 0x3a a
+ * thread passes ahead of the others, which take turns: that is only for the ones that sleep most of the time (sound and
+ * files, which the PS4 also puts first) and for this folder's own. */
+uint64_t host_thread(int priority) {
+    static uint32_t count;
+    u64 cores = 0;
+    svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    if (cores) {
+        s32 core = (s32)(__atomic_fetch_add(&count, 1, __ATOMIC_RELAXED) % 4);
+        while (!(cores >> core & 1)) core = (core + 1) % 64;
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, (u32)cores);
+    }
+    svcSetThreadPriority(CUR_THREAD_HANDLE, priority <= 500 ? 0x3a : 0x3b);
+    return threadGetCurHandle();
+}
+uint64_t host_thread_time(uint64_t thread) {
+    u64 ticks = 0;
+    return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, (Handle)thread, TickCountInfo_Total)) ? armTicksToNs(ticks) : 0;
+}
+
 static uint8_t stick(s32 value) { /* a little off the middle is the middle */
     if (value > -3000 && value < 3000) return 128;
     const s32 result = 128 + value * 128 / 32767;

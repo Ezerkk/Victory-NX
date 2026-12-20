@@ -72,6 +72,16 @@ void gpu_ring_bell(uint32_t number, uint32_t next);
 const char *gpu_here(void); /* what the thread that calls is doing for the video card, or NULL */
 void gpu_report(void);
 
+
+/* ---- What the program asks of the video card, counted (census.c) ---- */
+typedef struct { bool indexed, indirect; uint32_t index_type, instances; } DrawKind;
+/* The registers of the shaders, of the context and of the user, each kind from its own 0 */
+void census_draw(const uint32_t *shader, const uint32_t *context, const uint32_t *uconfig, const DrawKind *draw);
+void census_dispatch(const uint32_t *shader);
+void census_frame(void);
+void census_start(const char *folder); /* the shaders are saved there */
+void census_report(void);              /* once */
+
 void pad_report(void);
 void audio_report(void);
 void movie_report(void);

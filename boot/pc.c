@@ -12,16 +12,60 @@
 
 extern const X64Image GAME_IMAGE;
 
-void *host_reserve(size_t size) { return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE); }
+static struct { char *start; size_t size; } regions[8];
+static size_t region_count;
+/* Below 1 TiB: the video card of the PS4 has addresses of 40 bits, and the programs throw away the rest. The Switch
+ * has no more than 39. */
+void *host_reserve(size_t size) {
+    static uintptr_t next = 64ull << 30;
+    for (; size <= (1ull << 40) - next; next += 64 << 20) {
+        void *place = VirtualAlloc((void *)next, size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+        if (!place) continue;
+        if (region_count < sizeof regions / sizeof *regions) { regions[region_count].start = place; regions[region_count++].size = size; }
+        return place;
+    }
+    return NULL;
+}
 bool host_commit(void *start, size_t size) { return VirtualAlloc(start, size, MEM_COMMIT, PAGE_READWRITE) != NULL; }
 void host_forget(void *start, size_t size) { memset(start, 0, size); } /* it stays with the process, for next time */
 
-/* Nobody plays here. With BOTOES=1, X and OPTIONS are pressed by turns, to see the program go past its first screens. */
+size_t host_used(void) { /* Windows knows which pages were written */
+    enum { PART = 2 << 20, PAGES = PART / 4096 };
+    size_t used = 0;
+    for (size_t i = 0; i < region_count; ++i)
+        for (size_t at = 0; at < regions[i].size; at += PART) {
+            void *written[PAGES];
+            ULONG_PTR count = 1; /* one is enough */
+            DWORD page;
+            const size_t size = regions[i].size - at < PART ? regions[i].size - at : PART;
+            if (!GetWriteWatch(0, regions[i].start + at, size, written, &count, &page) && count) used += PART;
+        }
+    return used;
+}
+uint64_t host_thread(int priority) { (void)priority; return GetCurrentThreadId(); }
+uint64_t host_thread_time(uint64_t number) {
+    FILETIME start, end, system, user;
+    HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)number);
+    const bool good = thread && GetThreadTimes(thread, &start, &end, &system, &user);
+    if (thread) CloseHandle(thread);
+    return !good ? 0 : (((uint64_t)system.dwHighDateTime << 32 | system.dwLowDateTime) + ((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime)) * 100;
+}
+
+/* Nobody plays here. BOTOES says what to press, one for each second, and again from the start: X, O, Q and T are the
+ * four on the right, U, D, L and R the directions, S is OPTIONS and any other one is nothing. BOTOES=1 is XXXS. */
 void host_pad(HostPad *pad) {
-    static int playing = -1;
-    if (playing < 0) { const char *wanted = getenv("BOTOES"); playing = wanted && *wanted == '1'; }
-    const uint64_t time = now_ns() / 1000000;
-    if (playing && time % 1000 < 150) pad->buttons |= time / 1000 % 4 == 3 ? PAD_OPTIONS : PAD_CROSS;
+    static const struct { char letter; uint32_t button; } letters[] = {
+        {'X', PAD_CROSS}, {'O', PAD_CIRCLE}, {'Q', PAD_SQUARE}, {'T', PAD_TRIANGLE}, {'U', PAD_UP}, {'D', PAD_DOWN}, {'L', PAD_LEFT},
+        {'R', PAD_RIGHT}, {'S', PAD_OPTIONS}};
+    static uint64_t start;
+    const char *wanted = getenv("BOTOES");
+    if (!wanted || !*wanted) return;
+    if (!strcmp(wanted, "1")) wanted = "XXXS";
+    if (!start) start = now_ns();
+    const uint64_t time = (now_ns() - start) / 1000000;
+    if (time % 1000 >= 150) return;
+    for (size_t i = 0; i < sizeof letters / sizeof *letters; ++i)
+        if (wanted[time / 1000 % strlen(wanted)] == letters[i].letter) pad->buttons |= letters[i].button;
 }
 
 _Noreturn void boot_stopped(int status) {
@@ -40,7 +84,10 @@ static LONG CALLBACK crashed(EXCEPTION_POINTERS *info) {
 }
 
 static void *watch(void *seconds) {
-    Sleep((DWORD)(uintptr_t)seconds * 1000);
+    enum { EACH = 15 };
+    int left = (int)(uintptr_t)seconds;
+    for (; left > EACH; left -= EACH) { Sleep(EACH * 1000); boot_progress(); }
+    Sleep((DWORD)left * 1000);
     printf("o tempo acabou: %d segundos\n", (int)(uintptr_t)seconds);
     boot_report();
     boot_stopped(4);
@@ -56,6 +103,8 @@ int main(int count, char **arguments) {
     AddVectoredExceptionHandler(1, crashed);
     if (!boot_load(&(Boot){&GAME_IMAGE, bytes, arguments[2], arguments[3]})) { printf("sem memória\n"); return 2; }
     free(bytes);
+    const char *measures = getenv("MEDIR"); /* the folder for the shaders */
+    if (measures && *measures) census_start(measures);
     pthread_t thread;
     pthread_create(&thread, NULL, watch, (void *)(uintptr_t)(count == 5 ? atoi(arguments[4]) : 60));
     const uint64_t result = boot_run();

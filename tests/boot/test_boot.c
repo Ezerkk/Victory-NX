@@ -3,6 +3,8 @@
  * Then it calls a function that does not exist, and it has to stop there with its name. */
 #include "../../boot/boot.h"
 #include "../check.h"
+#include <pthread.h>
+#include <switch.h>
 #include <sys/stat.h>
 
 #define FOLDER "sdmc:/switch/victory-nx/teste"
@@ -18,6 +20,26 @@ _Noreturn void boot_stopped(int status) { /* in a thread of the program: the tes
     stopped = true;
     if (!guest_context()) check_failed(__FILE__, __LINE__, "parou fora do programa", 1, 0);
     guest_thread_leave(0);
+}
+
+/* Threads that only count, all at the same time: they have to be in more than one core */
+static volatile u32 cores_seen;
+static void *busy(void *unused) {
+    (void)unused;
+    host_thread(700);
+    for (const u64 end = armGetSystemTick() + armNsToTicks(200000000); armGetSystemTick() < end;)
+        __atomic_fetch_or(&cores_seen, 1u << svcGetCurrentProcessorNumber(), __ATOMIC_RELAXED);
+    return NULL;
+}
+static int test_cores(void) {
+    pthread_t threads[8];
+    for (int i = 0; i < 8; ++i) CHECK(!pthread_create(&threads[i], NULL, busy, NULL));
+    for (int i = 0; i < 8; ++i) pthread_join(threads[i], NULL);
+    u64 allowed = 0;
+    svcGetInfo(&allowed, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    test_note("núcleos usados: %d de %d", __builtin_popcount(cores_seen), __builtin_popcountll(allowed));
+    CHECK(allowed == cores_seen);
+    return 0;
 }
 
 static bool write_file(const char *path, size_t size, bool pattern) {
@@ -51,6 +73,7 @@ int test_boot(void) {
     CHECK(stopped);
     remove(FOLDER "/jogo/modo.txt");
     remove(FOLDER "/jogo/dados.bin");
+    if (test_cores()) return 1;
     test_note("threads, mutexes, memória, arquivos e relógios como no PS4");
     return 0;
 }

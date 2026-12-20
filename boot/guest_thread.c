@@ -30,6 +30,7 @@ typedef struct Thread {
     uint64_t (*work)(X64Ctx *ctx, void *argument); /* instead of entry, for the ones that this folder starts */
     void *work_argument;
     pthread_t host;
+    uint64_t host_number; /* for host_thread_time */
     Attributes attributes;
     char name[32];
     int ready, detached, finished, joined; /* ready: `host` is written, and it may run */
@@ -92,6 +93,7 @@ static void *run(void *argument) {
     Thread *t = argument;
     while (!__atomic_load_n(&t->ready, __ATOMIC_ACQUIRE)) sched_yield();
     current = t;
+    t->host_number = host_thread(t->attributes.priority);
     x64_enter(&t->ctx);
     if (!setjmp(t->leave)) t->result = t->work ? t->work(&t->ctx, t->work_argument) : x64_call(&t->ctx, t->entry, 1, &t->argument);
     if (!setjmp(t->leave)) run_destructors(t); /* one of them may end the thread too */
@@ -206,6 +208,7 @@ void guest_thread_report(void (*describe)(const X64Ctx *ctx)) {
         if (t->finished) { ++finished; continue; }
         printf("thread '%s': %s", t->name, t == current ? "esta" : waits ? "espera " : "rodando");
         if (t != current && waits) printf("%s '%s' %p", waits, t->waits_name, t->waits_object);
+        if (t->host_number) printf("; %.1f s de processador", (double)host_thread_time(t->host_number) / 1e9);
         printf("\n");
         describe(&t->ctx);
     }

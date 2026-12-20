@@ -6,7 +6,7 @@
 #define CHECK(good) do { if (!(good)) return 1000 + __LINE__; } while (0)
 #define ERROR(number) ((int)(0x80020000u | (number)))
 #define PACKET(code, body) (0xc0000000u | ((uint32_t)(body) - 1) << 16 | (uint32_t)(code) << 8)
-enum { NOP = 0x10, AUTO = 0x2d, WRITE = 0x37, WAIT = 0x3c, INNER = 0x3f, END = 0x47, RELEASE = 0x49, DMA = 0x50, CONSTANTS = 0x81,
+enum { NOP = 0x10, AUTO = 0x2d, WRITE = 0x37, WAIT = 0x3c, INNER = 0x3f, END = 0x47, RELEASE = 0x49, DMA = 0x50, CONTEXT = 0x69, SHADER = 0x76, USER = 0x79, CONSTANTS = 0x81,
        DUMP = 0x83, COUNT_CE = 0x84, COUNT_DE = 0x85, WAIT_CE = 0x86 };
 
 static uint32_t *memory; /* of the program: commands, labels and buffers */
@@ -44,6 +44,16 @@ static int queues(void) {
     return 0;
 }
 
+/* A shader that only has what is around one: 16 dwords of code, one place for a texture, and the header */
+static void write_shader(uint32_t *at) {
+    const uint32_t header[] = {0x5362724f, 0x01726468, 64 << 8, 1 << 8 | 1, 0x11223344, 0x55667788, 0};
+    for (int i = 0; i < 32; ++i) at[i] = 0xbf800000; /* S_NOP */
+    at[0] = 0xbeeb03ff;
+    at[1] = 9; /* the header is at (9 + 1) * 2 */
+    at[18] = 1u << 25; /* kind 0, in the first registers of the program */
+    for (int i = 0; i < 7; ++i) at[20 + i] = header[i];
+}
+
 static int gpu(void) {
     Handle queue;
     Event event;
@@ -55,6 +65,9 @@ static int gpu(void) {
     static uint32_t shader[16];
     List list = {memory, memory}, inner = {memory + 0x2000, memory + 0x2000}, ce = {memory + 0x3000, memory + 0x3000};
     for (int i = 0; i < 16; ++i) shader[i] = 0x100u + (uint32_t)i;
+    uint32_t *const code = memory + 0x3c00;
+    write_shader(code);
+    shader[0] = LOW(code) >> 8 | HIGH(code) << 24;
     for (int i = 0; i < 64; ++i) label[i] = 7;
     CHECK(!sceKernelCreateEqueue(&queue, "placa") && !sceGnmAddEqEvent(queue, 0x40, (void *)0x55));
 
@@ -66,7 +79,7 @@ static int gpu(void) {
     list.at += 256;
     CHECK(sceGnmSetVsShader(list.at, 29, shader, 0) == -1); /* the high part of the address has to be 0 */
     shader[1] = 0;
-    CHECK(!sceGnmSetVsShader(list.at, 29, shader, 0) && list.at[2] == 0x100 && list.at[6] == 0x102);
+    CHECK(!sceGnmSetVsShader(list.at, 29, shader, 0) && list.at[2] == shader[0] && list.at[6] == 0x102);
     list.at += 29;
     CHECK(!sceGnmSetPsShader(list.at, 40, shader));
     list.at += 40;
@@ -82,6 +95,11 @@ static int gpu(void) {
     CHECK(!sceGnmInsertPopMarker(list.at, 6));
     list.at += 6;
 
+    ADD(&list, SHADER, 12, shader[0], 10 << 20, 63 | 31 << 14, 9u << 28 | 8 << 20, 0, 0, 0, 0); /* 64x32, RGBA8 */
+    ADD(&list, CONTEXT, 0x318, shader[0], 1280 / 8 - 1, 1280 * 720 / 64 - 1, 0, 10 << 2, 14);
+    ADD(&list, CONTEXT, 0x8e, 15, 15);
+    ADD(&list, CONTEXT, 0x202, 1 << 4);
+    ADD(&list, USER, 0x242, 4);
     ADD(&list, AUTO, 3, 2);
     ADD(&inner, WRITE, 0x500, LOW(label + 1), HIGH(label), 11, 12);
     ADD(&list, INNER, LOW(inner.start), HIGH(inner.start), (uint32_t)(inner.at - inner.start));
@@ -268,6 +286,8 @@ int devices(void) {
     void *place = 0;
     if (sceKernelMapFlexibleMemory(&place, 8 << 20, 0x33, 0)) return 1000;
     memory = place;
+    /* The video card of the PS4 has addresses of 40 bits, and programs cut the rest */
+    if (HIGH(memory) >> 8 || HIGH(&memory) >> 8) return 1000 + __LINE__;
     static int (*const parts[])(void) = {queues, gpu, screen, sound_and_pad, films, unfinished};
     for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
         const int line = parts[i]();

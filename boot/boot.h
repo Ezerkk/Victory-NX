@@ -20,6 +20,8 @@ bool boot_load(const Boot *boot);
 uint64_t boot_run(void);
 /* The numbers of the program's threads, what each one waits for, and the last functions of the system it asked for */
 void boot_report(void);
+/* A few lines of it, for who calls from time to time */
+void boot_progress(void);
 /* Writes the reason and the report, and calls boot_stopped */
 _Noreturn void boot_stop(const char *format, ...) __attribute__((format(printf, 1, 2)));
 /* A fault of the processor in a thread of the program */
@@ -35,6 +37,11 @@ _Noreturn void boot_stopped(int status);
 void *host_reserve(size_t size);
 bool host_commit(void *start, size_t size);
 void host_forget(void *start, size_t size);
+size_t host_used(void); /* bytes that something wrote, in parts of 2 MiB */
+/* For the thread that calls, when it starts: where it may run, and what it can pass ahead of. `priority` is of the PS4,
+ * from 256, the first, to 767, or 0 for the threads of this folder. Gives a number for host_thread_time. */
+uint64_t host_thread(int priority);
+uint64_t host_thread_time(uint64_t thread); /* nanoseconds in a processor */
 /* What is pressed now, with the PS4's numbers. `sticks`: left x and y, right x and y, 128 in the middle, 0 left or up */
 enum { PAD_L3 = 2, PAD_R3 = 4, PAD_OPTIONS = 8, PAD_UP = 0x10, PAD_RIGHT = 0x20, PAD_DOWN = 0x40, PAD_LEFT = 0x80, PAD_L2 = 0x100, PAD_R2 = 0x200,
        PAD_L1 = 0x400, PAD_R1 = 0x800, PAD_TRIANGLE = 0x1000, PAD_CIRCLE = 0x2000, PAD_CROSS = 0x4000, PAD_SQUARE = 0x8000, PAD_TOUCH = 0x100000 };
@@ -52,5 +59,6 @@ uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx, void *argument));
 bool guest_thread_start(const char *name, uint64_t (*work)(X64Ctx *ctx, void *argument), void *argument);
 X64Ctx *guest_context(void); /* of the thread that calls, or NULL */
 void guest_thread_report(void (*describe)(const X64Ctx *ctx));
+bool guest_memory_has(const void *start, size_t size); /* it is all of the program */
 void guest_memory_report(void);
 #endif

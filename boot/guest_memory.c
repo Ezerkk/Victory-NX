@@ -146,7 +146,20 @@ static ABI int32_t posix_unmap(void *address, uint64_t size) {
 }
 static ABI int32_t posix_sync(void *address, uint64_t size, int flags) { (void)address; (void)size; (void)flags; return 0; }
 
+bool guest_memory_has(const void *start, size_t size) {
+    const Range *const ranges[] = {&direct, &flexible};
+    bool result = false;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < 2 && !result; ++i) {
+        const uint64_t from = (uintptr_t)start - (uintptr_t)ranges[i]->base, first = from & ~(PAGE - 1);
+        if (!ranges[i]->base || from >= ranges[i]->size || size > ranges[i]->size - from) continue;
+        result = all(ranges[i], first, (from + size - first + PAGE - 1) & ~(PAGE - 1), true);
+    }
+    pthread_mutex_unlock(&lock);
+    return result;
+}
 void guest_memory_report(void) {
+    printf("memória usada de verdade: %zu MiB\n", host_used() >> 20);
     const Range *const ranges[] = {&direct, &flexible};
     for (int i = 0; i < 2; ++i)
         printf("memória %s: %" PRIu64 " MiB em uso, no máximo %" PRIu64 " de %" PRIu64 "\n", ranges[i]->name, ranges[i]->taken >> 20,

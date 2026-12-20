@@ -156,6 +156,12 @@ int main(void) {
             save_output();
             saved = now;
         }
+        static u64 told;
+        if (!told) told = now;
+        if (now - told > 15000000000 && !atomic_load(&stopped)) {
+            boot_progress();
+            told = now;
+        }
         u32 stride;
         Page page = {(uint32_t *)framebufferBegin(&screen, &stride), font};
         page_clear(&page);
