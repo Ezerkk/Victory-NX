@@ -117,7 +117,8 @@ static void describe(const X64Ctx *ctx) {
     }
     printf("\n  últimas funções do sistema:");
     const uint32_t size = sizeof ctx->recent / sizeof *ctx->recent;
-    for (uint32_t i = ctx->recent_count > size ? ctx->recent_count - size : 0; i < ctx->recent_count; ++i) {
+    const uint32_t count_now = *(volatile const uint32_t *)&ctx->recent_count; /* once: the thread may be running */
+    for (uint32_t i = count_now > size ? count_now - size : 0; i < count_now; ++i) {
         const char *name = image->imports[ctx->recent[i % size]].name, *known = known_name(name);
         printf(" %s", known ? known : name);
     }

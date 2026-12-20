@@ -18,6 +18,7 @@ CASES = [(None, 0, ["o programa terminou: 0", "primeiro quadro entregue à tela:
          ("q", 3, ["PAROU: quebrou ao escrever em 0x1230"]),
          ("g", 3, ["PAROU: quebrou ao escrever em 0x1230", "na placa de vídeo, fila 0, comando 0x37"]),
          ("w", 4, ["o tempo acabou: 2", "thread 'principal': espera condition variable 'nunca'", "scePthreadCondWait"]),
+         ("l", 4, ["o tempo acabou: 2", "thread 'principal': rodando", "threads que já terminaram: 0"]),
          ("s", 7, ["o sistema encerrou o programa: 7"]),
          ("f", 0, ["o sistema encerrou o programa: "])]
 shutil.rmtree(folder, ignore_errors=True)
@@ -28,11 +29,12 @@ size = 3 << 20
 for mode, status, expected in CASES:
     if mode:
         (game / "modo.txt").write_text(mode)
-    result = subprocess.run([exe, image, game, user, "2" if mode == "w" else "50"], capture_output=True, timeout=60,
+    result = subprocess.run([exe, image, game, user, "2" if mode in ("w", "l") else "50"], capture_output=True, timeout=60,
                             env={**os.environ, "MEDIR": str(folder / "shaders")})
     text = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
     text = text.replace("\r\n", "\n")
     wrong = [part for part in expected if part not in text]
+    wrong += [f"{line[:60]}... ({len(line)} letras)" for line in text.split("\n") if "últimas funções" in line and len(line) > 1000]
     if (mode != "f" and result.returncode != status) or wrong:
         sys.exit(f"{text}\nsistema do jogo: caso {mode}, saída {result.returncode} (esperada {status}), faltou {wrong}")
 print(f"sistema do jogo: {len(CASES)} casos ok")

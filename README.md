@@ -26,6 +26,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC e no console com um programa feito para isso
 - [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC e no console com um programa feito para isso
 - [x] Jogo no laço principal, no PC, sem imagem: 3.592 quadros entregues, a 30 por segundo
+- [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
 - [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa

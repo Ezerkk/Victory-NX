@@ -92,8 +92,14 @@ void video_flip(uint32_t buffer, int64_t argument) {
 void video_report(void) {
     if (!open) return;
     const double seconds = (double)(last_flip - first_flip) / 1e9;
-    printf("tela: %llu quadros entregues em %llu atualizações (%.1f por segundo), %d na fila\n", (unsigned long long)status.count,
-           (unsigned long long)refreshes, seconds > 0 ? (double)(status.count - 1) / seconds : 0.0, status.pending);
+    static uint64_t time_before, frames_before;
+    const uint64_t time = now_ns(), frames = status.count;
+    const double passed = (double)(time - (time_before ? time_before : first_flip)) / 1e9;
+    printf("tela: %llu quadros entregues em %llu atualizações (%.1f por segundo; %.1f desde o último aviso), %d na fila\n",
+           (unsigned long long)frames, (unsigned long long)refreshes, seconds > 0 ? (double)(frames - 1) / seconds : 0.0,
+           passed > 0 ? (double)(frames - frames_before) / passed : 0.0, status.pending);
+    time_before = time;
+    frames_before = frames;
 }
 
 /* ---- What the program calls ---- */

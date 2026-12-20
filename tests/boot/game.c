@@ -263,6 +263,7 @@ PUBLIC int game_entry(const struct { uint64_t count; const char *arguments[1]; }
     if (mode == 'q') *(volatile int *)(uintptr_t)0x1230 = 1;
     if (mode == 'g') bad_command();
     if (mode == 's') _exit(7);
+    if (mode == 'l') for (;;) sceKernelReadTsc(); /* the report has to end while a thread goes on calling */
     if (mode == 'w') { scePthreadMutexInit(&mutex, 0, "espera"); scePthreadCondInit(&condition, 0, "nunca"); scePthreadMutexLock(&mutex); scePthreadCondWait(&condition, &mutex); }
     if (mode == 'f') at_exit();
     static int (*const parts[])(void) = {memory, threads, locks, callbacks, files, clocks, devices};
