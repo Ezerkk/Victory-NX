@@ -98,5 +98,12 @@ void drawing_report(void) {
            "%llu leituras do que é desenhado, %llu devoluções ao jogo, %llu recortes, %llu vezes sem espaço, %u superfícies que viraram outra coisa; imagens: %llu MiB\n", s.shaders, s.compiled, s.bad_shaders, s.targets, s.textures,
            s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.returned, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
            s.replaced, (unsigned long long)(s.image_bytes >> 20));
+    static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela placa"};
+    const uint64_t frames = s.presented - before.presented;
+    if (frames) {
+        printf("desenho: ms por quadro:");
+        for (int i = 0; i < VIDEO_PARTS; ++i) printf("%s %s %.1f", i ? "," : "", parts[i], (double)armTicksToNs(s.time[i] - before.time[i]) / 1e6 / (double)frames);
+        printf("; %.1f MiB copiados por quadro\n", (double)(s.copied - before.copied) / 1048576 / (double)frames);
+    }
     before = s;
 }

@@ -108,28 +108,33 @@ static void picture_on(uint32_t surface) { /* a new one: what is clear in the pi
 }
 static void test_picture(void) { picture_on(FIRST); }
 /* The same places with a texture of blocks, in the tiles of the PS4 */
-static void test_blocks(void) {
+static void blocks_of(const char *what, int across, int down) { /* how many blocks */
     uint64_t *blocks = (uint64_t *)(memory + TEST_FREE);
-    memset(blocks, 0, 512);
-    for (int i = 0; i < 16; ++i) {
-        const int x = i & 3, y = i >> 2, place = (x & 1) | (y & 1) << 1 | (x >> 1) << 2 | (y >> 1) << 3;
-        const uint64_t color = (uint64_t)(x * 8) << 11 | (uint64_t)(y * 8);
+    memset(blocks, 0, 1024);
+    for (int i = 0; i < across * down; ++i) {
+        const int x = i % across, y = i / across;
+        const int place = (x & 1) | (y & 1) << 1 | (x >> 1 & 1) << 2 | (y >> 1 & 1) << 3 | (x >> 2 & 1) << 4 | (y >> 2 & 1) << 5 | (x >> 3) << 6;
+        const uint64_t color = (uint64_t)(x * 32 / across) << 11 | (uint64_t)(y * 32 / down);
         blocks[place] = color | color << 16;
     }
     begin(PICTURE, SECOND, TRIANGLES);
     const uint64_t at = ((uintptr_t)memory + TEST_FREE) >> 8;
-    const uint32_t words[5] = {(uint32_t)at, (uint32_t)(at >> 32) | 35 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, 15 << 13};
+    const uint32_t words[5] = {(uint32_t)at, (uint32_t)(at >> 32) | 35 << 20, (uint32_t)(4 * across - 1) | (uint32_t)(4 * down - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, (uint32_t)(4 * across - 1) << 13};
     memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
     r[TEST_PIXEL_DATA + 10] = 0; /* the nearest */
-    picture_corners(2 * SIDE / 16, 2 * SIDE / 16); /* a triangle that covers it all, twice as large */
-    memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f * 16 / SIDE, -2.0f * 16 / SIDE, -1, 1}, 16);
+    picture_corners(2.0f * SIDE / (4 * across), 2.0f * SIDE / (4 * down)); /* a triangle that covers it all, twice as large */
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f * 4 * across / SIDE, -2.0f * 4 * down / SIDE, -1, 1}, 16);
     draw(3);
     look(SECOND);
     for (int y = 0; y < SIDE; ++y)
         for (int x = 0; x < SIDE; ++x) {
-            const int r5 = (x / 4 & 3) * 8, b5 = (y / 4 & 3) * 8;
-            same("textura de blocos", x, y, (const uint8_t[]){(uint8_t)(r5 << 3 | r5 >> 2), 0, (uint8_t)(b5 << 3 | b5 >> 2), 255});
+            const int r5 = x / 4 % across * 32 / across, b5 = y / 4 % down * 32 / down;
+            same(what, x, y, (const uint8_t[]){(uint8_t)(r5 << 3 | r5 >> 2), 0, (uint8_t)(b5 << 3 | b5 >> 2), 255});
         }
+}
+static void test_blocks(void) {
+    blocks_of("textura de blocos", 4, 4);
+    blocks_of("textura de blocos baixa", 16, 8); /* deko3d alone would store it in another way than the one the card reads */
 }
 /* Four corners with indices, and half of a color over another */
 static void test_mixing(void) {

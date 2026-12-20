@@ -130,6 +130,14 @@ void Give(const Place& place) {
 
 std::vector<uint32_t> free_descriptors;
 
+uint64_t marked;
+void Spent(int part) { // since the last time
+    uint64_t now;
+    asm volatile("mrs %0, cntpct_el0" : "=r"(now)); // libnx's armGetSystemTick: its header does not go with the one of the shaders
+    if (marked) stats.time[part] += now - marked;
+    marked = now;
+}
+
 /* ---- Frames: two, each one with its commands and its ring ---- */
 struct Slot {
     DkMemBlock commands, ring;
@@ -149,7 +157,9 @@ std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ri
 void GiveBack(const Slot::Back& back);
 void Begin() {
     Slot& s = slots[slot];
+    Spent(VIDEO_SUBMIT);
     if (s.used) dkFenceWait(&s.fence, -1);
+    Spent(VIDEO_WAIT);
     for (const auto& back : s.backs) GiveBack(back);
     s.backs.clear();
     s.used = false;
@@ -188,6 +198,7 @@ void MoreCommands(void*, DkCmdBuf buffer, size_t least) {
 /* Room for the video card to read, until this frame is done */
 struct Room { DkGpuAddr gpu; void* cpu; };
 Room Reserve(uint32_t size) {
+    stats.copied += size;
     DkMemBlock block = slots[slot].ring;
     uint32_t at = ring_used;
     if (at + size + 256 <= RingBytes) ring_used = (at + size + 255) & ~255u;
@@ -341,6 +352,11 @@ bool MakeImage(DkImage& image, Place& place, DkImageType type, DkImageFormat for
     maker.dimensions[1] = h;
     maker.dimensions[2] = d;
     maker.mipLevels = levels;
+    const bool block = format >= DkImageFormat_RGB_BC1 && format <= DkImageFormat_RGBA_BC7_Unorm_sRGB;
+    if (type != DkImageType_3D && (block ? (h + 3) / 4 : h) <= 8) { // deko3d picks two blocks of 8 rows for 6 to 8 rows, and the card reads one
+        maker.flags |= DkImageFlags_CustomTileSize;
+        maker.tileSize = DkTileSize_OneGob;
+    }
     dkImageLayoutInitialize(&layout, &maker);
     place = Take(uint32_t(dkImageLayoutGetSize(&layout)), dkImageLayoutGetAlignment(&layout));
     if (!place.chunk) return false;
@@ -1019,7 +1035,9 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             if (!made) {
                 DkImageView view;
                 dkImageViewDefaults(&view, &own->image);
-                SetSwizzle(view, image.DstSelect());
+                using CS = AmdGpu::CompSwizzle;
+                const bool small = image.GetDataFmt() == AmdGpu::DataFormat::Format4_4_4_4; // Decode already put the colors in order: DstSelect would change it again
+                SetSwizzle(view, small ? AmdGpu::CompMapping{CS(image.dst_sel_x), CS(image.dst_sel_y), CS(image.dst_sel_z), CS(image.dst_sel_w)} : image.DstSelect());
                 view_type(view);
                 made = Describe(view);
             }
@@ -1205,6 +1223,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
 }
 
 extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
+    const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SETUP); } } timed;
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     ++stats.draws;
     if (setjmp(refused)) { ++stats.skipped; return; }
@@ -1243,6 +1262,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     }
     if (depth) { dkImageViewDefaults(&depth_view, &depth->image); depth->last = serial; }
     dkCmdBufBindRenderTargets(cmd, bound, count, depth ? &depth_view : nullptr);
+    Spent(VIDEO_SETUP);
     if (!Clears(regs, count, color, depth)) return;
 
     DkPrimitive primitive;
@@ -1272,12 +1292,14 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (rectangle) shaders[shader_count++] = &vertex->corners;
     if (pixel) shaders[shader_count++] = &pixel->shader;
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, shader_count);
+    Spent(VIDEO_PROGRAMS);
 
     bool clamp;
     SetViewport(regs, clamp);
     SetScissor(regs, width, height);
     SetState(regs, count, color, depth, clamp);
 
+    Spent(VIDEO_SETUP);
     /* The first vertex and the first instance (shadPS4's GetDrawOffsets) */
     uint32_t first_vertex = regs.index_offset, first_instance = 0;
     if (vertex->fetch) {
@@ -1299,10 +1321,15 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         vertices = std::min(most, 0xffffffu) + 1;
         index_at = PushShared(draw->indices, index_bytes);
     }
+    Spent(VIDEO_INDICES);
     BindBuffers(*vertex, regs, DkStage_Vertex, first_instance);
+    if (pixel) BindBuffers(*pixel, regs, DkStage_Fragment, first_instance);
+    Spent(VIDEO_BUFFERS);
     BindTextures(*vertex, DkStage_Vertex, color, count);
-    if (pixel) { BindBuffers(*pixel, regs, DkStage_Fragment, first_instance); BindTextures(*pixel, DkStage_Fragment, color, count); }
+    if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count);
+    Spent(VIDEO_TEXTURES);
     BindInputs(*vertex, regs, vertices + first_vertex, instances + first_instance);
+    Spent(VIDEO_INPUTS);
     if (draw->index_size) {
         dkCmdBufSetPrimitiveRestart(cmd, regs.enable_primitive_restart, draw->index_size == 4 ? ~0u : 0xffffu);
         dkCmdBufBindIdxBuffer(cmd, draw->index_size == 4 ? DkIdxFormat_Uint32 : DkIdxFormat_Uint16, index_at);
@@ -1334,6 +1361,7 @@ extern "C" void video_fill(uint64_t address, uint64_t size) {
 
 /* What the shader writes is found later by Newest. And a surface is also cleared like this, when it fills its table. */
 extern "C" void video_dispatch(const uint32_t* raw) {
+    const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_DISPATCH); } } timed;
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto& cs = regs.cs_program;
     ++stats.dispatches;
@@ -1450,6 +1478,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
 extern "C" void video_written(void) { shared.clear(); }
 
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
+    const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;
     const auto found = targets.find(address);
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && found->second.format != DkImageFormat_ZF32;
     AskBack();
