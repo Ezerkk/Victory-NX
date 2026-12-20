@@ -239,8 +239,9 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
             pthread_mutex_unlock(&lock);
             if (!any) break;
             uint32_t width, height;
-            const void *const surface = video_buffer(buffer, &width, &height);
-            drawing_present(surface, width, height);
+            bool bgra;
+            const void *const surface = video_buffer(buffer, &width, &height, &bgra);
+            drawing_present(surface, width, height, bgra);
             video_flip(buffer, argument);
             break;
         case DRAW_INDIRECT: case DRAW_INDEX_INDIRECT: case DRAW_INDEX: case DRAW_INDIRECT_MULTI: case DRAW_AUTO: case DRAW_INDEX_OFFSET:

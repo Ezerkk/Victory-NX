@@ -42,9 +42,9 @@ void drawing_fill(uint64_t address, uint64_t size) {
     video_fill(address, size);
     pthread_mutex_unlock(&lock);
 }
-void drawing_present(const void *surface, uint32_t width, uint32_t height) {
+void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) {
     if (!enter()) return;
-    if (video_present((uintptr_t)surface, width, height) && !something) {
+    if (video_present((uintptr_t)surface, width, height, bgra) && !something) {
         something = true;
         puts("desenho: primeiro quadro com imagem");
     }
@@ -70,9 +70,9 @@ void drawing_report(void) {
     printf("desenho: %llu pedidos (+%llu), %llu feitos (+%llu), %llu deixados (+%llu), %llu limpezas, %llu contas não feitas; %llu quadros com imagem (+%llu), "
            "%llu sem (+%llu)\n", SINCE(draws), SINCE(drawn), SINCE(skipped), (unsigned long long)s.clears, (unsigned long long)s.dispatches, SINCE(presented),
            SINCE(missing));
-    printf("desenho: %u shaders (%u compilados agora, %u com erro), %u superfícies, %u texturas (%u não lidas, %u trocadas, %u tiradas), %u entradas não lidas, "
+    printf("desenho: %u shaders (%u compilados agora, %u com erro), %u superfícies, %u texturas (%u não lidas, %u trocadas, %u tiradas), %u entradas não lidas, %u recusas, "
            "%llu leituras do que é desenhado, %llu recortes, %llu vezes sem espaço, %u superfícies que viraram outra coisa; imagens: %llu MiB\n", s.shaders, s.compiled, s.bad_shaders, s.targets, s.textures,
-           s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, (unsigned long long)s.feedback, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
+           s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
            s.replaced, (unsigned long long)(s.image_bytes >> 20));
     before = s;
 }

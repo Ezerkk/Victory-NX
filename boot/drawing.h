@@ -8,7 +8,7 @@
 void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices);
 void drawing_dispatch(const uint32_t *registers);
 void drawing_fill(uint64_t address, uint64_t size);
-void drawing_present(const void *surface, uint32_t width, uint32_t height);
+void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra);
 bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
 void drawing_report(void);
@@ -19,7 +19,7 @@ static inline void drawing_draw(const uint32_t *registers, uint32_t count, uint3
 }
 static inline void drawing_dispatch(const uint32_t *registers) { (void)registers; }
 static inline void drawing_fill(uint64_t address, uint64_t size) { (void)address, (void)size; }
-static inline void drawing_present(const void *surface, uint32_t width, uint32_t height) { (void)surface, (void)width, (void)height; }
+static inline void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) { (void)surface, (void)width, (void)height, (void)bgra; }
 static inline void drawing_report(void) {}
 enum { DEVICE_STACK = 256 << 10 };
 #endif

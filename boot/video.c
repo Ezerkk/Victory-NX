@@ -89,11 +89,12 @@ void video_flip(uint32_t buffer, int64_t argument) {
     pthread_mutex_unlock(&lock);
 }
 
-const void *video_buffer(uint32_t buffer, uint32_t *width, uint32_t *height) {
+const void *video_buffer(uint32_t buffer, uint32_t *width, uint32_t *height, bool *bgra) {
     pthread_mutex_lock(&lock);
     const void *const memory = buffer < SCREEN_BUFFERS && buffers[buffer].used ? buffers[buffer].memory : NULL;
     *width = attribute.width;
     *height = attribute.height;
+    *bgra = !(attribute.format & 0x2200); /* A8R8G8B8, and not A8B8G8R8 */
     pthread_mutex_unlock(&lock);
     return memory;
 }

@@ -23,7 +23,7 @@ static const uint32_t WHITE = RGB(235, 235, 245), GRAY = RGB(150, 155, 175), GRE
                       RED = RGB(255, 100, 100), YELLOW = RGB(255, 210, 90), ORANGE = RGB(255, 150, 60);
 
 /* The lines of the screen, kept to be written to the file too */
-static struct { char text[160]; uint32_t color; } lines[PAGE_ROWS];
+static struct { char text[1000]; uint32_t color; } lines[PAGE_ROWS];
 static int line_count;
 static void __attribute__((format(printf, 2, 3))) add(uint32_t color, const char *format, ...) {
     if (line_count == PAGE_ROWS) return;
@@ -49,7 +49,7 @@ int test_draw(void); /* test_draw.c, here */
 int test_crash(void); /* test_crash.c, here */
 static int test_waits(void) { return test_event_flag() || test_sync(); }
 enum { WAITING, RUNNING, PASSED, FAILED };
-static struct { const char *name; int (*run)(void); atomic_int state; char message[256]; } tests[] = {
+static struct { const char *name; int (*run)(void); atomic_int state; char message[1000]; } tests[] = {
     {"Sincronização (event flags e mutexes)", test_waits, WAITING, ""},
     {"Diálogos e serviços sem internet", test_offline, WAITING, ""},
     {"As 47 funções têm resposta", test_imports, WAITING, ""},

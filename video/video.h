@@ -19,7 +19,7 @@ typedef struct {
 } VideoDraw;
 typedef struct {
     uint64_t draws, drawn, dispatches, skipped, clears, feedback, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
-    unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs;
+    unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
 } VideoStats;
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));
@@ -28,7 +28,7 @@ void video_window(void *window); /* a NWindow, where video_present shows. NULL: 
 void video_draw(const uint32_t *registers, const VideoDraw *draw);
 void video_dispatch(const uint32_t *registers);
 void video_fill(uint64_t address, uint64_t size); /* the program filled this memory: it is how it clears a surface */
-int video_present(uint64_t address, uint32_t width, uint32_t height); /* the end of the frame. 0: nothing was drawn there */
+int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra); /* the end of the frame. 0: nothing was drawn there */
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
 void video_stats(VideoStats *out);
 void video_stop(void);

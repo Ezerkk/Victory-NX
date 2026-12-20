@@ -9,6 +9,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <csetjmp>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -57,8 +58,15 @@ void Say(const char* format, ...) {
     va_end(arguments);
     say(text);
 }
+/* deko3d looks at what it is asked before it does it, and would stop the program: only that draw stops, and the next ones
+ * tell what else is wrong. */
+jmp_buf refused;
+bool may_refuse;
 void Complain(void*, const char* context, DkResult result, const char* message) {
-    if (result != DkResult_Success) Say("deko3d: %s: %s (%d)", context, message ? message : "", int(result));
+    if (result == DkResult_Success) return;
+    ++stats.refused;
+    Say("deko3d: %s: %s (%d)", context, message ? message : "", int(result));
+    if (std::exchange(may_refuse, false)) longjmp(refused, 1);
 }
 uint64_t Mix(uint64_t hash, uint64_t value) { return (hash ^ value) * 0x100000001b3 ^ hash >> 31; }
 uint64_t Hash(const void* data, size_t size) {
@@ -319,11 +327,16 @@ uint64_t Sample(uint64_t address, uint64_t span, uint32_t points) {
 constexpr uint32_t Few = 64, Many = 4096;
 
 /* ---- What is drawn on ---- */
+/* Only formats of the same size, both of integers or neither, may look at the same image */
+struct Shape { uint32_t bytes; bool whole; bool operator==(const Shape&) const = default; };
+Shape ShapeOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { return {AmdGpu::NumBitsPerBlock(d) / 8, FormatOf(d, n) != DkImageFormat_R32_Float && n == AmdGpu::NumberFormat::Uint}; }
+constexpr Shape FourBytes = {4, false};
 struct Target {
     DkImage image;
     Place place;
     uint32_t width = 0, height = 0;
     DkImageFormat format = DkImageFormat_None;
+    Shape shape = FourBytes;
     uint64_t last = 0, copied = ~0ull; // the last draw on it, and the one that the cut has
     uint64_t bytes = 0, sum = 0, checked = 0; // in the program's memory, to notice that something else is there now
     std::unordered_map<uint64_t, uint32_t> descriptors; // by format and order of the colors
@@ -341,26 +354,26 @@ void Forget(Target& t) {
     if (t.cut) Forget(*t.cut);
     t.cut.reset();
 }
-Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, uint32_t pixel, bool depth) {
+Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, Shape shape, bool depth) {
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
     const bool was_depth = t.format == DkImageFormat_ZF32;
-    if (t.place.chunk && t.width >= width && t.height >= height && was_depth == depth) return &t; // another format of the same size is a view
+    if (t.place.chunk && t.width >= width && t.height >= height && was_depth == depth && t.shape == shape) return &t;
     if (t.place.chunk) Forget(t);
     t.width = width;
     t.height = height;
     t.format = format;
-    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | (depth ? DkImageFlags_HwCompression : 0))) {
+    t.shape = shape;
+    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
         Say("sem memória para uma superfície de %ux%u", width, height);
         return nullptr;
     }
     ++stats.targets;
-    t.bytes = uint64_t(width) * height * pixel;
+    t.bytes = uint64_t(width) * height * shape.bytes;
     t.sum = Readable(address, t.bytes) ? Sample(address, t.bytes, Few) : 0;
     DkImageView view; // the program may use it before it clears it
     dkImageViewDefaults(&view, &t.image);
-    dkCmdBufBindRenderTargets(cmd, nullptr, 0, nullptr);
-    if (depth) dkCmdBufBindRenderTarget(cmd, nullptr, &view);
+    if (depth) { DkImageView const* none = nullptr; dkCmdBufBindRenderTargets(cmd, &none, 0, &view); }
     else dkCmdBufBindRenderTarget(cmd, &view, nullptr);
     const DkScissor all = {0, 0, width, height};
     dkCmdBufSetScissors(cmd, 0, &all, 1);
@@ -376,7 +389,7 @@ Target& Cut(Target& t, uint32_t width, uint32_t height) {
         cut->width = width;
         cut->height = height;
         cut->format = t.format;
-        if (!MakeImage(cut->image, cut->place, DkImageType_2D, t.format, width, height, 1, 1, DkImageFlags_Usage2DEngine | (t.format == DkImageFormat_ZF32 ? DkImageFlags_UsageRender | DkImageFlags_HwCompression : 0))) return t;
+        if (!MakeImage(cut->image, cut->place, DkImageType_2D, t.format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) return t;
         t.cut = std::move(cut);
         t.copied = ~0ull;
     }
@@ -598,6 +611,7 @@ uint64_t Around(const uint32_t* raw) { // the registers that the translation loo
     const uint32_t* context = raw + 0xa000;
     uint64_t hash = Hash(context + 0x191, (0x1c6 - 0x191) * 4);
     for (int i = 0; i < 8; ++i) hash = Mix(hash, context[0x31c + 15 * i] & 0x1f7c);
+    hash = Mix(hash, reinterpret_cast<const Regs*>(raw)->IsClipDisabled()); // also true for the rectangles, which need another vertex shader
     return Mix(Mix(Mix(hash, context[0x8e]), context[0x204]), context[0x207]);
 }
 Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
@@ -767,6 +781,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
     info.PushUd(bindings, push);
     for (uint32_t i = 0; i < info.buffers.size(); ++i) {
         push.AddOffset(i, 0);
+        if (i >= DK_NUM_STORAGE_BUFS) break;
         if (std::find(r.stage.buffers.begin(), r.stage.buffers.end(), int(i)) == r.stage.buffers.end()) continue;
         const auto& b = info.buffers[i];
         static const uint32_t zero[4] = {};
@@ -805,6 +820,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
         const auto view_type = [&](DkImageView& view) {
             view.type = kind == Kind::Array ? DkImageType_2DArray : kind == Kind::Volume ? DkImageType_3D : kind == Kind::Cube ? DkImageType_Cubemap : DkImageType_2D;
             if (kind == Kind::Flat || kind == Kind::Shadow) view.layerCount = 1;
+            if (kind == Kind::Cube) view.layerCount = 6;
         };
         auto found = targets.find(image.Address());
         if (found != targets.end() && found->second.place.chunk && found->second.checked != frame) {
@@ -817,7 +833,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 ++stats.replaced;
             }
         }
-        if (found != targets.end() && found->second.place.chunk) { // something that was drawn
+        if (found != targets.end() && found->second.place.chunk && (kind == Kind::Flat || kind == Kind::Array || kind == Kind::Shadow)) { // something that was drawn
             for (uint32_t c = 0; c < colors; ++c) if (color[c] == &found->second) ++stats.feedback;
             WaitDraws(found->second.last);
             Target& target = Cut(found->second, uint32_t(image.width) + 1, uint32_t(image.height) + 1);
@@ -826,13 +842,13 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 DkImageView view;
                 dkImageViewDefaults(&view, &target.image);
                 const DkImageFormat format = FormatOf(image.GetDataFmt(), image.GetNumberFmt());
-                if (target.format != DkImageFormat_ZF32 && format != DkImageFormat_None) view.format = format;
+                if (target.format != DkImageFormat_ZF32 && format != DkImageFormat_None && ShapeOf(image.GetDataFmt(), image.GetNumberFmt()) == found->second.shape) view.format = format;
                 SetSwizzle(view, image.DstSelect());
                 view_type(view);
                 made = Describe(view);
             }
             id = made;
-        } else if (Texture* own = TextureFor(image)) {
+        } else if (Texture* own = TextureFor(image); own && (kind == Kind::Volume) == (own->type == DkImageType_3D) && (kind != Kind::Cube || own->slices >= 6)) {
             auto& made = own->descriptors[look];
             if (!made) {
                 DkImageView view;
@@ -1023,6 +1039,9 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
 extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     ++stats.draws;
+    if (setjmp(refused)) { ++stats.skipped; return; }
+    may_refuse = true;
+    struct Done { ~Done() { may_refuse = false; } } done;
     if (!draw->count || draw->count > 4u << 20) { ++stats.skipped; return; }
     Target *color[MostTargets] = {}, *depth = nullptr;
     uint32_t count = 0, width = 16384, height = 16384;
@@ -1031,12 +1050,12 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         for (uint32_t i = 0; i < MostTargets; ++i) {
             const auto& c = regs.color_buffers[i];
             if (!c || !c.Address() || !regs.color_target_mask.GetMask(i)) continue;
-            color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), AmdGpu::NumBitsPerBlock(c.GetDataFmt()) / 8, false);
+            color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), ShapeOf(c.GetDataFmt(), c.GetNumberFmt()), false);
             if (color[i]) { count = i + 1; smallest(color[i]); }
         }
     if (regs.depth_buffer.DepthValid() && regs.depth_control.depth_enable) {
         const auto& d = regs.depth_buffer;
-        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), DkImageFormat_ZF32, 4, true);
+        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), DkImageFormat_ZF32, FourBytes, true);
         if (depth) smallest(depth);
     }
     if (!count && !depth) { ++stats.skipped; return; }
@@ -1045,7 +1064,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     DkImageView const* bound[MostTargets] = {};
     for (uint32_t i = 0; i < count; ++i) {
         Target* t = color[i];
-        if (!t) t = TargetFor(i + 1, width, height, DkImageFormat_RGBA8_Unorm, 4, false); // deko3d wants none missing: nothing is written there
+        if (!t) t = TargetFor(i + 1, width, height, DkImageFormat_RGBA8_Unorm, FourBytes, false); // deko3d wants none missing: nothing is written there
         if (!t) { ++stats.skipped; return; }
         dkImageViewDefaults(&views[i], &t->image);
         if (color[i]) views[i].format = FormatOf(regs.color_buffers[i].GetDataFmt(), regs.color_buffers[i].GetNumberFmt());
@@ -1135,9 +1154,9 @@ extern "C" void video_dispatch(const uint32_t* raw) {
         if (b.is_written && !b.IsSpecial()) { const auto v = b.GetSharp(*r->stage.info); video_fill(v.base_address, v.GetSize()); }
 }
 
-extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height) {
+extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const auto found = targets.find(address);
-    const bool good = found != targets.end() && found->second.place.chunk;
+    const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && found->second.format != DkImageFormat_ZF32;
     if (swapchain) {
         const int at = dkQueueAcquireImage(queue, swapchain);
         DkImageView to;
@@ -1145,7 +1164,7 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height) 
         if (good) {
             DkImageView from;
             dkImageViewDefaults(&from, &found->second.image);
-            from.format = DkImageFormat_RGBA8_Unorm;
+            from.format = bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm; // as it is in the memory
             const DkImageRect all = {0, 0, 0, std::min(width, found->second.width), std::min(height, found->second.height), 1}, screen = {0, 0, 0, 1280, 720, 1};
             dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
             dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);

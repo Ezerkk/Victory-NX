@@ -19,7 +19,7 @@ enum { SIDE = 64, PLAIN = 4, PICTURE = 5, FIRST = 0x1000000, SECOND = 0x2000000,
 enum { TRIANGLES = 4, FAN = 5, STRIP = 6, RECTANGLES = 17, QUADS = 19 };
 static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
-static char problem[160], said[160];
+static char problem[160], said[160], problems[900];
 static jmp_buf failed;
 static double milliseconds[2];
 static unsigned compiled[2];
@@ -66,7 +66,7 @@ static void draw(uint32_t count) { video_draw(r, &(VideoDraw){count, 1, 0, 0}); 
 static void look(uint32_t surface) { /* what is there, at the end of the frame */
     const size_t size = video_read(surface, pixels, sizeof pixels);
     if (size != sizeof pixels) fail("%s: a superfície tem %zu bytes; %s", test_shaders[PLAIN].name, size, said);
-    video_present(surface, SIDE, SIDE);
+    video_present(surface, SIDE, SIDE, 0);
 }
 static void same(const char *what, int x, int y, const uint8_t *wanted) {
     const uint8_t *got = pixels + 4 * (y * SIDE + x);
@@ -213,6 +213,8 @@ static void test_sides(void) {
     if (strcmp(seen, "1010")) fail("lados dos triângulos: vi %s, esperado 1010", seen);
 }
 
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides};
+enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
     static const char folder[] = "sdmc:/switch/victory-nx/teste-shaders";
@@ -225,26 +227,25 @@ static void *run(void *unused) {
     }
     if (files) closedir(files);
     for (volatile int pass = 0; pass < 2; ++pass) { /* the second one finds the shaders in the card */
-        if (setjmp(failed)) break;
         const u64 start = armGetSystemTick();
-        if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); return NULL; }
-        test_picture();
-        test_blocks();
-        test_mixing();
-        test_depth();
-        test_surface();
-        test_clear();
-        test_sides();
+        if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
+        for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
+            if (!setjmp(failed)) { tests[i](); continue; }
+            const size_t size = strlen(problems);
+            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s", size ? " | " : "", problem);
+            *said = 0;
+        }
+        if (setjmp(failed)) { video_stop(); break; }
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
         milliseconds[pass] = (double)armTicksToNs(armGetSystemTick() - start) / 1e6;
-        if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || *said)
+        if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || stats.refused || *said)
             fail("shaders %u, texturas %u, entradas %u e desenhos %llu que falharam; %s", stats.bad_shaders, stats.bad_textures, stats.bad_inputs,
                  (unsigned long long)stats.skipped, said);
         video_stop();
     }
-    if (*problem) video_stop();
+    if (!*problems && *problem) snprintf(problems, sizeof problems, "%s", problem);
     return NULL;
 }
 int test_draw(void) {
@@ -261,7 +262,7 @@ int test_draw(void) {
     pthread_join(thread, NULL);
     pthread_attr_destroy(&attributes);
     free(memory);
-    if (*problem) check_failed("desenho", 0, problem, 0, 1);
+    if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
     test_note("7 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
     return 0;
