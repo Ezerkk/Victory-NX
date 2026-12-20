@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * The shaders of shaders.s, with the registers and the memory that a game would give them */
+#include "test_shaders.h"
+#include <string.h>
+
+static const unsigned char code[] = {
+#embed "shaders.bin"
+};
+enum { AT_IN = 0x4000, AT_OUT = 0x5000, AT_CONSTANTS = 0x6000, AT_TABLE = 0x6100, AT_CORNERS = 0x7000, AT_PICTURE = 0x8000 };
+enum { FETCH = 4 }; /* its place in the table of shaders.s, where it has no header */
+static uint8_t *base;
+static uint32_t registers[SHADER_REGISTERS];
+
+int shader_can_read(uint64_t address, uint64_t size) {
+    return address >= (uintptr_t)base && address + size <= (uintptr_t)base + TEST_MEMORY;
+}
+static uint64_t place(int which) { /* of a shader, in the order of shaders.s */
+    uint32_t at;
+    memcpy(&at, code + 4 * which, sizeof at);
+    return (uintptr_t)base + at;
+}
+
+static void buffer(uint32_t *to, uint64_t address, uint32_t stride, uint32_t count, uint32_t data, uint32_t number) {
+    to[0] = (uint32_t)address;
+    to[1] = (uint32_t)(address >> 32) | stride << 16;
+    to[2] = count;
+    to[3] = 4 | 5 << 3 | 6 << 6 | 7 << 9 | number << 12 | data << 15; /* x, y, z, w */
+}
+
+void test_shaders_start(void *memory, const uint32_t **in, uint32_t **out) {
+    enum { FLOATS = 7, TWO_32 = 11, FOUR_32 = 14 };
+    base = memory;
+    memset(base, 0, TEST_MEMORY);
+    memcpy(base, code, sizeof code);
+    uint32_t *numbers = (uint32_t *)(base + AT_IN), next = 0x12345678;
+    for (int i = 0; i < NUMBERS; ++i) {
+        next = next * 1664525 + 1013904223;
+        numbers[i] = i % 4 == 3 ? next : (next >> 12) + 1;
+    }
+    memcpy(base + AT_CONSTANTS, (const float[]){0.5f, 0.5f, 0.25f, 0}, 16);
+    buffer((uint32_t *)(base + AT_TABLE), (uintptr_t)base + AT_CORNERS, 24, 3, TWO_32, FLOATS);
+    buffer((uint32_t *)(base + AT_TABLE + 16), (uintptr_t)base + AT_CORNERS + 8, 24, 3, FOUR_32, FLOATS);
+    *in = numbers;
+    *out = (uint32_t *)(base + AT_OUT);
+}
+
+static void set(uint32_t first, int count, const uint32_t *values) { memcpy(registers + first, values, (size_t)count * 4); }
+
+char *test_shader_glsl(int which, char *error, size_t size) {
+    enum { PS = 0x2c08, VS = 0x2c48, CS = 0x2e00, SIZES = 3 << 18 /* 64 bit floats keep the small ones */, VGPRS = 3, SGPRS = 2 << 6 };
+    const TestShader *shader = &test_shaders[which];
+    const uint64_t program = place(which < FETCH ? which : which + 1) >> 8;
+    uint32_t data[16] = {0};
+    memset(registers, 0, sizeof registers);
+    if (shader->stage == SHADER_COMPUTE) {
+        buffer(data, (uintptr_t)base + AT_IN, 4, NUMBERS, 4, 4);
+        buffer(data + 4, (uintptr_t)base + AT_OUT, 4, NUMBERS, 4, 4);
+        set(CS + 1, 3, (const uint32_t[]){NUMBERS / GROUP, 1, 1});
+        set(CS + 7, 3, (const uint32_t[]){GROUP, 1, 1});
+        set(CS + 0x0c, 2, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32)});
+        set(CS + 0x12, 2, (const uint32_t[]){SIZES | VGPRS | SGPRS, 8 << 1 | 1 << 7 | 1 << 15}); /* 8 of data, the group's x, 512 bytes */
+        set(CS + 0x40, 16, data);
+    } else if (shader->stage == SHADER_VERTEX) {
+        const uint64_t fetch = place(FETCH), table = (uintptr_t)base + AT_TABLE;
+        memcpy(data, &fetch, 8);
+        memcpy(data + 2, &table, 8);
+        buffer(data + 4, (uintptr_t)base + AT_CONSTANTS, 16, 1, 14, 7);
+        set(VS, 4, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32), SIZES | VGPRS | SGPRS, 8 << 1});
+        set(VS + 4, 16, data);
+        registers[0xa1b1] = 1 << 1; /* two parameters */
+        registers[0xa1c3] = 4;      /* the position has four numbers */
+    } else {
+        const int picture = !strcmp(shader->name, "picture");
+        const uint64_t image = ((uintptr_t)base + AT_PICTURE) >> 8;
+        if (picture) { /* 16x16, RGBA of 8 bits, linear; the sampler repeats and smooths */
+            const uint32_t words[12] = {(uint32_t)image, (uint32_t)(image >> 32) | 10 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 8 << 20 | 9u << 28,
+                                        15 << 13, 0, 0, 0, 0, 0xfff000, 5 << 20, 0};
+            memcpy(data, words, sizeof words);
+        }
+        set(PS, 4, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32), SIZES | VGPRS | SGPRS, (picture ? 12 : 0) << 1});
+        set(PS + 4, 16, data);
+        registers[0xa191] = 0;
+        registers[0xa192] = 1;
+        registers[0xa1b3] = registers[0xa1b4] = 1 << 1; /* where in the triangle, from the center of the pixel */
+        registers[0xa1b6] = picture ? 2 : 1;
+        registers[0xa1c5] = picture ? 4 : 9; /* what it writes: four halves, or four floats */
+        registers[0xa08e] = registers[0xa08f] = 15;
+        registers[0xa318] = (uint32_t)(((uintptr_t)base + AT_PICTURE) >> 8);
+        registers[0xa31c] = 10 << 2; /* RGBA of 8 bits */
+    }
+    return shader_translate(registers, shader->stage, error, size);
+}
+
+static uint32_t turn(uint32_t v) { return v >> 13 | v << 19; }
+uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
+    const uint32_t n = in[i];
+    if (which == 1) {
+        uint32_t steps = 0;
+        for (uint32_t v = n & 0xffff; v > 1; ++steps) v = v & 1 ? v * 3 + 1 : v >> 1;
+        return steps;
+    }
+    if (which == 2) return in[i / GROUP * GROUP + GROUP - 1 - i % GROUP] - n;
+    const uint32_t middle = n >> 4 & 511, mixed = turn(n * n ^ 0x5bd1e995);
+    const uint32_t real = (uint32_t)(((float)middle * 0.5f + 2.0f) * 2.0f), high = (uint32_t)((uint64_t)n * 0x10001 >> 32);
+    const uint64_t first = (uint64_t)real + high;
+    const uint32_t sum = (uint32_t)first + mixed + (uint32_t)(first >> 32);
+    return sum + ((int32_t)n < 0 ? middle : sum);
+}

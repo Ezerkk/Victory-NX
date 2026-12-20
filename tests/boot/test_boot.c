@@ -37,7 +37,6 @@ static int test_cores(void) {
     for (int i = 0; i < 8; ++i) pthread_join(threads[i], NULL);
     u64 allowed = 0;
     svcGetInfo(&allowed, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
-    test_note("núcleos usados: %d de %d", __builtin_popcount(cores_seen), __builtin_popcountll(allowed));
     CHECK(allowed == cores_seen);
     return 0;
 }
@@ -74,6 +73,6 @@ int test_boot(void) {
     remove(FOLDER "/jogo/modo.txt");
     remove(FOLDER "/jogo/dados.bin");
     if (test_cores()) return 1;
-    test_note("threads, mutexes, memória, arquivos e relógios como no PS4");
+    test_note("threads, memória, arquivos e relógios como no PS4; %d núcleos usados", __builtin_popcount(cores_seen));
     return 0;
 }

@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * The shaders of shaders.s, with the registers and the memory that a game would give them */
+#ifndef TEST_SHADERS_H
+#define TEST_SHADERS_H
+#include <stdint.h>
+#include "shaders.h"
+
+enum { NUMBERS = 256, GROUP = 64, SHADERS = 6 };
+typedef struct { const char *name; int stage; } TestShader;
+static const TestShader test_shaders[SHADERS] = { /* the three first are computed and compared */
+    {"sums", SHADER_COMPUTE}, {"steps", SHADER_COMPUTE}, {"groups", SHADER_COMPUTE},
+    {"corner", SHADER_VERTEX}, {"plain", SHADER_PIXEL}, {"picture", SHADER_PIXEL},
+};
+enum { TEST_MEMORY = 1 << 16 };
+/* Puts everything in `memory` (TEST_MEMORY bytes, aligned to 256, with an address of 40 bits) */
+void test_shaders_start(void *memory, const uint32_t **in, uint32_t **out);
+/* Fills the registers of one, and translates it */
+char *test_shader_glsl(int which, char *error, size_t size);
+/* What a compute shader has to answer */
+uint32_t test_shader_answer(int which, const uint32_t *in, int i);
+#endif

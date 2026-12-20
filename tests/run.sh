@@ -17,6 +17,8 @@ TMP=$(cygpath -m "$PWD/out/tests" 2>/dev/null || echo "$PWD/out/tests"); export 
 recomp=$!
 (if bash tests/recomp/build.sh --check > /dev/null; then bash tests/boot/build.sh; else echo "sistema do jogo: teste pulado"; fi) > out/tests/boot.txt 2>&1 &
 boot=$!
+(if bash tests/shaders/build.sh --check; then bash tests/shaders/build.sh; else echo "shaders: teste pulado"; fi) > out/tests/shaders.txt 2>&1 &
+shaders=$!
 trap wait EXIT # they must not go on alone when another test fails
 "$PY" -I tests/test_check_repo.py
 for t in event_flag offline imports; do
@@ -33,6 +35,8 @@ PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/sync.exe tests/test_sync.c boot/s
 PATH=$cc_path timeout 60 ./out/tests/sync.exe
 wait "$boot" || { cat out/tests/boot.txt; exit 1; }
 tail -1 out/tests/boot.txt
+wait "$shaders" || { cat out/tests/shaders.txt; exit 1; }
+tail -1 out/tests/shaders.txt
 wait "$recomp" || { cat out/tests/recomp.txt; exit 1; }
 cat out/tests/recomp.txt
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc

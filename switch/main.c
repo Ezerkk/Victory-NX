@@ -44,6 +44,7 @@ int test_recomp(void); /* tests/recomp */
 int test_order(void); /* tests/recomp */
 int test_ps4(void); /* tests/recomp */
 int test_boot(void); /* tests/boot */
+int test_gpu(void); /* test_gpu.c, here */
 int test_crash(void); /* test_crash.c, here */
 static int test_waits(void) { return test_event_flag() || test_sync(); }
 enum { WAITING, RUNNING, PASSED, FAILED };
@@ -56,6 +57,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Ordem da memória entre núcleos", test_order, WAITING, ""},
     {"Executável no formato do PS4", test_ps4, WAITING, ""},
     {"Programa que usa o sistema como um jogo", test_boot, WAITING, ""},
+    {"Shaders do PS4 na placa de vídeo do Switch", test_gpu, WAITING, ""},
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };

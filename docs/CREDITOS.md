@@ -22,6 +22,9 @@ O que já foi reaproveitado:
 | `boot/census.c` | Registradores e cabeçalho dos shaders conforme `src/video_core/amdgpu` do shadPS4 |
 | `boot/pad.c`, `boot/audio.c` | Comportamento e códigos de erro conforme `port/src/runtime_pad.c` e `runtime_audio.c` do ps4_core, de HayatoG |
 | `boot/switch/host.c` | Botões conforme `switch/source/hle_pad.c` do OlympusPort, de KaueSantosOFC |
+| `shaders/translate.cpp` | Adaptado de `gow3_shader.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, com partes de `vk_pipeline_cache.cpp` do shadPS4 |
+| `shaders/support.cpp` | Adaptado de `switch_log.cpp`, `switch_fs_stubs.cpp` e `switch_boost_throw.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC |
+| `shaders/patches/control_flow.patch` | Correções do shadPS4, commit `620a7e1` |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
@@ -48,6 +51,23 @@ O bbport pede que quem reutilizar seu código mantenha os avisos e o arquivo `NO
 O programa do Switch usa [devkitA64 e libnx](https://github.com/switchbrew/libnx) (ISC; a fonte da tela vem da libnx) e [deko3d](https://github.com/devkitPro/deko3d) (zlib), de fincs, Switchbrew e devkitPro.
 
 O tradutor lê as instruções com o [iced-x86](https://github.com/icedland/iced) (MIT), de 0xd4d e contribuidores, que cada pessoa instala à parte.
+
+O tradutor de shaders é o recompilador do shadPS4, na versão que o OlympusPort adaptou para o Switch. Ele é compilado a partir de um clone do OlympusPort, que cada pessoa faz à parte, e leva junto:
+
+| Projeto | Autor | Licença |
+|---|---|---|
+| [sirit](https://github.com/shadps4-emu/sirit) | sirit | BSD-3-Clause |
+| [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | Khronos Group | MIT |
+| [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | Arm e contribuidores | Apache-2.0 ou MIT; aqui, MIT |
+| Cabeçalhos de registradores GCN | AMD | MIT |
+| [half](https://half.sourceforge.net) | Christian Rau | MIT |
+| [Boost](https://www.boost.org) | contribuidores do Boost | BSL-1.0 |
+| [{fmt}](https://github.com/fmtlib/fmt) | Victor Zverovich e contribuidores | MIT |
+| [magic_enum](https://github.com/Neargye/magic_enum) | Daniil Goncharov | MIT |
+
+Quem publicar um `.nro` compilado precisa levar junto os avisos dessas licenças.
+
+O [UAM](https://github.com/devkitPro/uam) (zlib, com partes do Mesa em MIT), de fincs, compila os shaders para a placa do Switch.
 
 Ferramentas usadas na análise: Ghidra (Apache-2.0). Os nomes das funções vêm da lista pública de NIDs do shadPS4.
 

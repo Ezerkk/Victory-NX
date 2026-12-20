@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * The shaders of tests/shaders, written for the PS4's video card, on the one of the console: the numbers that they compute
+ * and every pixel that they draw. And the translator itself, running here. */
+#include "../tests/shaders/test_shaders.h"
+#include "../tests/check.h"
+#include <deko3d.h>
+#include <malloc.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
+/* What the PC made of the same shaders: deko3d's code */
+alignas(8) static const unsigned char sums_code[] = {
+#embed "sums.dksh"
+};
+alignas(8) static const unsigned char steps_code[] = {
+#embed "steps.dksh"
+};
+alignas(8) static const unsigned char groups_code[] = {
+#embed "groups.dksh"
+};
+alignas(8) static const unsigned char corner_code[] = {
+#embed "corner.dksh"
+};
+alignas(8) static const unsigned char plain_code[] = {
+#embed "plain.dksh"
+};
+alignas(8) static const unsigned char picture_code[] = {
+#embed "picture.dksh"
+};
+static const struct { const unsigned char *code; size_t size; } compiled[SHADERS] = {
+    {sums_code, sizeof sums_code}, {steps_code, sizeof steps_code}, {groups_code, sizeof groups_code},
+    {corner_code, sizeof corner_code}, {plain_code, sizeof plain_code}, {picture_code, sizeof picture_code},
+};
+
+/* ---- The translator, with a stack for it ---- */
+static uint8_t *memory;
+static const uint32_t *in;
+static uint32_t *out;
+static char errors[SHADERS][256];
+static size_t sizes[SHADERS];
+static void *translate(void *unused) {
+    (void)unused;
+    for (int i = 0; i < SHADERS; ++i) {
+        char *glsl = test_shader_glsl(i, errors[i], sizeof errors[i]);
+        sizes[i] = glsl ? strlen(glsl) : 0;
+        free(glsl);
+    }
+    return NULL;
+}
+static int test_translator(void) {
+    memory = memalign(256, TEST_MEMORY);
+    CHECK(memory);
+    test_shaders_start(memory, &in, &out);
+    pthread_attr_t attributes;
+    pthread_t thread;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 2 << 20);
+    CHECK_EQ(pthread_create(&thread, &attributes, translate, NULL), 0);
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    for (int i = 0; i < SHADERS; ++i)
+        if (!sizes[i]) check_failed(test_shaders[i].name, 0, errors[i], 0, 1);
+    return 0;
+}
+
+/* ---- The video card ---- */
+enum { SIDE = 64, TEXELS = 16, BLOCK = 1 << 16, DRAWN = SIDE * SIDE * 4 };
+enum { IN = 0, OUT = 0x1000, CONSTANTS = 0x2000, CORNERS = 0x2100, IMAGE_AT = 0x2200, SAMPLER_AT = 0x2300, PICTURE = 0x3000, PIXELS = 0x4000 }; /* in data */
+static DkDevice device;
+static DkQueue queue;
+static DkCmdBuf commands;
+static DkMemBlock code, data, command_memory, image_memory;
+static DkShader shaders[SHADERS];
+static DkImage target, texture;
+static uint8_t *bytes;
+static DkGpuAddr address;
+
+static void complain(void *unused, const char *context, DkResult result, const char *message) {
+    (void)unused;
+    if (result != DkResult_Success) check_failed(context, 0, message, result, 0);
+}
+static DkMemBlock block(uint32_t size, uint32_t kind) {
+    DkMemBlockMaker maker;
+    dkMemBlockMakerDefaults(&maker, device, (size + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1));
+    maker.flags = kind;
+    return dkMemBlockCreate(&maker);
+}
+static uint32_t image(DkImage *to, uint32_t side, uint32_t use, uint32_t at) { /* where the next one can be */
+    DkImageLayoutMaker maker;
+    DkImageLayout layout;
+    dkImageLayoutMakerDefaults(&maker, device);
+    maker.flags = use;
+    maker.format = DkImageFormat_RGBA8_Unorm;
+    maker.dimensions[0] = maker.dimensions[1] = side;
+    dkImageLayoutInitialize(&layout, &maker);
+    const uint32_t alignment = dkImageLayoutGetAlignment(&layout);
+    at = (at + alignment - 1) & ~(alignment - 1);
+    dkImageInitialize(to, &layout, image_memory, at);
+    return at + (uint32_t)dkImageLayoutGetSize(&layout);
+}
+static void run(void) {
+    dkQueueSubmitCommands(queue, dkCmdBufFinishList(commands));
+    dkQueueWaitIdle(queue);
+    dkCmdBufClear(commands);
+}
+
+static void start(void) {
+    const uint32_t shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    DkDeviceMaker device_maker;
+    dkDeviceMakerDefaults(&device_maker);
+    device_maker.cbDebug = complain;
+    device = dkDeviceCreate(&device_maker);
+    code = block(BLOCK, shared | DkMemBlockFlags_Code);
+    data = block(BLOCK, shared);
+    command_memory = block(BLOCK, shared);
+    image_memory = block(4 * BLOCK, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    bytes = dkMemBlockGetCpuAddr(data);
+    address = dkMemBlockGetGpuAddr(data);
+    memset(bytes, 0, BLOCK);
+    uint32_t at = 0;
+    for (int i = 0; i < SHADERS; ++i) {
+        memcpy((uint8_t *)dkMemBlockGetCpuAddr(code) + at, compiled[i].code, compiled[i].size);
+        DkShaderMaker maker;
+        dkShaderMakerDefaults(&maker, code, at);
+        dkShaderInitialize(&shaders[i], &maker);
+        at += ((uint32_t)compiled[i].size + DK_SHADER_CODE_ALIGNMENT - 1) & ~(DK_SHADER_CODE_ALIGNMENT - 1);
+    }
+    DkCmdBufMaker command_maker;
+    dkCmdBufMakerDefaults(&command_maker, device);
+    commands = dkCmdBufCreate(&command_maker);
+    dkCmdBufAddMemory(commands, command_memory, 0, BLOCK);
+    DkQueueMaker queue_maker;
+    dkQueueMakerDefaults(&queue_maker, device);
+    queue = dkQueueCreate(&queue_maker);
+    image(&texture, TEXELS, 0, image(&target, SIDE, DkImageFlags_UsageRender, 0));
+}
+static void stop(void) {
+    dkQueueWaitIdle(queue);
+    dkQueueDestroy(queue);
+    dkCmdBufDestroy(commands);
+    dkMemBlockDestroy(image_memory);
+    dkMemBlockDestroy(command_memory);
+    dkMemBlockDestroy(data);
+    dkMemBlockDestroy(code);
+    dkDeviceDestroy(device);
+}
+
+static int test_compute(void) {
+    for (int which = 0; which < 3; ++which) {
+        memcpy(bytes + IN, in, NUMBERS * 4);
+        memset(bytes + OUT, 0xee, NUMBERS * 4);
+        DkShader const *const one[] = {&shaders[which]};
+        dkCmdBufBarrier(commands, DkBarrier_Full, DkInvalidateFlags_Shader | DkInvalidateFlags_L2Cache);
+        dkCmdBufBindShaders(commands, DkStageFlag_Compute, one, 1);
+        dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 0, address + IN, NUMBERS * 4);
+        dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 1, address + OUT, NUMBERS * 4);
+        dkCmdBufDispatchCompute(commands, NUMBERS / GROUP, 1, 1);
+        run();
+        for (int i = 0; i < NUMBERS; ++i) {
+            uint32_t got;
+            memcpy(&got, bytes + OUT + 4 * i, 4);
+            if (got != test_shader_answer(which, in, i)) check_failed(test_shaders[which].name, i, "conta", got, test_shader_answer(which, in, i));
+        }
+    }
+    return 0;
+}
+
+static void texel(int x, int y, uint8_t *to) {
+    const uint8_t color[4] = {(uint8_t)(x * 17), (uint8_t)(y * 17), (x ^ y) & 1 ? 255 : 0, (x / 4 + y / 4) & 1 ? 255 : 0};
+    memcpy(to, color, 4);
+}
+/* A triangle that covers everything, with the shader of pixels `which`. The corners go through the vertex shader and
+ * what the CPU would do with each pixel is in the comparison. */
+static int test_draw(int which) {
+    static const float corners[3][6] = {{-2.5f, -2, 0, 0, 0.25f, 1}, {5.5f, -2, 2, 0, 0.25f, 1}, {-2.5f, 6, 0, 2, 0.25f, 1}};
+    memcpy(bytes + CORNERS, corners, sizeof corners);
+    memcpy(bytes + CONSTANTS, (const float[]){0.5f, 0.5f, 0.25f, 0}, 16);
+    for (int i = 0; i < TEXELS * TEXELS; ++i) texel(i % TEXELS, i / TEXELS, bytes + PICTURE + 4 * i);
+    DkImageView view, picture;
+    dkImageViewDefaults(&view, &target);
+    dkImageViewDefaults(&picture, &texture);
+    dkImageDescriptorInitialize((DkImageDescriptor *)(bytes + IMAGE_AT), &picture, false, false);
+    DkSampler sampler;
+    dkSamplerDefaults(&sampler); /* the nearest one, and it repeats */
+    sampler.wrapMode[0] = sampler.wrapMode[1] = DkWrapMode_Repeat;
+    dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(bytes + SAMPLER_AT), &sampler);
+
+    dkCmdBufBarrier(commands, DkBarrier_Full, DkInvalidateFlags_Shader | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image);
+    dkCmdBufCopyBufferToImage(commands, &(DkCopyBuf){address + PICTURE, 0, 0}, &picture, &(DkImageRect){0, 0, 0, TEXELS, TEXELS, 1}, 0);
+    dkCmdBufBarrier(commands, DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufBindRenderTarget(commands, &view, NULL);
+    dkCmdBufSetViewports(commands, 0, &(DkViewport){0, 0, SIDE, SIDE, 0, 1}, 1);
+    dkCmdBufSetScissors(commands, 0, &(DkScissor){0, 0, SIDE, SIDE}, 1);
+    dkCmdBufClearColorFloat(commands, 0, DkColorMask_RGBA, 0, 0, 1, 1);
+    DkRasterizerState rasterizer;
+    DkColorState color;
+    DkColorWriteState color_write;
+    DkDepthStencilState depth;
+    dkRasterizerStateDefaults(&rasterizer);
+    rasterizer.cullMode = DkFace_None;
+    dkColorStateDefaults(&color);
+    dkColorWriteStateDefaults(&color_write);
+    dkDepthStencilStateDefaults(&depth);
+    depth.depthTestEnable = depth.depthWriteEnable = false;
+    dkCmdBufBindRasterizerState(commands, &rasterizer);
+    dkCmdBufBindColorState(commands, &color);
+    dkCmdBufBindColorWriteState(commands, &color_write);
+    dkCmdBufBindDepthStencilState(commands, &depth);
+    DkShader const *const pair[] = {&shaders[3], &shaders[which]};
+    dkCmdBufBindShaders(commands, DkStageFlag_GraphicsMask, pair, 2);
+    dkCmdBufBindStorageBuffer(commands, DkStage_Vertex, 0, address + CONSTANTS, 16);
+    const DkVtxAttribState attributes[] = {{.bufferId = 0, .offset = 0, .size = DkVtxAttribSize_2x32, .type = DkVtxAttribType_Float},
+                                           {.bufferId = 0, .offset = 8, .size = DkVtxAttribSize_4x32, .type = DkVtxAttribType_Float}};
+    dkCmdBufBindVtxAttribState(commands, attributes, 2);
+    dkCmdBufBindVtxBufferState(commands, &(DkVtxBufferState){24, 0}, 1);
+    dkCmdBufBindVtxBuffer(commands, 0, address + CORNERS, sizeof corners);
+    dkCmdBufBindImageDescriptorSet(commands, address + IMAGE_AT, 1);
+    dkCmdBufBindSamplerDescriptorSet(commands, address + SAMPLER_AT, 1);
+    dkCmdBufBindTexture(commands, DkStage_Fragment, 0, dkMakeTextureHandle(0, 0));
+    dkCmdBufDraw(commands, DkPrimitive_Triangles, 3, 1, 0, 0);
+    dkCmdBufBarrier(commands, DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufCopyImageToBuffer(commands, &view, &(DkImageRect){0, 0, 0, SIDE, SIDE, 1}, &(DkCopyBuf){address + PIXELS, 0, 0}, 0);
+    run();
+
+    for (int y = 0; y < SIDE; ++y)
+        for (int x = 0; x < SIDE; ++x) {
+            const float right = ((float)x + 0.5f) / SIDE, up = 1 - ((float)y + 0.5f) / SIDE;
+            uint8_t wanted[4] = {(uint8_t)lroundf(right * 255), (uint8_t)lroundf(up * 255), 64, 255};
+            if (which == 5) {
+                texel((x + 8) & 15, (31 - y) & 15, wanted);
+                if (wanted[3]) for (int i = 0; i < 3; ++i) wanted[i] = (uint8_t)lroundf((float)wanted[i] * right);
+                else memcpy(wanted, (const uint8_t[]){0, 0, 255, 255}, 4); /* thrown away: what was there stays */
+            }
+            const uint8_t *got = bytes + PIXELS + 4 * (y * SIDE + x);
+            for (int i = 0; i < 4; ++i)
+                if (abs(got[i] - wanted[i]) > 1) {
+                    char where[64];
+                    snprintf(where, sizeof where, "ponto %d,%d cor %d", x, y, i);
+                    check_failed(test_shaders[which].name, 0, where, got[i], wanted[i]);
+                }
+        }
+    return 0;
+}
+
+int test_gpu(void) {
+    _Static_assert(PIXELS + DRAWN <= BLOCK, "data");
+    if (test_translator()) return 1;
+    start();
+    if (test_compute() || test_draw(4) || test_draw(5)) return 1;
+    stop();
+    free(memory);
+    test_note("%d traduzidos aqui; %d contas e %d pontos certos", SHADERS, 3 * NUMBERS, 2 * SIDE * SIDE);
+    return 0;
+}

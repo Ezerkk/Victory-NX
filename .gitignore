@@ -4,6 +4,11 @@
 /game/
 /dump/
 /shader_cache/
+
+# Cloned by who builds (shaders/build.sh)
+/external/OlympusPort/
+
+# Files of the game, by name
 eboot*
 boot-linked*
 keystone

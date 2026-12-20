@@ -27,6 +27,7 @@ Em desenvolvimento inicial. **Ainda não dá para jogar: falta a imagem e o som.
 - [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC e no console com um programa feito para isso
 - [x] Jogo no laço principal, no PC, sem imagem: 3.592 quadros entregues, a 30 por segundo
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
+- [x] Tradutor de shaders do PS4 para o Switch, testado no PC com shaders escritos para isso (falta o teste no console)
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
 
@@ -42,6 +43,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 | `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
 | `recomp/` | Tradutor de x86-64 para C e o que o código traduzido usa |
 | `boot/` | O que um programa traduzido precisa para rodar: memória, threads, tela, placa de vídeo, som, controle e ligação com o PS4 Core, no PC e no Switch |
+| `shaders/` | Tradutor de shaders do PS4 para o Switch |
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |
@@ -90,6 +92,18 @@ Com `--check` no lugar da pasta de saída, o tradutor só lista o que há no pro
 
 O resultado da tradução de um jogo é derivado do jogo: não publique.
 
+### Shaders
+
+Os shaders do PS4 são programas para outra placa de vídeo. O recompilador do shadPS4, na versão do OlympusPort, lê cada um e escreve SPIR-V; o SPIRV-Cross transforma isso em GLSL, e o UAM, do devkitPro, compila o GLSL para a placa do Switch. O código dele não fica aqui:
+
+```sh
+git clone https://github.com/KaueSantosOFC/OlympusPort external/OlympusPort
+git -C external/OlympusPort checkout 738638bb
+bash tests/shaders/build.sh    # traduz os shaders de tests/shaders, escritos para o teste
+```
+
+O teste também precisa do Clang, que monta o código da placa do PS4. No console, o programa de teste traduz os mesmos shaders, roda os compilados no PC e confere cada número e cada ponto da imagem.
+
 ### Rodar um programa traduzido
 
 ```sh
@@ -105,7 +119,7 @@ O `.exe` e o `.nro` contêm o programa traduzido: também não publique.
 
 ### Programa de teste no Switch
 
-Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`), e do que o teste do tradutor precisa. Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
+Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`), e do que os testes do tradutor e dos shaders precisam. Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
 
 ```sh
 bash switch/build.sh    # gera out/switch/victory-nx.nro

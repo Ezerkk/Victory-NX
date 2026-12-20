@@ -1,0 +1,68 @@
+From shadPS4 (GPL-2.0-or-later), commit 620a7e1: later corrections of two files that OlympusPort has from b4e7ae7.
+A pixel that a shader discards was drawn with garbage (an export says by itself which pixels are valid), and a jump
+out of a loop could lose its block.
+--- a/control_flow_graph.cpp
++++ b/control_flow_graph.cpp
+@@ -1,4 +1,4 @@
+-// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
+@@ -56,11 +56,15 @@
+     default:
+         break;
+     }
++    if (inst.category == InstCategory::Export && inst.control.exp.vm) {
++        return true;
++    }
+     // Read/Write Lane instructions are not affected either.
+     switch (inst.opcode) {
+     case Opcode::V_READLANE_B32:
+     case Opcode::V_WRITELANE_B32:
+     case Opcode::V_READFIRSTLANE_B32:
++    case Opcode::DS_ORDERED_COUNT:
+         return true;
+     default:
+         break;
+@@ -192,7 +196,7 @@
+             if ((is_close || index == blk->end_index) && curr_begin != -1) {
+                 // If there are no instructions inside scope don't do anything.
+                 if (index - curr_begin == 1 && is_close) {
+-                    curr_begin = -1;
++                    curr_begin = is_open_scope(inst) ? static_cast<s32>(index) : -1;
+                     continue;
+                 }
+                 // If all instructions in the scope ignore exec masking, we shouldn't insert a
+@@ -323,6 +327,7 @@
+         // need to link with the next block.
+         if (!end_inst.IsTerminateInstruction()) {
+             auto* next_block = get_block(block.end);
++            block.cond = IR::Condition::True;
+             block.branch_true = next_block;
+             block.end_class = EndClass::Branch;
+             next_block->num_predecessors++;
+--- a/structured_control_flow.cpp
++++ b/structured_control_flow.cpp
+@@ -573,6 +573,11 @@
+         if (forward_node->type == StatementType::Code) {
+             return &*forward_node;
+         }
++        if (forward_node->type == StatementType::Break ||
++            forward_node->type == StatementType::Return ||
++            forward_node->type == StatementType::Unreachable) {
++            return nullptr;
++        }
+         ++forward_node;
+     }
+     return nullptr;
+@@ -628,6 +633,9 @@
+                 // Labels can be ignored
+                 break;
+             case StatementType::Code: {
++                if (current_block && current_block != stmt.block->ir_block) {
++                    current_block->AddBranch(stmt.block->ir_block);
++                }
+                 current_block = stmt.block->ir_block;
+                 insert_point = current_block->end();
+                 for (auto& node : syntax_list) {
