@@ -133,7 +133,10 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
         if (!due && !wanted) return;
         time_count += due;
         wanted = false;
-        drawing_photo(pixels);
+        char all[80]; /* the ones asked by hand also say every draw */
+        snprintf(all, sizeof all, FOLDER "/fotos/foto%u.txt", taken_count + 1);
+        mkdir(FOLDER "/fotos", 0777);
+        drawing_photo(pixels, due ? NULL : all);
         asked = true;
         return;
     }

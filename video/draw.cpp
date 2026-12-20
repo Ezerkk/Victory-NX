@@ -332,9 +332,10 @@ void Trace(const char* format, ...) {
     va_end(arguments);
     traced += text;
 }
+std::string whole; // the file for every draw, if there is one
 void TraceEnd() {
     if (!tracing) return;
-    const size_t at = trace_count < FirstLines ? trace_count : FirstLines + (trace_count - FirstLines) % LastLines;
+    const size_t at = !whole.empty() ? trace_count : trace_count < FirstLines ? trace_count : FirstLines + (trace_count - FirstLines) % LastLines;
     if (at >= trace.size()) trace.resize(at + 1);
     trace[at] = std::to_string(++trace_count) + ":" + traced;
     traced.clear();
@@ -525,11 +526,29 @@ void Forget(Target& t) {
     if (t.cut) Forget(*t.cut);
     t.cut.reset();
 }
+bool IsDepth(DkImageFormat f) { return f == DkImageFormat_ZF32 || f == DkImageFormat_ZF32_X24S8; }
+bool HasStencil(const Regs& regs, const Target* depth) { return depth && depth->format == DkImageFormat_ZF32_X24S8 && regs.depth_buffer.StencilValid(); }
+DkStencilOp StencilOpOf(AmdGpu::StencilFunc f) { // as shadPS4's LiverpoolToVK::StencilOp
+    using SF = AmdGpu::StencilFunc;
+    switch (f) {
+    case SF::Zero: return DkStencilOp_Zero;
+    case SF::Ones: // no such thing here: shadPS4 also replaces
+    case SF::ReplaceTest:
+    case SF::ReplaceOp: return DkStencilOp_Replace;
+    case SF::AddClamp: return DkStencilOp_Incr;
+    case SF::SubClamp: return DkStencilOp_Decr;
+    case SF::Invert: return DkStencilOp_Invert;
+    case SF::AddWrap: return DkStencilOp_IncrWrap;
+    case SF::SubWrap: return DkStencilOp_DecrWrap;
+    default: return DkStencilOp_Keep; // Keep, and the operations of bits, that have no equal
+    }
+}
+/* depth: what is in front; and a stencil next to it, when the program has one */
 Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, Shape shape, bool depth) {
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
-    const bool was_depth = t.format == DkImageFormat_ZF32;
-    if (t.place.chunk && t.width >= width && t.height >= height && was_depth == depth && t.shape == shape) return &t;
+    const bool was_depth = IsDepth(t.format), same = !depth || t.format == format || t.format == DkImageFormat_ZF32_X24S8; // a stencil that is not used does no harm
+    if (t.place.chunk && t.width >= width && t.height >= height && was_depth == depth && same && t.shape == shape) return &t;
     if (t.place.chunk) Forget(t);
     t.width = width;
     t.height = height;
@@ -550,7 +569,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     else dkCmdBufBindRenderTarget(cmd, &view, nullptr);
     const DkScissor all = {0, 0, width, height};
     dkCmdBufSetScissors(cmd, 0, &all, 1);
-    if (depth) dkCmdBufClearDepthStencil(cmd, true, 1.f, 0, 0);
+    if (depth) dkCmdBufClearDepthStencil(cmd, true, 1.f, 0xff, 0);
     else dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
     return &t;
 }
@@ -926,7 +945,7 @@ void SetScissor(const Regs& regs, uint32_t width, uint32_t height) {
     const DkScissor scissor = {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
     dkCmdBufSetScissors(cmd, 0, &scissor, 1);
 }
-void SetState(const Regs& regs, const uint32_t count, Target* const* color, bool depth, bool clamp) {
+void SetState(const Regs& regs, const uint32_t count, Target* const* color, const Target* depth, bool clamp) {
     DkColorState cs;
     DkColorWriteState cw;
     DkBlendState blend[MostTargets];
@@ -960,6 +979,29 @@ void SetState(const Regs& regs, const uint32_t count, Target* const* color, bool
     ds.depthTestEnable = depth && dc.depth_enable;
     ds.depthWriteEnable = depth && dc.depth_enable && dc.depth_write_enable;
     ds.depthCompareOp = DkCompareOp(1 + uint32_t(dc.depth_func));
+    if (HasStencil(regs, depth) && dc.stencil_enable) { // as shadPS4's UpdateDepthStencilState
+        const auto& sc = regs.stencil_control;
+        using SF = AmdGpu::StencilFunc;
+        const bool two = dc.backface_enable;
+        ds.stencilTestEnable = true;
+        ds.stencilFrontFailOp = StencilOpOf(sc.stencil_fail_front);
+        ds.stencilFrontPassOp = StencilOpOf(sc.stencil_zpass_front);
+        ds.stencilFrontDepthFailOp = StencilOpOf(sc.stencil_zfail_front);
+        ds.stencilFrontCompareOp = DkCompareOp(1 + uint32_t(dc.stencil_ref_func));
+        ds.stencilBackFailOp = two ? StencilOpOf(sc.stencil_fail_back) : ds.stencilFrontFailOp;
+        ds.stencilBackPassOp = two ? StencilOpOf(sc.stencil_zpass_back) : ds.stencilFrontPassOp;
+        ds.stencilBackDepthFailOp = two ? StencilOpOf(sc.stencil_zfail_back) : ds.stencilFrontDepthFailOp;
+        ds.stencilBackCompareOp = DkCompareOp(1 + uint32_t(two ? dc.stencil_bf_func : dc.stencil_ref_func));
+        const bool clearing = regs.depth_render_control.stencil_clear_enable;
+        const auto set = [&](DkFace face, const AmdGpu::StencilRefMask& m, SF fail, SF pass, SF behind) {
+            const bool op = fail == SF::ReplaceOp || pass == SF::ReplaceOp || behind == SF::ReplaceOp; // it writes stencil_op_val
+            dkCmdBufSetStencil(cmd, face, clearing ? 0 : m.stencil_write_mask, op ? m.stencil_op_val : m.stencil_test_val, m.stencil_mask);
+        };
+        set(DkFace_Front, regs.stencil_ref_front, sc.stencil_fail_front, sc.stencil_zpass_front, sc.stencil_zfail_front);
+        if (two) set(DkFace_Back, regs.stencil_ref_back, sc.stencil_fail_back, sc.stencil_zpass_back, sc.stencil_zfail_back);
+        else set(DkFace_Back, regs.stencil_ref_front, sc.stencil_fail_front, sc.stencil_zpass_front, sc.stencil_zfail_front);
+        ++stats.stencil;
+    }
     dkCmdBufBindDepthStencilState(cmd, &ds);
     DkRasterizerState rs;
     dkRasterizerStateDefaults(&rs);
@@ -1066,7 +1108,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 DkImageView view;
                 dkImageViewDefaults(&view, &target.image);
                 const DkImageFormat format = FormatOf(image.GetDataFmt(), image.GetNumberFmt());
-                if (target.format != DkImageFormat_ZF32 && format != DkImageFormat_None && ShapeOf(image.GetDataFmt(), image.GetNumberFmt()) == found->second.shape) view.format = format;
+                if (!IsDepth(target.format) && format != DkImageFormat_None && ShapeOf(image.GetDataFmt(), image.GetNumberFmt()) == found->second.shape) view.format = format;
                 SetSwizzle(view, image.DstSelect());
                 view_type(view);
                 made = Describe(view);
@@ -1189,13 +1231,14 @@ bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* dept
         const auto& dc = regs.depth_control;
         const uint64_t table = regs.depth_buffer.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
         const bool by_table = table && TakeClear(table), by_draw = regs.depth_render_control.depth_clear_enable && dc.depth_enable && dc.depth_write_enable;
-        if (by_table || by_draw) {
+        const bool stencil = HasStencil(regs, depth) && regs.depth_render_control.stencil_clear_enable; // as shadPS4
+        if (by_table || by_draw || stencil) {
             const DkScissor all = {0, 0, depth->width, depth->height};
             dkCmdBufSetScissors(cmd, 0, &all, 1);
-            dkCmdBufClearDepthStencil(cmd, true, regs.depth_clear, 0, 0);
+            dkCmdBufClearDepthStencil(cmd, by_table || by_draw, regs.depth_clear, stencil ? 0xff : 0, uint8_t(regs.stencil_clear));
             ++stats.clears;
         }
-        only = by_draw && !regs.color_target_mask.raw;
+        only = (by_draw || stencil) && !regs.color_target_mask.raw;
     }
     const Mode mode = regs.color_control.mode;
     return mode != Mode::EliminateFastClear && mode != Mode::FmaskDecompress && !only;
@@ -1284,9 +1327,9 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
             color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), ShapeOf(c.GetDataFmt(), c.GetNumberFmt()), false);
             if (color[i]) { count = i + 1; smallest(color[i]); color[i]->mode = c.GetTileMode(); }
         }
-    if (regs.depth_buffer.DepthValid() && regs.depth_control.depth_enable) {
+    if (regs.depth_buffer.DepthValid() && (regs.depth_control.depth_enable || (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid()))) {
         const auto& d = regs.depth_buffer;
-        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), DkImageFormat_ZF32, FourBytes, true);
+        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), d.StencilValid() ? DkImageFormat_ZF32_X24S8 : DkImageFormat_ZF32, FourBytes, true);
         if (depth) smallest(depth);
     }
     if (!count && !depth) { ++stats.skipped; return; }
@@ -1385,7 +1428,6 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     }
     ++stats.drawn;
     stats.fed += fed;
-    stats.stencil += raw[0xa200] & 1 && raw[0xa011] & 1; // not done yet
     for (uint32_t i = 0; i < count; ++i) if (color[i]) ++color[i]->draws;
     if (tracing) {
         const std::string read = std::exchange(traced, {});
@@ -1396,7 +1438,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         Trace(", tipo %u, %u pontos x%u, cores %#x e %#x", uint32_t(regs.primitive_type), draw->count, instances, regs.color_target_mask.raw, regs.color_shader_mask.raw);
         if (b.enable) Trace(", mistura %u,%u,%u", uint32_t(b.color_src_factor), uint32_t(b.color_func), uint32_t(b.color_dst_factor));
         Trace(", janela %g%+g %g%+g %g%+g, corte %#x, lados %#x", double(vp.xoffset), double(vp.xscale), double(vp.yoffset), double(vp.yscale), double(vp.zoffset), double(vp.zscale), raw[0xa204], raw[0xa205]);
-        if (raw[0xa200] & 1) Trace(", estêncil %#x, máscaras %#x", raw[0xa10b], raw[0xa10c]);
+        if (raw[0xa200] & 1) Trace(", estêncil %#x (%s), conta %u, máscaras %#x", raw[0xa10b], HasStencil(regs, depth) ? "feito" : "sem lugar", uint32_t(regs.depth_control.stencil_ref_func), raw[0xa10c]);
         if (fed) Trace(" | usa o que foi calculado");
         traced += read;
         TraceEnd();
@@ -1486,7 +1528,7 @@ template <typename F> static bool Look(const DkImage& image, uint32_t width, uin
     return true;
 }
 static uint32_t* photo;
-extern "C" void video_photo(uint32_t* pixels) { photo = pixels; trace.clear(); trace_count = 0; tracing = false; }
+extern "C" void video_photo(uint32_t* pixels, const char* all) { photo = pixels; trace.clear(); trace_count = 0; tracing = false; whole = all ? all : ""; }
 /* The image, what each surface has, and what was asked in the frame */
 static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
     static const auto tell = [](const char* format, auto... values) { char text[1800]; snprintf(text, sizeof text, format, values...); if (say) say(text); };
@@ -1501,7 +1543,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     for (auto& [where, t] : targets) {
         if (!t.place.chunk || !t.draws) continue;
         if (t.returned) tell("superfície %#llx: devolvida ao jogo; o primeiro ponto é %08x e um do meio %08x", (unsigned long long)where, t.seen[0], t.seen[1]);
-        if (t.format == DkImageFormat_ZF32 || !(t.shape == FourBytes)) { tell("superfície %#llx: %ux%u, formato %d, %llu desenhos", (unsigned long long)where, t.width, t.height, int(t.format), (unsigned long long)t.draws); continue; }
+        if (IsDepth(t.format) || !(t.shape == FourBytes)) { tell("superfície %#llx: %ux%u, formato %d, %llu desenhos", (unsigned long long)where, t.width, t.height, int(t.format), (unsigned long long)t.draws); continue; }
         Look(t.image, t.width, t.height, [&](const uint8_t* bytes, uint32_t) {
             uint64_t sum[4] = {}, lit = 0, count = 0;
             std::vector<uint8_t> row(t.width * 4);
@@ -1519,7 +1561,16 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     }
     const size_t last = trace_count > FirstLines ? trace_count - FirstLines : 0, kept = std::min(last, LastLines);
     for (size_t i = 0; i < std::min(trace_count, FirstLines); ++i) tell("desenho %s", trace[i].c_str());
-    for (size_t i = last - kept; i < last; ++i) tell("desenho %s", trace[FirstLines + i % LastLines].c_str());
+    for (size_t i = last - kept; i < last; ++i) tell("desenho %s", trace[whole.empty() ? FirstLines + i % LastLines : FirstLines + i].c_str());
+    if (!whole.empty()) {
+        FILE* file = fopen(whole.c_str(), "w");
+        if (file) {
+            for (size_t i = 0; i < trace_count && i < trace.size(); ++i) fprintf(file, "desenho %s\n", trace[i].c_str());
+            fclose(file);
+        }
+        tell("todos os %zu desenhos do quadro: %s", trace_count, file ? whole.c_str() : "não consegui salvar");
+        whole.clear();
+    }
     photo = nullptr;
     tracing = false;
 }
@@ -1529,7 +1580,7 @@ extern "C" void video_written(void) { shared.clear(); }
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;
     const auto found = targets.find(address);
-    const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && found->second.format != DkImageFormat_ZF32;
+    const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && !IsDepth(found->second.format);
     AskBack();
     if (swapchain) {
         Spent(VIDEO_SUBMIT);

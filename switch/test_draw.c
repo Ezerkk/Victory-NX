@@ -172,6 +172,33 @@ static void test_depth(void) {
     }
     EACH("profundidade e recorte", x < SIDE / 2 ? red : y < SIDE / 2 ? green : blue);
 }
+/* A mask in the stencil: the left half is marked without color, and blue only goes where the mark is */
+static void test_stencil(void) {
+    static const float blue_color[4] = {0, 0, 1, 1};
+    for (int pass = 0; pass < 3; ++pass) {
+        begin(PLAIN, THIRD, STRIP);
+        r[0xa010] = 3; /* depth in floats, and a stencil of 8 bits next to it */
+        r[0xa011] = 1;
+        r[0xa012] = r[0xa014] = DEPTH >> 8;
+        r[0xa013] = r[0xa015] = (DEPTH + 0x100000) >> 8;
+        r[0xa016] = (SIDE / 8 - 1) | (SIDE / 8 - 1) << 11;
+        r[0xa017] = SIDE * SIDE / 64 - 1;
+        if (pass == 1) {
+            r[0xa08e] = 0;                       /* no color */
+            r[0xa200] = 1 | 7u << 8;             /* the stencil, always */
+            r[0xa10b] = 3 << 4;                  /* what passes takes the value of the test */
+            r[0xa10c] = 1 | 0xff << 8 | 0xffu << 16 | 1u << 24;
+        }
+        if (pass == 2) {
+            r[0xa200] = 1 | 2u << 8;             /* only where the stencil is equal */
+            r[0xa10c] = 1 | 0xff << 8;           /* and it is not written */
+        }
+        corners(4, pass == 1 ? left : whole, pass == 2 ? blue_color : green_color);
+        draw(4);
+        look(THIRD);
+    }
+    EACH("estêncil", x < SIDE / 2 ? blue : green);
+}
 /* What was drawn is the texture of another draw, which only sees 48x40 of it */
 static void test_surface(void) {
     static uint8_t source[sizeof pixels];
@@ -231,7 +258,7 @@ static void test_screen(void) {
     static uint32_t seen[1280 * 720];
     static const uint32_t steps[] = {0x7100000, 0x7200000, 0x7300000, 0x7400000};
     memset(seen, 0, sizeof seen);
-    video_photo(seen);
+    video_photo(seen, NULL);
     look(FIFTH); /* the photo is of the frame after this one */
     for (int i = 0; i < 4; ++i) {
         const bool last = i == 3;
@@ -326,7 +353,7 @@ static void test_computed(void) {
     if (problem_here) fail("pontos calculados: %s; %s", problem_here, said);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides, test_screen, test_light, test_computed};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -377,6 +404,6 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("10 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
+    test_note("11 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
     return 0;
 }

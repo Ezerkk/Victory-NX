@@ -47,14 +47,16 @@ void drawing_fill(uint64_t address, uint64_t size) {
 /* The frame after the one that sees the question is the one of the image */
 static _Atomic(uint32_t *) photo;
 static atomic_int photo_step;
-void drawing_photo(uint32_t *to) {
+static char photo_all[120];
+void drawing_photo(uint32_t *to, const char *all) {
+    snprintf(photo_all, sizeof photo_all, "%s", all ? all : "");
     atomic_store(&photo, to);
     atomic_store(&photo_step, 1);
 }
 bool drawing_photo_done(void) { return atomic_load(&photo_step) == 4; }
 static void photo_frame(void) { /* with the lock, before each frame is shown */
     const int step = atomic_load(&photo_step);
-    if (step == 1) video_photo(atomic_load(&photo));
+    if (step == 1) video_photo(atomic_load(&photo), *photo_all ? photo_all : NULL);
     if (step >= 1 && step <= 2) atomic_store(&photo_step, step + 1);
 }
 void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) {

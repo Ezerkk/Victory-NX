@@ -13,7 +13,7 @@ bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
 void drawing_report(void);
 void drawing_written(void);         /* the program's memory changed in the middle of a frame */
-void drawing_photo(uint32_t *to);   /* asks for an image of 1280x720 */
+void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720; and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
 enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
 #else
