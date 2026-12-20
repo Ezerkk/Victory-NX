@@ -98,12 +98,26 @@ void drawing_report(void) {
            "%llu leituras do que é desenhado, %llu devoluções ao jogo, %llu recortes, %llu vezes sem espaço, %u superfícies que viraram outra coisa; imagens: %llu MiB\n", s.shaders, s.compiled, s.bad_shaders, s.targets, s.textures,
            s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.returned, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
            s.replaced, (unsigned long long)(s.image_bytes >> 20));
-    static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela placa"};
+    static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela tela", "espera pela placa"};
     const uint64_t frames = s.presented - before.presented;
     if (frames) {
         printf("desenho: ms por quadro:");
         for (int i = 0; i < VIDEO_PARTS; ++i) printf("%s %s %.1f", i ? "," : "", parts[i], (double)armTicksToNs(s.time[i] - before.time[i]) / 1e6 / (double)frames);
         printf("; %.1f MiB copiados por quadro\n", (double)(s.copied - before.copied) / 1048576 / (double)frames);
+        printf("desenho: barreiras por quadro: %.1f completas, %.1f parciais\n", (double)(s.full_barriers - before.full_barriers) / (double)frames, (double)(s.barriers - before.barriers) / (double)frames);
+    }
+    const uint64_t measured = s.card_frames - before.card_frames;
+    if (measured) {
+        static const char *const kinds[VIDEO_KINDS] = {"desenhos em tela cheia", "desenhos menores", "contas", "cópias e tela"};
+        double total = 0;
+        printf("desenho: ms da placa por quadro:");
+        for (int i = 0; i < VIDEO_KINDS; ++i) {
+            const double ms = (double)(s.card[i] - before.card[i]) / 1e6 / (double)measured;
+            total += ms;
+            printf("%s %s %.1f", i ? "," : "", kinds[i], ms);
+        }
+        printf("; total %.1f; %.2f milhões de pixels e %.0f mil pontos calculados por quadro\n", total, (double)(s.fragments - before.fragments) / 1e6 / (double)measured,
+               (double)(s.vertices - before.vertices) / 1e3 / (double)measured);
     }
     before = s;
 }

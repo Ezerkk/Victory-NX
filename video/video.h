@@ -21,9 +21,12 @@ typedef struct {
     uint64_t indices;                      /* where the first one is */
 } VideoDraw;
 /* Where the time of who draws goes, between one step and the next */
-enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS, VIDEO_TEXTURES, VIDEO_INPUTS, VIDEO_DISPATCH, VIDEO_SUBMIT, VIDEO_WAIT, VIDEO_PARTS };
+enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS, VIDEO_TEXTURES, VIDEO_INPUTS, VIDEO_DISPATCH, VIDEO_SUBMIT, VIDEO_ACQUIRE, VIDEO_WAIT, VIDEO_PARTS };
+/* And of the video card: what was being done between two of its clocks */
+enum { VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_KINDS };
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
+    uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers; /* ns of the video card, in the frames it measured */
     uint64_t draws, drawn, dispatches, computed, fed, rewritten, stencil, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
     unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
 } VideoStats;

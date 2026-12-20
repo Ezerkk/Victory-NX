@@ -138,6 +138,12 @@ void Spent(int part) { // since the last time
     marked = now;
 }
 
+void Barrier(DkBarrier mode, uint32_t invalidate) { // the video card waits for what came before
+    if (mode == DkBarrier_Full) ++stats.full_barriers;
+    else if (mode != DkBarrier_None) ++stats.barriers;
+    dkCmdBufBarrier(cmd, mode, invalidate);
+}
+
 /* ---- Frames: two, each one with its commands and its ring ---- */
 struct Slot {
     DkMemBlock commands, ring;
@@ -148,10 +154,38 @@ struct Slot {
     std::vector<DkMemBlock> extra;   // for what did not fit
     struct Back { uint64_t address; uint32_t width, height, bytes; AmdGpu::TileMode mode; const uint8_t* from; };
     std::vector<Back> backs;         // surfaces that go to the program's memory when all is drawn
+    DkMemBlock clocks;               // of the video card, 16 bytes each: the time is in the last 8
+    std::vector<uint8_t> kinds;      // what was done before each clock
 };
+constexpr uint32_t Clocks = 1020;    // and then the counters of pixels and corners, at the start and at the end
 Slot slots[Slots];
 uint32_t slot, ring_used;
 uint64_t frame = 1;
+int segment = VIDEO_COPY;
+void Clock(int kind) { // the work since the last one was of this kind
+    Slot& s = slots[slot];
+    if (!s.clocks || s.kinds.size() >= Clocks) return;
+    dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(s.clocks) + 16 * s.kinds.size());
+    s.kinds.push_back(uint8_t(kind));
+}
+void Doing(int kind) {
+    if (kind == segment) return;
+    Clock(segment);
+    segment = kind;
+}
+void Counters(const Slot& s, uint32_t at) {
+    if (!s.clocks) return;
+    dkCmdBufReportCounter(cmd, DkCounter_FragmentShaderInvocations, dkMemBlockGetGpuAddr(s.clocks) + 16 * (Clocks + at));
+    dkCmdBufReportCounter(cmd, DkCounter_VertexShaderInvocations, dkMemBlockGetGpuAddr(s.clocks) + 16 * (Clocks + at + 1));
+}
+void Measured(Slot& s) { // after the video card is done with it
+    if (!s.clocks || s.kinds.size() < 2) return;
+    const uint64_t* c = static_cast<const uint64_t*>(dkMemBlockGetCpuAddr(s.clocks));
+    for (size_t i = 1; i < s.kinds.size(); ++i) stats.card[s.kinds[i]] += dkTimestampToNs(c[2 * i + 1] - c[2 * i - 1]);
+    stats.fragments += c[2 * (Clocks + 2)] - c[2 * Clocks];
+    stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
+    ++stats.card_frames;
+}
 std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ring already
 
 void GiveBack(const Slot::Back& back);
@@ -160,6 +194,8 @@ void Begin() {
     Spent(VIDEO_SUBMIT);
     if (s.used) dkFenceWait(&s.fence, -1);
     Spent(VIDEO_WAIT);
+    if (s.used) Measured(s);
+    s.kinds.clear();
     for (const auto& back : s.backs) GiveBack(back);
     s.backs.clear();
     s.used = false;
@@ -173,12 +209,17 @@ void Begin() {
     shared.clear();
     dkCmdBufClear(cmd);
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
     dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory), Descriptors);
     dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
+    segment = VIDEO_COPY;
+    Clock(segment);
+    Counters(s, 0);
 }
 void End() {
     Slot& s = slots[slot];
+    Clock(segment);
+    Counters(s, 2);
     dkCmdBufSignalFence(cmd, &s.fence, true);
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
     dkQueueFlush(queue);
@@ -226,7 +267,7 @@ uint32_t Describe(const DkImageView& view) {
     else if (descriptor_count == Descriptors) return 0;
     else ++descriptor_count;
     dkImageDescriptorInitialize(static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(table_memory)) + id, &view, false, false);
-    dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    Barrier(DkBarrier_None, DkInvalidateFlags_Descriptors);
     return id;
 }
 uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
@@ -262,7 +303,7 @@ uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
     const uint32_t id = sampler_count++;
     uint8_t* table = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(table_memory)) + Descriptors * sizeof(DkImageDescriptor);
     dkSamplerDescriptorInitialize(reinterpret_cast<DkSamplerDescriptor*>(table) + id, &d);
-    dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    Barrier(DkBarrier_None, DkInvalidateFlags_Descriptors);
     return made[key] = id;
 }
 DkImageSwizzle Swizzle(AmdGpu::CompSwizzle c) {
@@ -303,7 +344,7 @@ void TraceEnd() {
 uint64_t serial = 1, waited;
 void WaitDraws(uint64_t last) {
     if (last <= waited) return;
-    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    Barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
     waited = serial - 1; // the draw that asks comes after it
 }
 void SetSwizzle(DkImageView& view, const AmdGpu::CompMapping& m) {
@@ -387,7 +428,7 @@ Video::Outputs<Output> outputs;
 uint64_t batch = 1, computed_at; // the draws that there were when something was computed
 bool fed;                        // the draw that is being made reads something computed
 void WaitComputed() { // and the draws that were reading
-    dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+    Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
     ++batch;
 }
 uint64_t Beneath(uint64_t address, uint64_t size) { return Readable(address, size) ? Sample(address, size, Few) : 0; }
@@ -425,7 +466,7 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
         dkCmdBufCopyBuffer(cmd, it->second.At() + (from - it->first), at + (from - address), uint32_t(to - from));
         it->second.used = frame;
     });
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
     return shared[key] = at;
 }
 /* Where the video card writes instead of there. What it does not write stays as it was. */
@@ -442,7 +483,7 @@ DkGpuAddr Computed(uint64_t address, uint32_t size) {
         it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size)}).first;
         if (before) {
             dkCmdBufCopyBuffer(cmd, before, it->second.At(), size);
-            dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+            Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
         }
     }
     it->second.used = frame;
@@ -531,8 +572,9 @@ Target& Cut(Target& t, uint32_t width, uint32_t height) {
         dkImageViewDefaults(&to, &t.cut->image);
         const DkImageRect all = {0, 0, 0, width, height, 1};
         WaitDraws(t.last);
+        Doing(VIDEO_COPY);
         dkCmdBufCopyImage(cmd, &from, &all, &to, &all, 0);
-        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
         t.copied = t.last;
         ++stats.cuts;
     }
@@ -546,7 +588,7 @@ void AskBack() { // at the end of a frame
         if (!t.returns || !t.place.chunk || t.returned == t.last) continue;
         const Room room = Reserve(uint32_t(t.bytes));
         if (!room.cpu) return;
-        if (std::exchange(first, false)) dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        if (std::exchange(first, false)) Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
         DkImageView view;
         dkImageViewDefaults(&view, &t.image);
         const DkImageRect all = {0, 0, 0, t.width, t.height, 1};
@@ -614,13 +656,14 @@ void Upload(Texture& t, const Video::Decoded& d) {
     dkImageViewDefaults(&view, &t.image);
     view.mipLevelCount = 1;
     for (uint32_t level = 0; level < d.levels; ++level) {
+        Doing(VIDEO_COPY);
         const DkCopyBuf from = {Push(d.data[level].data(), uint32_t(d.data[level].size())), 0, 0};
         const DkImageRect to = {0, 0, 0, std::max(d.width >> level, 1u), std::max(d.height >> level, 1u), d.volume ? std::max(d.slices >> level, 1u) : d.slices};
         view.mipLevelOffset = uint8_t(level);
         dkCmdBufCopyBufferToImage(cmd, &from, &view, &to, 0);
         stats.texture_bytes += d.data[level].size();
     }
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
 }
 Texture* TextureFor(const AmdGpu::Image& image) {
     if (!image.Address()) return nullptr;
@@ -726,7 +769,7 @@ bool Module(const std::string& glsl, int stage, DkShader& out) {
     DkShaderMaker maker;
     dkShaderMakerDefaults(&maker, code_memory, at);
     dkShaderInitialize(&out, &maker);
-    dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Shader);
+    Barrier(DkBarrier_None, DkInvalidateFlags_Shader);
     return dkShaderIsValid(&out);
 }
 Shader::ShaderParams Params(const Regs& regs, HwStage hw) {
@@ -1204,6 +1247,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     for (Slot& s : slots) {
         s.commands = Block(CommandBytes, Shared);
         s.ring = Block(RingBytes, Shared);
+        s.clocks = Block(16 * (Clocks + 4), Shared); // without it, nothing is measured
         if (!s.commands || !s.ring) return 0;
     }
     DkQueueMaker queue_maker;
@@ -1333,8 +1377,12 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (draw->index_size) {
         dkCmdBufSetPrimitiveRestart(cmd, regs.enable_primitive_restart, draw->index_size == 4 ? ~0u : 0xffffu);
         dkCmdBufBindIdxBuffer(cmd, draw->index_size == 4 ? DkIdxFormat_Uint32 : DkIdxFormat_Uint16, index_at);
+        Doing(width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL);
         dkCmdBufDrawIndexed(cmd, primitive, draw->count, instances, 0, int32_t(first_vertex), first_instance);
-    } else dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
+    } else {
+        Doing(width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL);
+        dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
+    }
     ++stats.drawn;
     stats.fed += fed;
     stats.stencil += raw[0xa200] & 1 && raw[0xa011] & 1; // not done yet
@@ -1395,6 +1443,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
     BindBuffers(*r, regs, DkStage_Compute, 0);
     BindTextures(*r, DkStage_Compute, nullptr, 0);
+    Doing(VIDEO_COMPUTE);
     dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
     ++stats.computed;
     TraceEnd();
@@ -1410,9 +1459,9 @@ static void Show(const DkImage& image, const Target* surface, uint32_t width, ui
         dkImageViewDefaults(&from, &surface->image);
         from.format = bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm; // as it is in the memory
         const DkImageRect all = {0, 0, 0, std::min(width, surface->width), std::min(height, surface->height), 1}, screen = {0, 0, 0, ScreenWidth, ScreenHeight, 1};
-        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
         dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
-        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     }
     const DkScissor all = {0, 0, ScreenWidth, ScreenHeight};
     dkCmdBufBindRenderTarget(cmd, &to, nullptr);
@@ -1428,7 +1477,7 @@ template <typename F> static bool Look(const DkImage& image, uint32_t width, uin
     dkImageViewDefaults(&view, &image);
     const DkImageRect all = {0, 0, 0, width, height, 1};
     const DkCopyBuf out = {room.gpu, 0, 0};
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     dkCmdBufCopyImageToBuffer(cmd, &view, &all, &out, 0);
     End();
     dkQueueWaitIdle(queue);
@@ -1483,7 +1532,10 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && found->second.format != DkImageFormat_ZF32;
     AskBack();
     if (swapchain) {
+        Spent(VIDEO_SUBMIT);
         const int at = dkQueueAcquireImage(queue, swapchain);
+        Spent(VIDEO_ACQUIRE);
+        Doing(VIDEO_COPY);
         Show(swap_images[at], good ? &found->second : nullptr, width, height, bgra);
         End();
         dkQueuePresentImage(queue, swapchain, at);
@@ -1509,7 +1561,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
     if (!room.cpu) return 0;
     const DkImageRect all = {0, 0, 0, t.width, t.height, 1};
     const DkCopyBuf out = {room.gpu, 0, 0};
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     dkCmdBufCopyImageToBuffer(cmd, &view, &all, &out, 0);
     End();
     dkQueueWaitIdle(queue);
@@ -1527,7 +1579,7 @@ extern "C" void video_stop(void) {
     dkQueueDestroy(queue);
     dkCmdBufDestroy(cmd);
     for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
-    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
+    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); if (s.clocks) dkMemBlockDestroy(s.clocks); s.clocks = nullptr; for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
     for (DkMemBlock block : {code_memory, table_memory, constant_memory}) dkMemBlockDestroy(block);
     dkDeviceDestroy(device);
     chunks.clear();
