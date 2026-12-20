@@ -16,6 +16,11 @@ O que já foi reaproveitado:
 | `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py`, `link_libc.py` e `link_modules.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
 | `recomp/runtime/` | `x64ctx.c`, `x64ctx.h` e `x64simd.h` adaptados do OlympusPort, de KaueSantosOFC |
 | `boot/guest_thread.c`, `boot/guest_memory.c`, `boot/boot.c` | Comportamento e códigos de erro conforme `port/src` do ps4_core, de HayatoG. O restante do sistema é o próprio ps4_core, compilado do submódulo sem mudanças |
+| `boot/events.c`, `boot/video.c`, `boot/movie.c` | Comportamento, estruturas e códigos de erro conforme `src/core/libraries` do shadPS4 (`kernel/equeue`, `videoout` e `avplayer`) |
+| `boot/gnm.c` | Pacotes que cada função escreve conforme `gnmdriver.cpp` e `gnmdriver_init.h`, em `src/core/libraries/gnmdriver` do shadPS4 |
+| `boot/gpu.c` | Ideia de percorrer os comandos sem desenhar conforme `switch/source/hle_gnm.c` do OlympusPort, de KaueSantosOFC; pacotes conforme `src/video_core/amdgpu` do shadPS4 |
+| `boot/pad.c`, `boot/audio.c` | Comportamento e códigos de erro conforme `port/src/runtime_pad.c` e `runtime_audio.c` do ps4_core, de HayatoG |
+| `boot/switch/host.c` | Botões conforme `switch/source/hle_pad.c` do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.

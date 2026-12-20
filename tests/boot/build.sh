@@ -19,16 +19,22 @@ TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$
 guest=(--target=x86_64-unknown-linux-gnu -march=btver2 -std=c23 -O2 -ffreestanding -fPIC -fvisibility=hidden -fasynchronous-unwind-tables
        -ffp-contract=off -fno-vectorize -fno-slp-vectorize -Wall -Wextra -Werror) # vectors: instructions that the game does not have
 link=(ld.lld -m elf_x86_64 --eh-frame-hdr --hash-style=sysv -z relro)
-sed -nE 's/^X\("[^#]*#libkernel", "(\w+)", 0\).*/void \1(void) {}/p; s/^X\("[^#]*#libkernel", "(\w+)", 1\).*/unsigned long long \1;/p' \
-    tests/all_imports.inc > "$out/system.c"
-clang "${guest[@]}" -fvisibility=default -fno-builtin -w -c "$out/system.c" -o "$out/system.o"
-for part in module game; do clang "${guest[@]}" -c "tests/boot/$part.c" -o "$out/$part.o"; done
-"${link[@]}" -shared -o "$out/system.so" "$out/system.o"
-"${link[@]}" -shared -z defs --no-rosegment -init=module_start -o "$out/module.so" "$out/module.o" "$out/system.so"
-"${link[@]}" -pie --export-dynamic -e game_entry -o "$out/game.so" "$out/game.o" "$out/module.so" "$out/system.so"
-"$PY" tests/recomp/make_ps4.py "$out/module.so" "$out/module.elf" --name module --module --import "libkernel=$out/system.so" --real tests/all_imports.inc
-"$PY" tests/recomp/make_ps4.py "$out/game.so" "$out/game.elf" --name game --program --import "libkernel=$out/system.so" \
-    --import "module=$out/module.so" --real tests/all_imports.inc
+cp tests/all_imports.inc "$out/names.inc"
+echo 'X("RR4novUEENY#libScePad", "scePadSetLightBar", 0)' >> "$out/names.inc" # which does not exist here, for run.py
+system=() imports=()
+for library in libkernel libSceGnmDriver libSceVideoOut libSceAudioOut libScePad libSceAvPlayer; do
+    sed -nE 's/^X\("[^#]*#'$library'", "(\w+)", 0\).*/void \1(void) {}/p; s/^X\("[^#]*#'$library'", "(\w+)", 1\).*/unsigned long long \1;/p' \
+        "$out/names.inc" > "$out/$library.c"
+    clang "${guest[@]}" -fvisibility=default -fno-builtin -w -c "$out/$library.c" -o "$out/$library.o"
+    "${link[@]}" -shared -o "$out/$library.so" "$out/$library.o"
+    system+=("$out/$library.so") imports+=(--import "$library=$out/$library.so")
+done
+for part in module game devices; do clang "${guest[@]}" -c "tests/boot/$part.c" -o "$out/$part.o"; done
+"${link[@]}" -shared -z defs --no-rosegment -init=module_start -o "$out/module.so" "$out/module.o" "$out/libkernel.so"
+"${link[@]}" -pie --export-dynamic -e game_entry -o "$out/game.so" "$out/game.o" "$out/devices.o" "$out/module.so" "${system[@]}"
+"$PY" tests/recomp/make_ps4.py "$out/module.so" "$out/module.elf" --name module --module --import "libkernel=$out/libkernel.so" --real tests/all_imports.inc
+"$PY" tests/recomp/make_ps4.py "$out/game.so" "$out/game.elf" --name game --program "${imports[@]}" \
+    --import "module=$out/module.so" --real "$out/names.inc"
 "$PY" recomp/recomp.py "$out/game.elf" "$out/game" --with "$out/module.elf" --name game
 
 PC_ONLY=1 bash boot/build.sh "$out/game" game

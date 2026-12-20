@@ -8,9 +8,11 @@ from pathlib import Path
 
 exe, image, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3])
 # What the program is asked to do, how it has to end and what the report has to say
-CASES = [(None, 0, ["o programa terminou: 0"]),
-         ("a", 3, ["PAROU: função que ainda não existe", "sceKernelCreateEqueue", "retornos: ", "sceKernelOpen sceKernelRead sceKernelClose"]),
+CASES = [(None, 0, ["o programa terminou: 0", "primeiro quadro entregue à tela: 1920x1080", "tela: 12 quadros entregues",
+                    "13 quadros,", "1 desenhos", " 0 comandos desconhecidos", "filmes: 1"]),
+         ("a", 3, ["PAROU: função que ainda não existe", "scePadSetLightBar", "retornos: ", "sceKernelOpen sceKernelRead sceKernelClose"]),
          ("q", 3, ["PAROU: quebrou ao escrever em 0x1230"]),
+         ("g", 3, ["PAROU: quebrou ao escrever em 0x1230", "na placa de vídeo, fila 0, comando 0x37"]),
          ("w", 4, ["o tempo acabou: 2", "thread 'principal': espera condition variable 'nunca'", "scePthreadCondWait"]),
          ("s", 7, ["o sistema encerrou o programa: 7"]),
          ("f", 0, ["o sistema encerrou o programa: "])]

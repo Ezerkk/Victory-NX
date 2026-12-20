@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * The order in which things start follows src/probe.c of PS4 Core, by HayatoG. */
-#include "boot.h"
+#include "devices.h"
 #include "runtime.h"
 #include "../src/victory_imports.h"
 #include <inttypes.h>
@@ -33,14 +33,13 @@ static int find(const char *name, X64Native *native) {
         if (import->is_object) return (native->object = (void *)runtime_resolve(name, 1)) != NULL;
         break;
     }
-    if (strstr(name, "#libkernel") || strstr(name, "#libScePosix")) {
-        const char *known = known_name(name);
-        if (known && !strcmp(known, "__tls_get_addr")) { native->translated = x64_tls_get_addr; return 1; }
-        const GuestExport *const tables[] = {guest_thread_exports, guest_memory_exports};
-        for (int i = 0; known && i < 2; ++i)
-            for (const GuestExport *e = tables[i]; e->name; ++e)
-                if (!strcmp(e->name, known)) { native->function = e->function; return 1; }
-    }
+    const char *known = known_name(name);
+    if (known && !strcmp(known, "__tls_get_addr")) { native->translated = x64_tls_get_addr; return 1; }
+    static const GuestExport *const tables[] = {guest_thread_exports, guest_memory_exports, guest_event_exports, guest_video_exports,
+                                                guest_gnm_exports, guest_pad_exports, guest_audio_exports, guest_movie_exports};
+    for (size_t i = 0; known && i < sizeof tables / sizeof *tables; ++i)
+        for (const GuestExport *e = tables[i]; e->name; ++e)
+            if (!strcmp(e->name, known)) { native->function = e->function; return 1; }
     return (native->function = (void (*)(void))runtime_resolve(name, 0)) != NULL;
 }
 
@@ -64,7 +63,8 @@ bool boot_load(const Boot *boot) {
     return true;
 }
 
-static uint64_t work(X64Ctx *ctx) {
+static uint64_t work(X64Ctx *ctx, void *unused) {
+    (void)unused;
     const uint64_t base = (uintptr_t)memory;
     for (size_t i = 1; i < image->module_count; ++i) { /* 0 is the program, which starts itself */
         const X64Module *module = &image->modules[i];
@@ -78,7 +78,11 @@ static uint64_t work(X64Ctx *ctx) {
     return x64_call(ctx, base + image->entry, 2, (const uint64_t[]){(uintptr_t)&parameters, (uintptr_t)exit_place});
 }
 
-uint64_t boot_run(void) { return guest_thread_main(work); }
+uint64_t boot_run(void) {
+    const uint64_t result = guest_thread_main(work);
+    devices_stop();
+    return result;
+}
 
 /* Where a thread is: return addresses that are still in its stack, the newest first. Some may be old: nothing erases
  * them. They are inside of the image, so they say nothing without the program. */
@@ -109,6 +113,11 @@ void boot_report(void) {
     if (!image) return;
     guest_memory_report();
     runtime_file_report();
+    video_report();
+    gpu_report();
+    audio_report();
+    movie_report();
+    pad_report();
     guest_thread_report(describe);
     fflush(stdout);
 }
@@ -123,7 +132,10 @@ _Noreturn void boot_stop(const char *format, ...) {
     boot_report();
     boot_stopped(-1);
 }
-_Noreturn void boot_crash(const char *what) { boot_stop("%s", what); }
+_Noreturn void boot_crash(const char *what) {
+    const char *device = gpu_here();
+    boot_stop("%s%s%s", what, device ? ", na " : "", device ? device : "");
+}
 
 _Noreturn void boot_exit(int status) { /* exit and _exit of the core (core.h) */
     printf("o sistema encerrou o programa: %d\n", status);

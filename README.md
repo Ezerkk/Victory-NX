@@ -24,6 +24,8 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Tradução do código do jogo para C
 - [x] Esse código compilado para o Switch
 - [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC e no console com um programa feito para isso
+- [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC com um programa feito para isso
+- [ ] Jogo no laço principal, no PC
 - [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
@@ -39,7 +41,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 | `src/` | Funções do sistema usadas no PC e no Switch |
 | `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
 | `recomp/` | Tradutor de x86-64 para C e o que o código traduzido usa |
-| `boot/` | O que um programa traduzido precisa para começar: memória, threads e ligação com o PS4 Core, no PC e no Switch |
+| `boot/` | O que um programa traduzido precisa para rodar: memória, threads, tela, placa de vídeo, som, controle e ligação com o PS4 Core, no PC e no Switch |
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |
@@ -95,9 +97,9 @@ bash boot/build.sh PASTA NOME    # gera PASTA/NOME.exe e PASTA/NOME.nro
 PASTA/NOME.exe PASTA/image.bin PASTA_DO_PROGRAMA PASTA_DO_USUARIO 60
 ```
 
-O último número é o tempo máximo, em segundos. Ainda não há vídeo, som nem controle: na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
+O último número é o tempo máximo, em segundos. Ainda não há imagem nem som: a placa de vídeo percorre os comandos sem desenhar, a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta. No PC, `BOTOES=1` aperta X e OPTIONS de vez em quando. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
 
-No console, os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
+No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
 
 O `.exe` e o `.nro` contêm o programa traduzido: também não publique.
 

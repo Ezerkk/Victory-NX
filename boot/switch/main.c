@@ -146,9 +146,11 @@ int main(void) {
     u64 saved = 0;
     while (appletMainLoop()) {
         padUpdate(&pad);
-        const u64 buttons = padGetButtonsDown(&pad);
-        if (buttons & HidNpadButton_Plus) break;
-        if (buttons & HidNpadButton_Minus) boot_report(); /* for one that does not stop and does not go on */
+        /* While it runs, each button alone is of the program */
+        const u64 buttons = padGetButtonsDown(&pad) ? padGetButtons(&pad) : 0;
+        const u64 both = HidNpadButton_Plus | HidNpadButton_Minus, sticks = HidNpadButton_StickL | HidNpadButton_StickR;
+        if ((buttons & both) == both || (atomic_load(&stopped) && buttons & HidNpadButton_Plus)) break;
+        if ((buttons & sticks) == sticks) boot_report(); /* for one that does not stop and does not go on */
         const u64 now = armTicksToNs(armGetSystemTick());
         if (now - saved > 300000000) {
             save_output();
@@ -158,7 +160,7 @@ int main(void) {
         Page page = {(uint32_t *)framebufferBegin(&screen, &stride), font};
         page_clear(&page);
         page_text(&page, 1, 0, RGB(255, 150, 60), atomic_load(&stopped) ? "Victory-Nx: parou. Aperte + para sair; o texto está em " FOLDER "/jogo.txt"
-                                                                       : "Victory-Nx: rodando. + sai, - mostra onde cada thread está");
+                                                                       : "Victory-Nx: rodando. + e - juntos saem; os dois analógicos apertados mostram onde cada thread está");
         for (int i = 0; i < SHOWN; ++i) {
             const char *line = lines[(line_count + 1 + i) % SHOWN];
             page_text(&page, 1, i + 2, !strncmp(line, "PAROU", 5) ? RGB(255, 100, 100) : RGB(235, 235, 245), line);

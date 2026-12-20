@@ -35,6 +35,11 @@ _Noreturn void boot_stopped(int status);
 void *host_reserve(size_t size);
 bool host_commit(void *start, size_t size);
 void host_forget(void *start, size_t size);
+/* What is pressed now, with the PS4's numbers. `sticks`: left x and y, right x and y, 128 in the middle, 0 left or up */
+enum { PAD_L3 = 2, PAD_R3 = 4, PAD_OPTIONS = 8, PAD_UP = 0x10, PAD_RIGHT = 0x20, PAD_DOWN = 0x40, PAD_LEFT = 0x80, PAD_L2 = 0x100, PAD_R2 = 0x200,
+       PAD_L1 = 0x400, PAD_R1 = 0x800, PAD_TRIANGLE = 0x1000, PAD_CIRCLE = 0x2000, PAD_CROSS = 0x4000, PAD_SQUARE = 0x8000, PAD_TOUCH = 0x100000 };
+typedef struct { uint32_t buttons; uint8_t sticks[4]; } HostPad;
+void host_pad(HostPad *pad);
 
 /* Inside of this folder: what is behind a name, or NULL */
 typedef struct { const char *name; void (*function)(void); } GuestExport;
@@ -42,7 +47,9 @@ typedef struct { const char *name; void (*function)(void); } GuestExport;
 extern const GuestExport guest_thread_exports[], guest_memory_exports[]; /* ended by a NULL name */
 void guest_thread_image(const X64Image *image, uint8_t *memory);
 /* Runs `work` in a new thread that has what the program's threads have, and waits for it */
-uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx));
+uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx, void *argument));
+/* The same, without waiting. False: it did not start. */
+bool guest_thread_start(const char *name, uint64_t (*work)(X64Ctx *ctx, void *argument), void *argument);
 X64Ctx *guest_context(void); /* of the thread that calls, or NULL */
 void guest_thread_report(void (*describe)(const X64Ctx *ctx));
 void guest_memory_report(void);

@@ -89,7 +89,68 @@ int scePthreadRwlockRdlock(Handle *lock);
 int scePthreadRwlockTrywrlock(Handle *lock);
 int scePthreadRwlockUnlock(Handle *lock);
 int scePthreadRwlockWrlock(Handle *lock);
-int sceKernelCreateEqueue(Handle *out, const char *name); /* no one has this one yet */
+int scePadSetLightBar(int handle, const void *color); /* no one has this one, and the game does not use it */
+
+typedef struct { uint64_t id; int16_t filter; uint16_t flags; uint32_t more; uint64_t data, user; } Event;
+typedef struct {
+    uint64_t count, time, ticks;
+    int64_t argument;
+    uint64_t submitted, zeros;
+    int32_t from_gpu, pending, buffer;
+    uint32_t zero;
+} ScreenStatus;
+int sceKernelCreateEqueue(Handle *out, const char *name);
+int sceKernelDeleteEqueue(Handle queue);
+int sceKernelWaitEqueue(Handle queue, Event *out, int most, int *count, uint32_t *microseconds);
+int sceGnmAddEqEvent(Handle queue, uint64_t id, void *user);
+int sceGnmDeleteEqEvent(Handle queue, uint64_t id);
+int sceGnmGetEqEventType(const Event *event);
+int sceGnmAreSubmitsAllowed(void);
+uint32_t sceGnmDrawInitDefaultHardwareState200(uint32_t *commands, uint32_t size);
+uint32_t sceGnmDispatchInitDefaultHardwareState(uint32_t *commands, uint32_t size);
+int sceGnmSetVsShader(uint32_t *commands, uint32_t size, const uint32_t *shader, uint32_t modifier);
+int sceGnmSetPsShader(uint32_t *commands, uint32_t size, const uint32_t *shader);
+int sceGnmUpdatePsShader(uint32_t *commands, uint32_t size, const uint32_t *shader);
+int sceGnmSetCsShader(uint32_t *commands, uint32_t size, const uint32_t *shader);
+int sceGnmInsertPushMarker(uint32_t *commands, uint32_t size, const char *text);
+int sceGnmInsertPopMarker(uint32_t *commands, uint32_t size);
+int sceGnmInsertWaitFlipDone(uint32_t *commands, uint32_t size, int screen, uint32_t buffer);
+int sceGnmSubmitCommandBuffers(uint32_t count, const uint32_t **draws, const uint32_t *sizes, const uint32_t **constants,
+                               const uint32_t *constant_sizes);
+int sceGnmSubmitAndFlipCommandBuffers(uint32_t count, const uint32_t **draws, const uint32_t *sizes, const uint32_t **constants,
+                                      const uint32_t *constant_sizes, int screen, uint32_t buffer, uint32_t mode, int64_t argument);
+int sceGnmSubmitDone(void);
+int sceGnmMapComputeQueue(uint32_t pipe, uint32_t queue, const void *ring, uint32_t size, void *read_pointer);
+int sceGnmUnmapComputeQueue(uint32_t number);
+void sceGnmDingDong(uint32_t number, uint32_t next);
+int sceVideoOutOpen(int user, int bus, int index, const void *parameters);
+void sceVideoOutSetBufferAttribute(void *out, uint32_t format, int tiling, int aspect, uint32_t width, uint32_t height, uint32_t pitch);
+int sceVideoOutRegisterBuffers(int handle, int start, void *const *buffers, int count, const void *attribute);
+int sceVideoOutSetFlipRate(int handle, int rate);
+int sceVideoOutGetFlipStatus(int handle, ScreenStatus *out);
+int sceAudioOutInit(void);
+int sceAudioOutOpen(int user, int type, int index, uint32_t frames, uint32_t rate, uint32_t format);
+int sceAudioOutOutput(int port, const void *samples);
+int sceAudioOutClose(int port);
+int scePadInit(void);
+int scePadOpen(int user, int type, int index, const void *parameters);
+int scePadReadState(int handle, void *out);
+int scePadSetVibration(int handle, const void *strength);
+int scePadClose(int handle);
+Handle sceAvPlayerInit(const void *setup);
+int sceAvPlayerAddSource(Handle film, const char *path);
+int sceAvPlayerStreamCount(Handle film);
+int sceAvPlayerGetStreamInfo(Handle film, uint32_t stream, void *out);
+int sceAvPlayerEnableStream(Handle film, uint32_t stream);
+int sceAvPlayerStart(Handle film);
+int sceAvPlayerStop(Handle film);
+int sceAvPlayerIsActive(Handle film);
+int sceAvPlayerGetVideoDataEx(Handle film, void *out);
+int sceAvPlayerClose(Handle film);
+
+/* devices.c */
+int devices(void);
+void bad_command(void);
 
 /* module.c */
 extern _Thread_local uint64_t module_thread;

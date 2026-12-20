@@ -27,7 +27,8 @@ typedef struct {
 typedef struct Thread {
     X64Ctx ctx;
     uint64_t entry, argument, result;
-    uint64_t (*work)(X64Ctx *ctx); /* instead of entry, for the first one */
+    uint64_t (*work)(X64Ctx *ctx, void *argument); /* instead of entry, for the ones that this folder starts */
+    void *work_argument;
     pthread_t host;
     Attributes attributes;
     char name[32];
@@ -92,7 +93,7 @@ static void *run(void *argument) {
     while (!__atomic_load_n(&t->ready, __ATOMIC_ACQUIRE)) sched_yield();
     current = t;
     x64_enter(&t->ctx);
-    if (!setjmp(t->leave)) t->result = t->work ? t->work(&t->ctx) : x64_call(&t->ctx, t->entry, 1, &t->argument);
+    if (!setjmp(t->leave)) t->result = t->work ? t->work(&t->ctx, t->work_argument) : x64_call(&t->ctx, t->entry, 1, &t->argument);
     if (!setjmp(t->leave)) run_destructors(t); /* one of them may end the thread too */
     x64_leave(&t->ctx);
     pthread_mutex_lock(&lock); /* guest_thread_report looks at the stack */
@@ -168,7 +169,16 @@ static int start(Thread *t) {
     return error;
 }
 
-uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx)) {
+bool guest_thread_start(const char *name, uint64_t (*work)(X64Ctx *ctx, void *argument), void *argument) {
+    Attributes attributes = usual;
+    attributes.detached = 1;
+    Thread *t = prepare(&attributes, name);
+    if (!t) return false;
+    t->work = work;
+    t->work_argument = argument;
+    return !start(t);
+}
+uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx, void *argument)) {
     Attributes attributes = usual;
     attributes.stack = 4 << 20;
     Thread *t = prepare(&attributes, "principal");
@@ -190,13 +200,16 @@ void guest_thread_report(void (*describe)(const X64Ctx *ctx)) {
     /* Who calls may have stopped with the lock in its hands */
     bool locked = false;
     for (int i = 0; i < 50 && !(locked = pthread_mutex_trylock(&lock) == 0); ++i) nanosleep(&(struct timespec){0, 10000000}, NULL);
+    int finished = 0;
     for (const Thread *t = threads; t; t = t->next) {
         const char *waits = t->waits;
-        printf("thread '%s': %s", t->name, t->finished ? "terminou" : t == current ? "esta" : waits ? "espera " : "rodando");
-        if (!t->finished && t != current && waits) printf("%s '%s' %p", waits, t->waits_name, t->waits_object);
+        if (t->finished) { ++finished; continue; }
+        printf("thread '%s': %s", t->name, t == current ? "esta" : waits ? "espera " : "rodando");
+        if (t != current && waits) printf("%s '%s' %p", waits, t->waits_name, t->waits_object);
         printf("\n");
-        if (!t->finished) describe(&t->ctx);
+        describe(&t->ctx);
     }
+    printf("threads que já terminaram: %d\n", finished);
     if (locked) pthread_mutex_unlock(&lock);
 }
 void runtime_thread_report(void) {} /* boot_report says more */

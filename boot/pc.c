@@ -4,7 +4,7 @@
  * NAME.exe IMAGE.bin GAME_FOLDER USER_FOLDER [SECONDS]      how long it may run, 60 if not said
  *
  * Ends with what the program gives, 3 if it stopped or 4 if the time ended: there it says what each thread was doing. */
-#include "boot.h"
+#include "devices.h"
 #include <process.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -16,6 +16,14 @@ void *host_reserve(size_t size) { return VirtualAlloc(NULL, size, MEM_RESERVE, P
 bool host_commit(void *start, size_t size) { return VirtualAlloc(start, size, MEM_COMMIT, PAGE_READWRITE) != NULL; }
 void host_forget(void *start, size_t size) { memset(start, 0, size); } /* it stays with the process, for next time */
 
+/* Nobody plays here. With BOTOES=1, X and OPTIONS are pressed by turns, to see the program go past its first screens. */
+void host_pad(HostPad *pad) {
+    static int playing = -1;
+    if (playing < 0) { const char *wanted = getenv("BOTOES"); playing = wanted && *wanted == '1'; }
+    const uint64_t time = now_ns() / 1000000;
+    if (playing && time % 1000 < 150) pad->buttons |= time / 1000 % 4 == 3 ? PAD_OPTIONS : PAD_CROSS;
+}
+
 _Noreturn void boot_stopped(int status) {
     fflush(NULL);
     _exit(status < 0 ? 3 : status); /* the other threads are still running */
@@ -23,7 +31,7 @@ _Noreturn void boot_stopped(int status) {
 
 static LONG CALLBACK crashed(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
-    if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || !guest_context()) return EXCEPTION_CONTINUE_SEARCH;
+    if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || (!guest_context() && !gpu_here())) return EXCEPTION_CONTINUE_SEARCH;
     static char what[128];
     snprintf(what, sizeof what, "quebrou ao %s %#llx (código em %#llx)", record->ExceptionInformation[0] ? "escrever em" : "ler",
              (unsigned long long)record->ExceptionInformation[1],
@@ -52,5 +60,6 @@ int main(int count, char **arguments) {
     pthread_create(&thread, NULL, watch, (void *)(uintptr_t)(count == 5 ? atoi(arguments[4]) : 60));
     const uint64_t result = boot_run();
     printf("o programa terminou: %llu\n", (unsigned long long)result);
+    boot_report();
     boot_stopped((int)result & 0xff);
 }

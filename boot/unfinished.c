@@ -5,7 +5,7 @@
 #include "gpu/tlggpu.h"
 
 #define NOT_YET(name) uintptr_t name(const char *nid) { (void)nid; return 0; }
-NOT_YET(tlggpu_resolve)          /* video: GnmDriver, VideoOut, event queues */
+NOT_YET(tlggpu_resolve) /* these three: the ones that the game uses are in the other files of this folder */
 NOT_YET(runtime_audio_resolve)
 NOT_YET(runtime_pad_resolve)
 NOT_YET(runtime_videodec_resolve)
