@@ -15,7 +15,7 @@
 #include <sys/stat.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
-enum { SIDE = 64, PLAIN = 4, PICTURE = 5, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000 }; /* surfaces: only names */
+enum { SIDE = 64, PLAIN = 4, PICTURE = 5, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
 enum { TRIANGLES = 4, FAN = 5, STRIP = 6, RECTANGLES = 17, QUADS = 19 };
 static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
@@ -91,12 +91,12 @@ static void picture_corners(float across, float down) {
     for (int i = 0; i < 3; ++i) memcpy(to + 6 * i, (const float[]){at[i][0], at[i][1], 1, 1, 1, 1}, 24);
     memcpy(memory + TEST_CONSTANTS, (const float[]){2 / across, -2 / down, -1, 1}, 16);
 }
-static void test_picture(void) {
+static void picture_on(uint32_t surface) { /* a new one: what is clear in the picture is not written */
     for (int i = 0; i < 256; ++i) texel(i % 16, i / 16, memory + TEST_PICTURE + 4 * i);
-    begin(PICTURE, FIRST, RECTANGLES);
+    begin(PICTURE, surface, RECTANGLES);
     picture_corners(SIDE / 16, SIDE / 16);
     draw(3);
-    look(FIRST);
+    look(surface);
     for (int y = 0; y < SIDE; ++y)
         for (int x = 0; x < SIDE; ++x) {
             uint8_t wanted[4];
@@ -104,6 +104,7 @@ static void test_picture(void) {
             same("textura num retângulo", x, y, wanted[3] ? wanted : nothing);
         }
 }
+static void test_picture(void) { picture_on(FIRST); }
 /* The same places with a texture of blocks, in the tiles of the PS4 */
 static void test_blocks(void) {
     uint64_t *blocks = (uint64_t *)(memory + TEST_FREE);
@@ -158,17 +159,17 @@ static void test_depth(void) {
         if (pass) r[0xa095] = SIDE | SIDE / 2 << 16, r[0xa292] = 2;
         corners(4, pass ? whole : left, pass ? green_color : red_color);
         draw(4);
+        look(THIRD); /* the corners may only change after the frame that uses them */
     }
-    look(THIRD);
     EACH("profundidade e recorte", x < SIDE / 2 ? red : y < SIDE / 2 ? green : nothing);
 }
 /* What was drawn is the texture of another draw, which only sees 48x40 of it */
 static void test_surface(void) {
     static uint8_t source[sizeof pixels];
-    test_picture();
+    picture_on(FIFTH);
     memcpy(source, pixels, sizeof pixels);
     begin(PICTURE, FOURTH, TRIANGLES);
-    const uint32_t words[5] = {FIRST >> 8, 10 << 20, 47 | 39 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (SIDE - 1) << 13};
+    const uint32_t words[5] = {FIFTH >> 8, 10 << 20, 47 | 39 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (SIDE - 1) << 13};
     memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
     r[TEST_PIXEL_DATA + 10] = 0;
     r[0xa095] = 48 | 40 << 16;
@@ -194,14 +195,16 @@ static void test_clear(void) {
     }
     EACH("limpar pela tabela", x < SIDE / 2 ? green : red);
 }
-/* Which side of a triangle is seen: the corners go against the clock, then with it. Both ways of the viewport. */
+/* Which side of a triangle is seen: the corners go against the clock, then with it. Both ways of the viewport,
+ * and then both again with positions that are not cut. */
 static void test_sides(void) {
     static const float against[3][2] = {{0, 0}, {0, 2 * SIDE}, {2 * SIDE, 0}}, with[3][2] = {{0, 0}, {2 * SIDE, 0}, {0, 2 * SIDE}};
-    char seen[5] = "";
-    for (int i = 0; i < 4; ++i) {
+    char seen[9] = "";
+    for (int i = 0; i < 8; ++i) {
         begin(PLAIN, FOURTH + 0x100000 * (i + 1), TRIANGLES);
         corners(3, i & 1 ? with : against, green_color);
         r[0xa205] = 2; /* the back is not drawn, and the front is against the clock */
+        if (i & 4) r[0xa204] |= 1 << 16;
         if (i & 2) {
             viewport(SIDE);
             memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f / SIDE, 2.0f / SIDE, -1, -1}, 16);
@@ -210,7 +213,7 @@ static void test_sides(void) {
         look(FOURTH + 0x100000 * (uint32_t)(i + 1));
         seen[i] = pixels[4 * (SIDE + 1) + 1] ? '1' : '0';
     }
-    if (strcmp(seen, "1010")) fail("lados dos triângulos: vi %s, esperado 1010", seen);
+    if (strcmp(seen, "10101010")) fail("lados dos triângulos: vi %s, esperado 10101010", seen);
 }
 
 static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides};

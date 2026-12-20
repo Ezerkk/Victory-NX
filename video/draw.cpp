@@ -685,33 +685,28 @@ DkBlendOp Operation(AmdGpu::BlendControl::BlendFunc f) {
     default: return DkBlendOp_Add;
     }
 }
-/* True: the triangles come out turned, and their front is the other side. OlympusPort saw that the video card looks at them
- * before it swaps the axis. */
-bool SetViewport(const Regs& regs, bool& clamp) {
+/* The front of a triangle needs no care here: the console looks at it after it swaps the axis, where the PS4 does
+ * (test_sides of switch/test_draw.c). */
+void SetViewport(const Regs& regs, bool& clamp) {
     DkViewport vp;
     DkViewportSwizzle order{DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
-    bool turned;
     clamp = false;
     if (regs.IsClipDisabled()) { // positions are pixels: the shader maps them to a window of 16384
         vp = {0, 0, 16384, 16384, 0, 1};
         order.y = DkSwizzle_NegativeY;
-        turned = true;
     } else {
         const auto& v = regs.viewports[0];
         const auto& on = regs.viewport_control;
         const float xo = on.xoffset_enable ? v.xoffset : 0, xs = on.xscale_enable ? v.xscale : 1;
         const float yo = on.yoffset_enable ? v.yoffset : 0, ys = on.yscale_enable ? v.yscale : 1;
         const float zo = on.zoffset_enable ? v.zoffset : 0, zs = on.zscale_enable ? v.zscale : 1;
-        const bool up = ys < 0; // as the Switch's own
-        if (!up) order.y = DkSwizzle_NegativeY;
+        if (ys >= 0) order.y = DkSwizzle_NegativeY;
         const bool symmetric = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
         vp = {xo - std::abs(xs), yo - std::abs(ys), std::abs(xs) * 2, std::abs(ys) * 2, zo, zo + zs};
         clamp = !regs.clipper_control.ZclipEnable() || symmetric;
-        turned = !up;
     }
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
-    return turned;
 }
 void SetScissor(const Regs& regs, uint32_t width, uint32_t height) {
     int left = 0, top = 0, right = int(width), bottom = int(height);
@@ -723,7 +718,7 @@ void SetScissor(const Regs& regs, uint32_t width, uint32_t height) {
     const DkScissor scissor = {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
     dkCmdBufSetScissors(cmd, 0, &scissor, 1);
 }
-void SetState(const Regs& regs, const uint32_t count, Target* const* color, bool depth, bool turned, bool clamp) {
+void SetState(const Regs& regs, const uint32_t count, Target* const* color, bool depth, bool clamp) {
     DkColorState cs;
     DkColorWriteState cw;
     DkBlendState blend[MostTargets];
@@ -763,7 +758,7 @@ void SetState(const Regs& regs, const uint32_t count, Target* const* color, bool
     const auto& pc = regs.polygon_control;
     rs.cullMode = regs.primitive_type == AmdGpu::PrimitiveType::RectList ? DkFace_None
                   : pc.cull_front && pc.cull_back ? DkFace_FrontAndBack : pc.cull_front ? DkFace_Front : pc.cull_back ? DkFace_Back : DkFace_None;
-    rs.frontFace = (pc.front_face == AmdGpu::FrontFace::Clockwise) != turned ? DkFrontFace_CW : DkFrontFace_CCW;
+    rs.frontFace = pc.front_face == AmdGpu::FrontFace::Clockwise ? DkFrontFace_CW : DkFrontFace_CCW;
     rs.depthClampEnable = clamp;
     dkCmdBufBindRasterizerState(cmd, &rs);
 }
@@ -1104,9 +1099,9 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, shader_count);
 
     bool clamp;
-    const bool turned = SetViewport(regs, clamp);
+    SetViewport(regs, clamp);
     SetScissor(regs, width, height);
-    SetState(regs, count, color, depth, turned, clamp);
+    SetState(regs, count, color, depth, clamp);
 
     /* The first vertex and the first instance (shadPS4's GetDrawOffsets) */
     uint32_t first_vertex = regs.index_offset, first_instance = 0;
