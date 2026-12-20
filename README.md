@@ -23,8 +23,7 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [ ] Jogo rodando no PC, como referência
 - [x] Tradução do código do jogo para C
 - [x] Esse código compilado para o Switch
-- [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC com um programa feito para isso
-- [ ] O mesmo teste no console
+- [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC e no console com um programa feito para isso
 - [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
