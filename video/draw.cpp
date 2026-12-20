@@ -135,15 +135,20 @@ struct Slot {
     std::vector<Place> dead;         // images and descriptors that the commands may still be using
     std::vector<uint32_t> dead_descriptors;
     std::vector<DkMemBlock> extra;   // for what did not fit
+    struct Back { uint64_t address; uint32_t width, height, bytes; AmdGpu::TileMode mode; const uint8_t* from; };
+    std::vector<Back> backs;         // surfaces that go to the program's memory when all is drawn
 };
 Slot slots[Slots];
 uint32_t slot, ring_used;
 uint64_t frame = 1;
 std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ring already
 
+void GiveBack(const Slot::Back& back);
 void Begin() {
     Slot& s = slots[slot];
     if (s.used) dkFenceWait(&s.fence, -1);
+    for (const auto& back : s.backs) GiveBack(back);
+    s.backs.clear();
     s.used = false;
     for (const Place& place : s.dead) Give(place);
     free_descriptors.insert(free_descriptors.end(), s.dead_descriptors.begin(), s.dead_descriptors.end());
@@ -311,6 +316,7 @@ DkImageFormat FormatOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { // DkImag
     case DF::Format32_32: return DkImageFormat_RG32_Float;
     case DF::Format32_32_32_32: return DkImageFormat_RGBA32_Float;
     case DF::Format2_10_10_10: return DkImageFormat_RGB10A2_Unorm;
+    case DF::Format4_4_4_4: return DkImageFormat_RGBA4_Unorm;
     case DF::Format10_11_11:
     case DF::Format11_11_10: return DkImageFormat_RG11B10_Float;
     case DF::FormatBc1: return linear ? DkImageFormat_RGBA_BC1 : DkImageFormat_RGBA_BC1_sRGB;
@@ -355,6 +361,7 @@ constexpr uint32_t Few = 64, Many = 4096;
 struct Shape { uint32_t bytes; bool whole; bool operator==(const Shape&) const = default; };
 Shape ShapeOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { return {AmdGpu::NumBitsPerBlock(d) / 8, FormatOf(d, n) != DkImageFormat_R32_Float && n == AmdGpu::NumberFormat::Uint}; }
 constexpr Shape FourBytes = {4, false};
+constexpr uint64_t MostReturned = 1 << 20; // of a surface that goes back to the program's memory
 struct Target {
     DkImage image;
     Place place;
@@ -362,6 +369,10 @@ struct Target {
     DkImageFormat format = DkImageFormat_None;
     Shape shape = FourBytes;
     uint64_t draws = 0;
+    bool returns = false;               // the program's processor reads it
+    uint64_t returned = 0;              // the last draw that went back
+    AmdGpu::TileMode mode{};
+    uint32_t seen[2] = {};              // two of the pixels that went back, for the photo
     uint64_t last = 0, copied = ~0ull; // the last draw on it, and the one that the cut has
     uint64_t bytes = 0, sum = 0, checked = 0; // in the program's memory, to notice that something else is there now
     std::unordered_map<uint64_t, uint32_t> descriptors; // by format and order of the colors
@@ -395,6 +406,8 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     }
     ++stats.targets;
     t.bytes = uint64_t(width) * height * shape.bytes;
+    t.returns = !depth && t.bytes <= MostReturned && video_returns(address);
+    t.returned = 0;
     t.sum = Readable(address, t.bytes) ? Sample(address, t.bytes, Few) : 0;
     DkImageView view; // the program may use it before it clears it
     dkImageViewDefaults(&view, &t.image);
@@ -430,6 +443,35 @@ Target& Cut(Target& t, uint32_t width, uint32_t height) {
         ++stats.cuts;
     }
     return *t.cut;
+}
+/* The program measures how bright the image is in a small surface, and its processor reads it: nothing there means darkness,
+ * and the light grows without an end. SpartanPort and OlympusPort, by KaueSantosOFC, found the same in their games. */
+void AskBack() { // at the end of a frame
+    bool first = true;
+    for (auto& [address, t] : targets) {
+        if (!t.returns || !t.place.chunk || t.returned == t.last) continue;
+        const Room room = Reserve(uint32_t(t.bytes));
+        if (!room.cpu) return;
+        if (std::exchange(first, false)) dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        DkImageView view;
+        dkImageViewDefaults(&view, &t.image);
+        const DkImageRect all = {0, 0, 0, t.width, t.height, 1};
+        const DkCopyBuf out = {room.gpu, 0, 0};
+        dkCmdBufCopyImageToBuffer(cmd, &view, &all, &out, 0);
+        slots[slot].backs.push_back({address, t.width, t.height, t.shape.bytes, t.mode, static_cast<const uint8_t*>(room.cpu)});
+        if (!t.returned) Say("superfície devolvida ao jogo: %#llx, %ux%u, organização %u", (unsigned long long)address, t.width, t.height, uint32_t(t.mode));
+        t.returned = t.last;
+    }
+}
+void GiveBack(const Slot::Back& back) { // when the video card is done with it
+    const auto found = targets.find(back.address);
+    if (found == targets.end() || found->second.width != back.width || found->second.height != back.height || !found->second.returns) return;
+    Target& t = found->second;
+    const std::vector<uint8_t> rows(back.from, back.from + t.bytes); // slow memory: only once
+    if (!Video::Store(back.address, back.mode, back.bytes * 8, back.width, back.height, 0, back.width, back.height, rows.data())) return;
+    t.sum = Readable(back.address, t.bytes) ? Sample(back.address, t.bytes, Few) : 0; // it is still the same surface
+    for (uint32_t i = 0; i < 2 && back.bytes == 4 && back.height > 4; ++i) memcpy(&t.seen[i], &rows[(size_t(i) * 4 * back.width + i * 4) * 4], 4);
+    ++stats.returned;
 }
 bool TakeClear(uint64_t address) { // the table is known from now on
     const auto found = metas.find(address);
@@ -807,17 +849,25 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
         static const uint32_t zero[4] = {};
         DkGpuAddr at = 0;
         uint32_t bytes = 0;
+        const void* from = zero;
         if (b.buffer_type == Shader::BufferType::Flatbuf) {
             bytes = uint32_t(info.FlatUserData().size() * 4);
-            if (bytes) at = Push(info.FlatUserData().data(), bytes);
+            if (bytes) at = Push(from = info.FlatUserData().data(), bytes);
         } else if (!b.IsSpecial()) {
             const auto sharp = b.GetSharp(info);
             bytes = std::min<uint32_t>(sharp.GetSize(), MostBuffer);
-            if (Readable(sharp.base_address, bytes)) at = PushShared(sharp.base_address, bytes);
+            if (Readable(sharp.base_address, bytes)) { at = PushShared(sharp.base_address, bytes); from = reinterpret_cast<const void*>(uintptr_t(sharp.base_address)); }
             else bytes = 0;
         }
-        if (!bytes) { at = Push(zero, sizeof zero); bytes = sizeof zero; }
+        if (!bytes) { at = Push(from = zero, sizeof zero); bytes = sizeof zero; }
         dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
+        if (tracing && stage == DkStage_Fragment && regs.primitive_type == AmdGpu::PrimitiveType::RectList && bytes >= 4) { // the whole screen at once
+            const uint32_t count = std::min(bytes / 4, 16u);
+            float numbers[16];
+            memcpy(numbers, from, count * 4);
+            Trace(" | números %u (%u):", i, bytes);
+            for (uint32_t n = 0; n < count; ++n) Trace(" %.4g", double(numbers[n]));
+        }
     }
     const uint32_t index = stage == DkStage_Vertex ? 0 : 1;
     const DkGpuAddr numbers = dkMemBlockGetGpuAddr(constant_memory) + index * 512, first = numbers + 256;
@@ -1073,7 +1123,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
             const auto& c = regs.color_buffers[i];
             if (!c || !c.Address() || !regs.color_target_mask.GetMask(i)) continue;
             color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), ShapeOf(c.GetDataFmt(), c.GetNumberFmt()), false);
-            if (color[i]) { count = i + 1; smallest(color[i]); }
+            if (color[i]) { count = i + 1; smallest(color[i]); color[i]->mode = c.GetTileMode(); }
         }
     if (regs.depth_buffer.DepthValid() && regs.depth_control.depth_enable) {
         const auto& d = regs.depth_buffer;
@@ -1230,7 +1280,7 @@ static uint32_t* photo;
 extern "C" void video_photo(uint32_t* pixels) { photo = pixels; trace.clear(); trace_count = 0; tracing = false; }
 /* The image, what each surface has, and what was asked in the frame */
 static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
-    static const auto tell = [](const char* format, auto... values) { char text[900]; snprintf(text, sizeof text, format, values...); if (say) say(text); };
+    static const auto tell = [](const char* format, auto... values) { char text[1800]; snprintf(text, sizeof text, format, values...); if (say) say(text); };
     DkImage image;
     Place place;
     if (MakeImage(image, place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ScreenWidth, ScreenHeight, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
@@ -1241,6 +1291,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     tell("foto do quadro %llu: a tela mostra %#llx, %ux%u%s", (unsigned long long)frame, (unsigned long long)address, width, height, surface ? "" : ", onde nada foi desenhado");
     for (auto& [where, t] : targets) {
         if (!t.place.chunk || !t.draws) continue;
+        if (t.returned) tell("superfície %#llx: devolvida ao jogo; o primeiro ponto é %08x e um do meio %08x", (unsigned long long)where, t.seen[0], t.seen[1]);
         if (t.format == DkImageFormat_ZF32 || !(t.shape == FourBytes)) { tell("superfície %#llx: %ux%u, formato %d, %llu desenhos", (unsigned long long)where, t.width, t.height, int(t.format), (unsigned long long)t.draws); continue; }
         Look(t.image, t.width, t.height, [&](const uint8_t* bytes, uint32_t) {
             uint64_t sum[4] = {}, lit = 0, count = 0;
@@ -1269,6 +1320,7 @@ extern "C" void video_written(void) { shared.clear(); }
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const auto found = targets.find(address);
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && found->second.format != DkImageFormat_ZF32;
+    AskBack();
     if (swapchain) {
         const int at = dkQueueAcquireImage(queue, swapchain);
         Show(swap_images[at], good ? &found->second : nullptr, width, height, bgra);
@@ -1314,7 +1366,7 @@ extern "C" void video_stop(void) {
     dkQueueDestroy(queue);
     dkCmdBufDestroy(cmd);
     for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
-    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
+    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
     for (DkMemBlock block : {code_memory, table_memory, constant_memory}) dkMemBlockDestroy(block);
     dkDeviceDestroy(device);
     chunks.clear();

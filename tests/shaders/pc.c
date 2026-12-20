@@ -29,6 +29,7 @@ int main(int count, char **arguments) {
         {"local_size_x = 64", "buffer", "binding = 1"}, {"local_size_x = 64", "if (", "for (;;)"}, {"shared uint", "barrier();"},
         {"gl_Position", "layout(location = 0) in", "layout(location = 1) in", "layout(location = 1) out"},
         {"layout(location = 0) in", "layout(location = 0) out"}, {"texture(tex0", "\n    {\n        discard;\n    }\n", "layout(location = 1) in"},
+        {"log2(", "exp2(", "sqrt("},
     };
     void *memory = NULL;
     for (uintptr_t at = 1ull << 36; !memory && at < 1ull << 40; at += 1 << 26) memory = VirtualAlloc((void *)at, TEST_MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);

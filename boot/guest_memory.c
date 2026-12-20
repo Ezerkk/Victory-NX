@@ -16,10 +16,12 @@
 #define FLEXIBLE_SIZE MIB(448)
 #define PAGE UINT64_C(0x4000)
 #define ALIGNED_TO MIB(64) /* the ranges themselves: no piece can ask for more */
+enum { VIDEO_ONLY = 3 }; /* the type of direct memory that the processor reads without a cache */
 enum { FIXED = 0x10, ANONYMOUS = 0x1000, PROTECTIONS = 0x37 };
 
 typedef struct { const char *name; uint64_t size, taken, most; uint8_t *base; uint64_t *used; /* a bit for each page */ } Range;
 static uint64_t direct_used[DIRECT_SIZE / PAGE / 64], flexible_used[FLEXIBLE_SIZE / PAGE / 64];
+static uint64_t direct_video[DIRECT_SIZE / PAGE / 64]; /* pages that only the video card reads well */
 static Range direct = {"direta", DIRECT_SIZE, 0, 0, NULL, direct_used};
 static Range flexible = {"flexível", FLEXIBLE_SIZE, 0, 0, NULL, flexible_used};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -69,6 +71,10 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size, uin
     if (!out || low < 0 || high < 0 || !size || size % PAGE || !good_alignment(alignment) || type < 0 || type > 10) return INVALID;
     pthread_mutex_lock(&lock);
     const uint64_t start = take(&direct, (uint64_t)low, (uint64_t)high < DIRECT_SIZE ? (uint64_t)high : DIRECT_SIZE, size, alignment);
+    for (uint64_t page = start / PAGE; start != UINT64_MAX && page < (start + size) / PAGE; ++page) {
+        const uint64_t bit = UINT64_C(1) << page % 64;
+        direct_video[page / 64] = type == VIDEO_ONLY ? direct_video[page / 64] | bit : direct_video[page / 64] & ~bit;
+    }
     pthread_mutex_unlock(&lock);
     printf("memória direta: %" PRIu64 " KiB, tipo %d, %s\n", size >> 10, type, start == UINT64_MAX ? "não coube" : "ok");
     if (start == UINT64_MAX) return NO_SPACE;
@@ -157,6 +163,14 @@ bool guest_memory_has(const void *start, size_t size) {
     }
     pthread_mutex_unlock(&lock);
     return result;
+}
+bool guest_memory_cached(const void *at) {
+    if (!guest_memory_has(at, 1)) return false;
+    const uint64_t page = ((uintptr_t)at - (uintptr_t)direct.base) / PAGE;
+    pthread_mutex_lock(&lock);
+    const bool video = direct.base && page < DIRECT_SIZE / PAGE && direct_video[page / 64] >> page % 64 & 1;
+    pthread_mutex_unlock(&lock);
+    return !video;
 }
 void guest_memory_report(void) {
     printf("memória usada de verdade: %zu MiB\n", host_used() >> 20);

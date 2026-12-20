@@ -153,7 +153,53 @@ uint32_t MacroTiledAddr(const Tiling& t, uint32_t x, uint32_t y, uint32_t slice,
            (rest << (PipeInterleaveBits + t.num_pipe_bits + t.num_bank_bits));
 }
 
+Tiling TilingOf(AmdGpu::TileMode mode, uint32_t bits, uint32_t swizzle) {
+    Tiling t{};
+    t.array_mode = AmdGpu::GetArrayMode(mode);
+    t.bpp = bits;
+    t.micro_mode = uint32_t(AmdGpu::GetMicroTileMode(mode));
+    t.thickness = AmdGpu::GetMicroTileThickness(t.array_mode);
+    t.macro = AmdGpu::IsMacroTiled(t.array_mode);
+    if (t.macro) {
+        const auto mtm = AmdGpu::CalculateMacrotileMode(mode, bits, 1);
+        t.pipe_config = uint32_t(AmdGpu::GetPipeConfig(mode));
+        t.bank_width = AmdGpu::GetBankWidth(mtm);
+        t.bank_height = AmdGpu::GetBankHeight(mtm);
+        t.num_banks = AmdGpu::GetNumBanks(mtm);
+        t.num_bank_bits = std::bit_width(t.num_banks) - 1;
+        t.tile_split = AmdGpu::CalculateTileSplit(mode, t.array_mode, AmdGpu::MicroTileMode(t.micro_mode), bits);
+        t.aspect = AmdGpu::GetMacrotileAspect(mtm);
+        t.num_pipes = AmdGpu::GetPipeCount(AmdGpu::PipeConfig(t.pipe_config));
+        t.num_pipe_bits = std::bit_width(t.num_pipes) - 1;
+        t.bank_swizzle = swizzle;
+    }
+    return t;
+}
+
 } // namespace
+
+bool Store(uint64_t address, AmdGpu::TileMode mode, uint32_t bits, uint32_t pitch, uint32_t height, uint32_t swizzle, uint32_t columns, uint32_t lines, const uint8_t* rows) {
+    const ArrayMode array = AmdGpu::GetArrayMode(mode);
+    const bool linear = array == ArrayMode::ArrayLinearAligned || array == ArrayMode::ArrayLinearGeneral;
+    const uint32_t bytes = bits / 8;
+    if (!bytes || columns > pitch || lines > height) return false;
+    const Tiling t = linear ? Tiling{} : TilingOf(mode, bits, swizzle);
+    uint64_t size = uint64_t(pitch) * height * bytes;
+    if (!linear) {
+        std::tuple<uint32_t, uint32_t, size_t> sizes;
+        if (t.macro) sizes = VideoCore::ImageSizeMacroTiled(pitch, height, t.thickness, bits, 1, mode, 0, false);
+        else sizes = VideoCore::ImageSizeMicroTiled(pitch, height, t.thickness, bits, 1);
+        pitch = std::get<0>(sizes), height = std::get<1>(sizes), size = std::get<2>(sizes);
+    }
+    if (!shader_can_read(address, size)) return false;
+    uint8_t* to = reinterpret_cast<uint8_t*>(uintptr_t(address));
+    for (uint32_t y = 0; y < lines; ++y, rows += size_t(columns) * bytes) {
+        if (linear) { std::memcpy(to + uint64_t(y) * pitch * bytes, rows, size_t(columns) * bytes); continue; }
+        for (uint32_t x = 0; x < columns; ++x)
+            std::memcpy(to + (t.macro ? MacroTiledAddr(t, x, y, 0, pitch, height) : MicroTiledAddr(t, x, y, 0, pitch, height)), rows + size_t(x) * bytes, bytes);
+    }
+    return true;
+}
 
 bool Decode(const AmdGpu::Image& image, bool layered, uint32_t max_dim, Decoded& out) {
     const DataFormat dfmt = image.GetDataFmt();
@@ -209,25 +255,7 @@ bool Decode(const AmdGpu::Image& image, bool layered, uint32_t max_dim, Decoded&
     out.slices = volume ? std::max(depth >> first, 1u) : layers;
     if (std::max(out.width, out.height) > LargestSide) return false;
 
-    Tiling t{};
-    t.bpp = bits;
-    t.micro_mode = uint32_t(AmdGpu::GetMicroTileMode(tile_mode));
-    t.thickness = thickness;
-    t.macro = AmdGpu::IsMacroTiled(array_mode);
-    t.array_mode = array_mode;
-    if (t.macro) {
-        const auto mtm = AmdGpu::CalculateMacrotileMode(tile_mode, bits, 1);
-        t.pipe_config = uint32_t(AmdGpu::GetPipeConfig(tile_mode));
-        t.bank_width = AmdGpu::GetBankWidth(mtm);
-        t.bank_height = AmdGpu::GetBankHeight(mtm);
-        t.num_banks = AmdGpu::GetNumBanks(mtm);
-        t.num_bank_bits = std::bit_width(t.num_banks) - 1;
-        t.tile_split = AmdGpu::CalculateTileSplit(tile_mode, array_mode, AmdGpu::MicroTileMode(t.micro_mode), bits);
-        t.aspect = AmdGpu::GetMacrotileAspect(mtm);
-        t.num_pipes = AmdGpu::GetPipeCount(AmdGpu::PipeConfig(t.pipe_config));
-        t.num_pipe_bits = std::bit_width(t.num_pipes) - 1;
-        t.bank_swizzle = image.GetBankSwizzle();
-    }
+    const Tiling t = TilingOf(tile_mode, bits, image.GetBankSwizzle());
     const bool linear = array_mode == ArrayMode::ArrayLinearAligned;
     const uint32_t elem = bits / 8;
     out.dfmt = dfmt;
@@ -277,4 +305,9 @@ extern "C" size_t texture_level(const uint32_t words[8], unsigned level, void* t
     const auto& data = image.data[level];
     if (data.size() <= size) std::memcpy(to, data.data(), data.size());
     return data.size();
+}
+extern "C" int texture_store(const uint32_t words[8], const void* rows) {
+    const auto& image = *reinterpret_cast<const AmdGpu::Image*>(words);
+    return Video::Store(image.Address(), image.GetTileMode(), AmdGpu::NumBitsPerBlock(image.GetDataFmt()), image.Pitch(), uint32_t(image.height) + 1, image.GetBankSwizzle(),
+                        uint32_t(image.width) + 1, uint32_t(image.height) + 1, static_cast<const uint8_t*>(rows));
 }

@@ -60,5 +60,6 @@ bool guest_thread_start(const char *name, uint64_t (*work)(X64Ctx *ctx, void *ar
 X64Ctx *guest_context(void); /* of the thread that calls, or NULL */
 void guest_thread_report(void (*describe)(const X64Ctx *ctx));
 bool guest_memory_has(const void *start, size_t size); /* it is all of the program */
+bool guest_memory_cached(const void *at); /* the program asked for memory there that its processor reads well */
 void guest_memory_report(void);
 #endif

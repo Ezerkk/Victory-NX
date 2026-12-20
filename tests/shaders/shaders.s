@@ -22,7 +22,7 @@
 .endm
 
 base:
-    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base
+    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base
 
 # sums: out[i] = a few kinds of arithmetic of in[i]. s[0:3] in, s[4:7] out, s8 the group; groups of 64.
 begin sums
@@ -161,3 +161,35 @@ begin picture
     v_cvt_pkrtz_f16_f32 v6, v6, v7
     exp mrt0 v4, v4, v6, v6 done compr vm
 finish picture, 0, 6
+
+# light: how a game corrects the brightness: (texture * a) to the power of b, over c; and the square root of the alpha.
+# s[0:7] texture, s[8:11] sampler, s[12:15] the constants, s16 M0
+begin light
+    s_mov_b32 m0, s16
+    s_wqm_b64 exec, exec
+    s_buffer_load_dwordx4 s[20:23], s[12:15], 0
+    v_interp_p1_f32 v2, v0, attr1.x
+    v_interp_p2_f32 v2, v1, attr1.x
+    v_interp_p1_f32 v3, v0, attr1.y
+    v_interp_p2_f32 v3, v1, attr1.y
+    image_sample v[4:7], v[2:3], s[0:7], s[8:11] dmask:0xf
+    s_waitcnt 0
+    v_rcp_f32 v8, s22
+    v_mul_f32 v4, s20, v4
+    v_mul_f32 v5, s20, v5
+    v_mul_f32 v6, s20, v6
+    v_log_f32 v4, v4
+    v_log_f32 v5, v5
+    v_log_f32 v6, v6
+    v_mul_legacy_f32 v4, s21, v4
+    v_mul_legacy_f32 v5, s21, v5
+    v_mul_legacy_f32 v6, s21, v6
+    v_exp_f32 v4, v4
+    v_exp_f32 v5, v5
+    v_exp_f32 v6, v6
+    v_mul_f32 v4, v4, v8
+    v_mul_f32 v5, v5, v8
+    v_mul_f32 v6, v6, v8
+    v_sqrt_f32 v7, v7
+    exp mrt0 v4, v5, v6, v7 done vm
+finish light, 0, 7

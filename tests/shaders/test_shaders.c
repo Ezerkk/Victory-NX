@@ -69,20 +69,21 @@ static void fill(int which) {
         registers[0xa1b1] = 1 << 1; /* two parameters */
         registers[0xa1c3] = 4;      /* the position has four numbers */
     } else {
-        const int picture = !strcmp(shader->name, "picture");
+        const int light = !strcmp(shader->name, "light"), picture = light || !strcmp(shader->name, "picture");
         const uint64_t image = ((uintptr_t)base + AT_PICTURE) >> 8;
         if (picture) { /* 16x16, RGBA of 8 bits, linear; the sampler repeats and smooths */
             const uint32_t words[12] = {(uint32_t)image, (uint32_t)(image >> 32) | 10 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 8 << 20 | 9u << 28,
                                         15 << 13, 0, 0, 0, 0, 0xfff000, 5 << 20, 0};
             memcpy(data, words, sizeof words);
+            if (light) buffer(data + 12, (uintptr_t)base + TEST_LIGHT, 16, 1, 14, 7);
         }
-        set(PS, 4, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32), SIZES | VGPRS | SGPRS, (picture ? 12 : 0) << 1});
+        set(PS, 4, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32), SIZES | VGPRS | SGPRS, (light ? 16 : picture ? 12 : 0) << 1});
         set(PS + 4, 16, data);
         registers[0xa191] = 0;
         registers[0xa192] = 1;
         registers[0xa1b3] = registers[0xa1b4] = 1 << 1; /* where in the triangle, from the center of the pixel */
         registers[0xa1b6] = picture ? 2 : 1;
-        registers[0xa1c5] = picture ? 4 : 9; /* what it writes: four halves, or four floats */
+        registers[0xa1c5] = picture && !light ? 4 : 9; /* what it writes: four halves, or four floats */
         registers[0xa08e] = registers[0xa08f] = 15;
         registers[0xa318] = (uint32_t)(((uintptr_t)base + AT_PICTURE) >> 8);
         registers[0xa31c] = 10 << 2; /* RGBA of 8 bits */

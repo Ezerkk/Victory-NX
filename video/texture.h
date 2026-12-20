@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 #include "video_core/amdgpu/pixel_format.h"
+#include "video_core/amdgpu/tiling.h"
 
 namespace AmdGpu {
 struct Image;
@@ -27,5 +28,8 @@ struct Decoded {
 // layered: every slice, and not only the first. The levels with a side above max_dim are left out, if there are smaller ones.
 // False: an unknown organization, or memory that is not there.
 bool Decode(const AmdGpu::Image& image, bool layered, uint32_t max_dim, Decoded& out);
+
+// Rows of pixels to where the PS4 would have them. bits: of a pixel.
+bool Store(uint64_t address, AmdGpu::TileMode mode, uint32_t bits, uint32_t pitch, uint32_t height, uint32_t swizzle, uint32_t columns, uint32_t lines, const uint8_t* rows);
 
 } // namespace Video

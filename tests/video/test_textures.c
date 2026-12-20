@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MEMORY = 8 << 20, RGBA8 = 10, R8 = 1, RG16 = 5, BC1 = 35, BC3 = 37, LINEAR = 8, SCREEN_2D = 10, THIN_1D = 13, THIN_2D = 14 };
+enum { MEMORY = 8 << 20, RGBA8 = 10, R8 = 1, RG16 = 5, RGBA4 = 19, BC1 = 35, BC3 = 37, LINEAR = 8, SCREEN_2D = 10, THIN_1D = 13, THIN_2D = 14 };
 static uint8_t *memory, *rows;
 
 int shader_can_read(uint64_t address, uint64_t size) {
@@ -79,6 +79,33 @@ static int test_large_tiles(int organization, uint32_t width, uint32_t height) {
         }
     return 0;
 }
+/* What is put back is where it was, and nothing else changes */
+static int test_back(int format, uint32_t size, int organization, uint32_t width, uint32_t height, uint32_t pitch) {
+    uint32_t t[8];
+    number(size);
+    describe(t, format, organization, width, height, pitch, 1);
+    const size_t bytes = texture_level(t, 0, rows, MEMORY);
+    CHECK_EQ(bytes, width * height * size);
+    uint8_t *before = malloc(MEMORY);
+    CHECK(before);
+    memcpy(before, memory, MEMORY);
+    for (uint32_t i = 0; i < width * height; ++i) { /* out of its place, and then back */
+        uint32_t place = got(i, size);
+        if (size > 2) memset(memory + (size_t)place * size, 0xee, size);
+    }
+    CHECK(texture_store(t, rows));
+    const bool same = !memcmp(before, memory, MEMORY);
+    free(before);
+    CHECK(same);
+    memset(rows, 0x55, bytes);
+    CHECK(texture_store(t, rows));
+    memset(rows, 0, bytes);
+    CHECK_EQ(texture_level(t, 0, rows, MEMORY), bytes);
+    for (size_t i = 0; i < bytes; ++i) CHECK_EQ(rows[i], 0x55);
+    describe(t, format, organization, 4096, 4096, 4096, 1); /* does not fit */
+    CHECK(size < 4 || !texture_store(t, rows));
+    return 0;
+}
 static int test_rows(void) {
     uint32_t t[8];
     number(4);
@@ -101,7 +128,9 @@ int main(void) {
     if (test_rows() || test_small_tiles(RGBA8, 4, 1, 200, 60, 1) || test_small_tiles(RGBA8, 4, 1, 128, 64, 8) ||
         test_small_tiles(R8, 1, 1, 64, 64, 7) || test_small_tiles(RG16, 4, 1, 24, 40, 1) || test_small_tiles(BC1, 8, 4, 256, 128, 9) ||
         test_small_tiles(BC3, 16, 4, 128, 128, 8) || test_large_tiles(THIN_2D, 256, 256) || test_large_tiles(THIN_2D, 512, 128) ||
-        test_large_tiles(SCREEN_2D, 1280, 768)) return 1;
+        test_large_tiles(SCREEN_2D, 1280, 768) || test_back(RGBA8, 4, THIN_1D, 128, 64, 128) ||
+        test_back(RGBA8, 4, THIN_2D, 128, 64, 128) || test_back(RGBA8, 4, SCREEN_2D, 256, 128, 256) || test_back(RGBA8, 4, LINEAR, 100, 64, 128) ||
+        test_back(RG16, 4, THIN_1D, 24, 40, 24) || test_back(RGBA4, 2, THIN_1D, 32, 32, 32)) return 1;
     puts("texturas: ok");
     return 0;
 }

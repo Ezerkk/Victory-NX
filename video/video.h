@@ -11,6 +11,9 @@ extern "C" {
  * 0 if it cannot be read, and writes nothing if it does not fit. shader_can_read (shaders.h) says where memory is. */
 size_t texture_level(const uint32_t words[8], unsigned level, void *to, size_t size);
 
+/* The other way, for one level and one slice: 0 if the organization is unknown or the memory is not there */
+int texture_store(const uint32_t words[8], const void *rows);
+
 /* ---- Drawing, only on the Switch (draw.cpp). One thread at a time ---- */
 enum { VIDEO_SHADERS = 1 }; /* changes when the modules kept in the card are no longer good */
 typedef struct {
@@ -18,9 +21,12 @@ typedef struct {
     uint64_t indices;                      /* where the first one is */
 } VideoDraw;
 typedef struct {
-    uint64_t draws, drawn, dispatches, skipped, clears, feedback, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
+    uint64_t draws, drawn, dispatches, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
     unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
 } VideoStats;
+/* From who uses it: does the program's processor read what is drawn here? Small surfaces there go back to its memory, as the
+ * PS4 writes them, one frame later. */
+int video_returns(uint64_t address);
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));
 void video_window(void *window); /* a NWindow, where video_present shows. NULL: nowhere, as at the start */

@@ -6,6 +6,7 @@
 #include "video.h"
 #include <dirent.h>
 #include <malloc.h>
+#include <math.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -15,7 +16,7 @@
 #include <sys/stat.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
-enum { SIDE = 64, PLAIN = 4, PICTURE = 5, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
+enum { SIDE = 64, PLAIN = 4, PICTURE = 5, LIGHT = 6, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
 enum { TRIANGLES = 4, FAN = 5, STRIP = 6, RECTANGLES = 17, QUADS = 19 };
 static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
@@ -255,7 +256,45 @@ static void test_screen(void) {
             fail("tela: ponto %d = %08x, esperado ff0080ff", i, (unsigned)seen[i]);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides, test_screen};
+/* The brightness as a game corrects it, from a texture of 8 bits and from one of 4, on a surface that goes back to the
+ * memory, in the tiles of the PS4 */
+int video_returns(uint64_t address) { return address >= (uintptr_t)memory && address < (uintptr_t)memory + TEST_MEMORY; }
+static void test_light(void) {
+    static uint8_t back[sizeof pixels];
+    const uint64_t to = (uintptr_t)memory + TEST_FREE, small = (uintptr_t)memory + TEST_FREE + 0x5000;
+    const uint32_t surface[8] = {(uint32_t)(to >> 8), (uint32_t)(to >> 40) | 10 << 20, (SIDE - 1) | (SIDE - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, (SIDE - 1) << 13};
+    const uint32_t four_bits[8] = {(uint32_t)(small >> 8), (uint32_t)(small >> 40) | 19 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, 15 << 13};
+    for (int pass = 0; pass < 2; ++pass) {
+        uint16_t colors[256];
+        for (int i = 0; i < 256; ++i) {
+            memset(memory + TEST_PICTURE + 4 * i, i, 4);
+            colors[i] = (uint16_t)((i & 15) | (i >> 4) << 4 | (15 - (i & 15)) << 8 | 15 << 12);
+        }
+        if (pass && !texture_store(four_bits, colors)) fail("textura de 4 bits: não coube");
+        begin(LIGHT, 0, RECTANGLES);
+        r[0xa318] = surface[0];
+        r[0xa31d] = 13;
+        if (pass) memcpy(r + TEST_PIXEL_DATA, four_bits, 20);
+        r[TEST_PIXEL_DATA + 10] = 0;
+        memcpy(memory + TEST_LIGHT, pass ? (const float[]){1, 1, 1} : (const float[]){2, 0.5f, 2}, 12);
+        picture_corners(SIDE / 16, SIDE / 16);
+        draw(3);
+        if (video_read(to, pixels, sizeof pixels) != sizeof pixels) fail("brilho: nada foi desenhado; %s", said);
+        for (int y = 0; y < SIDE; ++y)
+            for (int x = 0; x < SIDE; ++x) {
+                const int i = (y & 15) * 16 + (x & 15);
+                const uint8_t c = (uint8_t)(sqrtf(2 * (float)i / 255) / 2 * 255 + 0.5f), a = (uint8_t)(sqrtf((float)i / 255) * 255 + 0.5f);
+                same(pass ? "textura de 4 bits" : "brilho", x, y, pass ? (const uint8_t[]){(uint8_t)((x & 15) * 17), (uint8_t)((y & 15) * 17), (uint8_t)((15 - (x & 15)) * 17), 255}
+                                                                       : (const uint8_t[]){c, c, c, a});
+            }
+        quiet = true; /* it tells the first time */
+        for (int i = 0; i < 3; ++i) video_present(FIRST, SIDE, SIDE, 0);
+        quiet = false;
+        if (texture_level(surface, 0, back, sizeof back) != sizeof back || memcmp(back, pixels, sizeof back)) fail("superfície devolvida: não é o que foi desenhado (%02x%02x%02x%02x)", back[0], back[1], back[2], back[3]);
+    }
+}
+
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_surface, test_clear, test_sides, test_screen, test_light};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -306,6 +345,6 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("8 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
+    test_note("9 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
     return 0;
 }
