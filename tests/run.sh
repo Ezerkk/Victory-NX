@@ -12,6 +12,7 @@ flags=(-std=c11 -O1 -g -Wall -Wextra -Werror)
 mkdir -p out/tests
 # Compilers outside MSYS2 cannot use its /tmp.
 TMP=$(cygpath -m "$PWD/out/tests" 2>/dev/null || echo "$PWD/out/tests"); export TMP TEMP=$TMP TMPDIR=$TMP
+! bash shaders/build.sh --check || bash shaders/build.sh pc # two of the next ones use it
 # The slowest one, at the same time as the others
 (if bash tests/recomp/build.sh --check; then bash tests/recomp/build.sh; else echo "tradutor: teste pulado"; fi) > out/tests/recomp.txt 2>&1 &
 recomp=$!

@@ -3,6 +3,7 @@
 # The translator of shaders: out/shaders/pc/libshaders.a and out/shaders/switch/libshaders.a. Only what changed.
 #
 # build.sh pc|switch
+# build.sh --check      is all that here?
 #
 # The sources are OlympusPort's, which has shadPS4's recompiler, SPIRV-Cross and what they need. They are not
 # copied here: external/OlympusPort, or ../referencias/OlympusPort, at the commit below.
@@ -11,6 +12,7 @@ cd -- "$(dirname -- "$0")/.."
 COMMIT=738638bb
 olympus=${OLYMPUSPORT_DIR:-external/OlympusPort}
 [[ -d $olympus/gpu ]] || olympus=../referencias/OlympusPort
+if [[ ${1:-} == --check ]]; then [[ -d $olympus/gpu ]]; exit; fi
 [[ -d $olympus/gpu ]] || { echo "falta o OlympusPort: git clone https://github.com/KaueSantosOFC/OlympusPort external/OlympusPort, e o commit $COMMIT"; exit 1; }
 [[ $(git -C "$olympus" rev-parse HEAD) == "$COMMIT"* ]] || { echo "OlympusPort em outro commit, e não $COMMIT"; exit 1; }
 where=${1:?pc ou switch}
@@ -80,6 +82,8 @@ bad=0
 for object in "${objects[@]}"; do [[ -f $object ]] || { echo "não compilou: $object"; bad=1; }; done
 [[ $bad == 0 ]] || grep -h "error" "$out"/*.txt | cut -c1-250 | sort | uniq -c | sort -rn | head -12
 [[ $bad == 0 ]] || exit 1
-rm -f "$out/libshaders.a"
-"$archiver" rcs "$out/libshaders.a" "${objects[@]}"
+if [[ $built != 0 || ! -f $out/libshaders.a ]]; then
+    rm -f "$out/libshaders.a"
+    "$archiver" rcs "$out/libshaders.a" "${objects[@]}"
+fi
 echo "tradutor de shaders ($where): $built de ${#objects[@]} arquivos compilados"

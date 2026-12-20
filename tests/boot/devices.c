@@ -50,6 +50,7 @@ static void write_shader(uint32_t *at) {
     for (int i = 0; i < 32; ++i) at[i] = 0xbf800000; /* S_NOP */
     at[0] = 0xbeeb03ff;
     at[1] = 9; /* the header is at (9 + 1) * 2 */
+    at[15] = 0xbf810000; /* S_ENDPGM */
     at[18] = 1u << 25; /* kind 0, in the first registers of the program */
     for (int i = 0; i < 7; ++i) at[20 + i] = header[i];
 }

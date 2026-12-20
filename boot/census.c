@@ -4,6 +4,9 @@
  * that comes after each shader follow video_core/amdgpu of shadPS4. */
 #include "devices.h"
 #include <pthread.h>
+#ifdef SHADERS
+#include "shaders.h"
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #define mkdir(path, mode) _mkdir(path)
@@ -92,6 +95,74 @@ static void resources(const Shader *s, const uint32_t *user) {
         for (int j = 0; j < TABLE_SIZE && guest_memory_has(table + 8 * j, 32); ++j) if (table[8 * j + 3] >> 31) texture(table + 8 * j);
     }
 }
+/* Each shader goes through the translator the first time that it comes with the same settings around it, with the registers
+ * and the memory of that moment. What comes out is NAME.glsl, beside the shader. */
+#ifdef SHADERS
+enum { MESSAGES = 32 };
+static struct { uint64_t count, failed, bytes, time, longest; } translated;
+static struct { char text[200], first[64]; unsigned count; } messages[MESSAGES];
+static unsigned message_count;
+static Set translations;
+static uint32_t registers[SHADER_REGISTERS];
+typedef struct { int stage; char *glsl, error[sizeof messages[0].text]; } Job;
+
+int shader_can_read(uint64_t address, uint64_t size) { return guest_memory_has((const void *)(uintptr_t)address, size); }
+static void work(void *argument) {
+    Job *job = argument;
+    job->glsl = shader_translate(registers, job->stage, job->error, sizeof job->error);
+}
+static void failed(const char *text, const char *name) {
+    ++translated.failed;
+    unsigned i = 0;
+    while (i < message_count && strcmp(messages[i].text, text)) ++i;
+    if (i == MESSAGES) return; /* the count of the failures still has it */
+    if (i == message_count) {
+        ++message_count;
+        snprintf(messages[i].text, sizeof messages[i].text, "%s", text);
+        snprintf(messages[i].first, sizeof messages[i].first, "%s", name);
+    }
+    ++messages[i].count;
+}
+static void translate(int stage, uint64_t hash, const uint32_t *r, const uint32_t *context, const uint32_t *uconfig) {
+    uint64_t state = 0;
+    if (context) { /* what goes out of the first stage and into the second one, and the formats of the surfaces */
+        for (int i = 0x191; i < 0x1c6; ++i) state = (state ^ context[i]) * 0x100000001b3;
+        for (int i = 0; i < 8; ++i) state = (state ^ (context[0x31c + 15 * i] & 0x1f7c)) * 0x100000001b3;
+        state = ((state ^ context[0x8e]) * 0x100000001b3 ^ context[0x204]) * 0x100000001b3 ^ context[0x207];
+    }
+    if (!see(&translations, (uint64_t)stage, hash, state, 0)) return;
+    memcpy(registers + 0x2c00, r, 0x400 * 4);
+    if (context) memcpy(registers + 0xa000, context, 0x400 * 4);
+    if (uconfig) memcpy(registers + 0xc000, uconfig, 0x400 * 4);
+    Job job = {.stage = stage == PS ? SHADER_PIXEL : stage == VS ? SHADER_VERTEX : SHADER_COMPUTE};
+    char name[64], path[600];
+    snprintf(name, sizeof name, "%s-%016llx-%08x", stage_names[stage], (unsigned long long)hash, (uint32_t)(state ^ state >> 32));
+    const uint64_t start = now_ns();
+    const bool whole = host_try(work, &job);
+    const uint64_t time = now_ns() - start;
+    ++translated.count;
+    translated.time += time;
+    if (time > translated.longest) translated.longest = time;
+    if (!whole || !job.glsl) { failed(whole ? job.error : "o tradutor quebrou", name); return; }
+    translated.bytes += strlen(job.glsl);
+    snprintf(path, sizeof path, "%s/%s.glsl", folder, name);
+    FILE *file = fopen(path, "wb");
+    if (file) { fputs(job.glsl, file); fclose(file); }
+    free(job.glsl);
+}
+static void translation_report(void) {
+    printf("medida: traduções de shaders: %llu, com erro: %llu, %llu bytes, %.1f ms cada, no máximo %.1f\n", (unsigned long long)translated.count,
+           (unsigned long long)translated.failed, (unsigned long long)translated.bytes,
+           translated.count ? (double)translated.time / 1e6 / (double)translated.count : 0, (double)translated.longest / 1e6);
+    for (unsigned i = 0; i < message_count; ++i) printf("  %u vezes, a primeira em %s: %s\n", messages[i].count, messages[i].first, messages[i].text);
+}
+#else
+static void translate(int stage, uint64_t hash, const uint32_t *r, const uint32_t *context, const uint32_t *uconfig) {
+    (void)stage, (void)hash, (void)r, (void)context, (void)uconfig;
+}
+static void translation_report(void) {}
+#endif
+
 static uint64_t shader(int stage, const uint32_t *r, uint32_t low, uint32_t user) {
     Shader s;
     if (!open_shader(((uint64_t)(r[low + 1] & 0xff) << 32 | r[low]) << 8, &s)) return 0;
@@ -114,9 +185,12 @@ void census_draw(const uint32_t *r, const uint32_t *context, const uint32_t *uco
     uint64_t last = 0;
     if (hull) { shader(LS, r, 0x148, 0x14c); shader(HS, r, 0x108, 0x10c); }
     if (geometry) { shader(ES, r, 0xc8, 0xcc); last = shader(GS, r, 0x88, 0x8c); }
-    last ^= shader(VS, r, 0x48, 0x4c);
+    const uint64_t vertex = shader(VS, r, 0x48, 0x4c);
+    last ^= vertex;
     const uint32_t mask = context[0x8e] & context[0x8f];
     const uint64_t pixel = r[8] || r[9] ? shader(PS, r, 8, 12) : 0;
+    if (vertex && !hull && !geometry) translate(VS, vertex, r, context, uconfig);
+    if (pixel) translate(PS, pixel, r, context, uconfig);
     uint64_t targets = 0;
     const uint32_t mode = context[0x202] >> 4 & 7;
     for (uint32_t i = 0; i < 8; ++i) {
@@ -140,6 +214,7 @@ void census_dispatch(const uint32_t *r) {
     pthread_mutex_lock(&lock);
     const uint64_t hash = shader(CS, r, 0x20c, 0x240);
     see(&groups, hash, (uint64_t)(r[0x207] & 0xffff) << 32 | (r[0x208] & 0xffff) << 16 | (r[0x209] & 0xffff), 0, 0);
+    if (hash) translate(CS, hash, r, NULL, NULL);
     pthread_mutex_unlock(&lock);
 }
 void census_frame(void) {
@@ -179,6 +254,7 @@ void census_report(void) {
            frames ? (double)all_draws / (double)frames : 0, ULL(most_draws), ULL(instanced));
     for (int i = 0; i < STAGES; ++i) if (count[i]) printf("medida: shaders %s: %llu, %llu bytes\n", stage_names[i], ULL(count[i]), ULL(bytes[i]));
     printf("medida: %llu usos de shader sem cabeçalho, %llu lugares de textura sem textura\n", ULL(headless), ULL(stray));
+    translation_report();
     sorted(&pairs, 0, "combinações de shaders e formatos");
     sorted(&blends, 0, "modos de mistura de cores");
     for (unsigned i = 0, n = sorted(&stages, 16, "modos de estágio"); i < n; ++i)

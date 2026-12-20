@@ -10,7 +10,7 @@ DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 command -v clang >/dev/null || PATH=$PATH:$PWD/../ferramentas/msys64/clang64/bin
 if [[ ${1:-} == --check ]]; then
     command -v clang >/dev/null && clang -print-targets | grep -q amdgcn && [[ -x $DKP/tools/bin/uam || -x $DKP/tools/bin/uam.exe ]] &&
-        [[ -d ${OLYMPUSPORT_DIR:-external/OlympusPort}/gpu || -d ../referencias/OlympusPort/gpu ]]
+        bash shaders/build.sh --check
     exit
 fi
 bash shaders/build.sh pc

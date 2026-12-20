@@ -81,6 +81,7 @@ void census_dispatch(const uint32_t *shader);
 void census_frame(void);
 void census_start(const char *folder); /* the shaders are saved there */
 void census_report(void);              /* once */
+bool host_try(void (*work)(void *), void *argument); /* in a thread of its own. False: it crashed. Only on the PC */
 
 void pad_report(void);
 void audio_report(void);

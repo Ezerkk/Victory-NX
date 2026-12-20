@@ -73,8 +73,33 @@ _Noreturn void boot_stopped(int status) {
     _exit(status < 0 ? 3 : status); /* the other threads are still running */
 }
 
+/* Work that may crash without taking the program along */
+static _Thread_local bool trying;
+typedef struct { void (*work)(void *); void *argument; } Try;
+static _Noreturn void give_up(void) { ExitThread(1); }
+static DWORD WINAPI try_thread(void *job) {
+    trying = true;
+    ((Try *)job)->work(((Try *)job)->argument);
+    return 0;
+}
+bool host_try(void (*work)(void *), void *argument) {
+    DWORD result = 1;
+    HANDLE thread = CreateThread(NULL, 16 << 20, try_thread, &(Try){work, argument}, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!thread) return false;
+    WaitForSingleObject(thread, INFINITE);
+    GetExitCodeThread(thread, &result);
+    CloseHandle(thread);
+    return result == 0;
+}
+
 static LONG CALLBACK crashed(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
+    if (trying && (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || record->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION ||
+                   record->ExceptionCode == EXCEPTION_INT_DIVIDE_BY_ZERO)) {
+        info->ContextRecord->Rsp = (info->ContextRecord->Rsp & ~15ull) - 40;
+        info->ContextRecord->Rip = (uintptr_t)give_up;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || (!guest_context() && !gpu_here())) return EXCEPTION_CONTINUE_SEARCH;
     static char what[128];
     snprintf(what, sizeof what, "quebrou ao %s %#llx (código em %#llx)", record->ExceptionInformation[0] ? "escrever em" : "ler",

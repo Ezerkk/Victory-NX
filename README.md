@@ -104,6 +104,8 @@ bash tests/shaders/build.sh    # traduz os shaders de tests/shaders, escritos pa
 
 O teste também precisa do Clang, que monta o código da placa do PS4. No console, o programa de teste traduz os mesmos shaders, roda os compilados no PC e confere cada número e cada ponto da imagem.
 
+Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz cada shader novo do programa, com os registradores daquele momento, e diz quantos falharam e por quê. Depois, `bash shaders/compile.sh PASTA` compila todos para a placa do Switch.
+
 ### Rodar um programa traduzido
 
 ```sh
