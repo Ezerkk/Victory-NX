@@ -424,3 +424,15 @@ PROGRAM long_doubles(u8 *out, u64 seed) {
     *(long double *)(out + 3920) = one / three;
     return sum + control;
 }
+
+/* Games have paths that use a null pointer and that never run. The C compiler must neither refuse them nor take from
+ * them that the path, or the zero, is impossible. It needs assembly: C would not keep them. */
+__asm__("function null_paths\n cmp $5, %rdi\n jne 1f\n xor %eax, %eax\n mov (%rax), %rcx\n mov 24(%rax), %edx\n movzbl 1(%rax), %esi\n"
+        " movups 32(%rax), %xmm0\n mov %rdi, (%rax)\n movl $1, 8(%rax)\n lea (%rcx, %rdx), %rax\n ret\n"
+        "1: lea 3(%rdi), %rax\n ret\nend null_paths\n");
+u64 null_paths(u64 value);
+PROGRAM null_addresses(u64 *out, u64 seed) {
+    u64 sum = 0;
+    for (int i = 0; i < 64; ++i) sum += out[i] = null_paths(next(&seed) | 8);
+    return sum;
+}

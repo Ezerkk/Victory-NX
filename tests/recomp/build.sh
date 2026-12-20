@@ -54,7 +54,7 @@ for part in module program; do clang "${guest[@]}" -c "tests/recomp/ps4_$part.c"
     --import "host=$out/ps4_host.so" --import "module=$out/ps4_module.so" --header "$out/ps4_names.h"
 "$PY" recomp/recomp.py "$out/ps4_program.elf" "$out/ps4" --with "$out/ps4_module.elf" --name ps4
 
-flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wall -Wextra -Werror
+flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fno-delete-null-pointer-checks -Wall -Wextra -Werror
        -Wno-c23-extensions "--embed-dir=$out" -Irecomp/runtime -Itests/recomp -I"$out/programs" -I"$out")
 generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-self-assign -Wno-unused-parameter)
 pids=() shared=()
