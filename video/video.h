@@ -10,6 +10,28 @@ extern "C" {
 /* One level of a texture, every slice, as rows of pixels, from the eight words that describe it to the PS4. Gives its size,
  * 0 if it cannot be read, and writes nothing if it does not fit. shader_can_read (shaders.h) says where memory is. */
 size_t texture_level(const uint32_t words[8], unsigned level, void *to, size_t size);
+
+/* ---- Drawing, only on the Switch (draw.cpp). One thread at a time ---- */
+enum { VIDEO_SHADERS = 1 }; /* changes when the modules kept in the card are no longer good */
+typedef struct {
+    uint32_t count, instances, index_size; /* index_size: 0 without indices, or 2 or 4 bytes */
+    uint64_t indices;                      /* where the first one is */
+} VideoDraw;
+typedef struct {
+    uint64_t draws, drawn, dispatches, skipped, clears, feedback, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
+    unsigned targets, textures, bad_textures, reloaded, evicted, shaders, bad_shaders, compiled, bad_inputs;
+} VideoStats;
+/* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
+int video_start(const char *shaders, void (*say)(const char *));
+void video_window(void *window); /* a NWindow, where video_present shows. NULL: nowhere, as at the start */
+/* registers: the SHADER_REGISTERS of shaders.h */
+void video_draw(const uint32_t *registers, const VideoDraw *draw);
+void video_dispatch(const uint32_t *registers);
+void video_fill(uint64_t address, uint64_t size); /* the program filled this memory: it is how it clears a surface */
+int video_present(uint64_t address, uint32_t width, uint32_t height); /* the end of the frame. 0: nothing was drawn there */
+size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
+void video_stats(VideoStats *out);
+void video_stop(void);
 #ifdef __cplusplus
 }
 #endif

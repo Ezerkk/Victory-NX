@@ -25,6 +25,9 @@ flags=(-std=gnu23 -O2 -Wall -Wextra -Werror -Ishaders)
 clang "${flags[@]}" --embed-dir="$out" -c tests/shaders/test_shaders.c -o "$out/test_shaders.o"
 clang "${flags[@]}" -c tests/shaders/pc.c -o "$out/pc.o"
 clang++ -static -o "$out/pc.exe" "$out/pc.o" "$out/test_shaders.o" out/shaders/pc/libshaders.a out/uam/pc/libuam.a
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Ishaders -Ivideo -c tests/shaders/test_corners.cpp -o "$out/test_corners.o"
+clang++ -static -o "$out/corners.exe" "$out/test_corners.o" "$out/test_shaders.o" out/shaders/pc/libshaders.a out/uam/pc/libuam.a
+timeout 60 "$out/corners.exe"
 rm -f "$out"/*.glsl "$out"/*.dksh "$out"/*.ours
 "$out/pc.exe" "$out"
 for shader in sums:comp steps:comp groups:comp corner:vert plain:frag picture:frag; do

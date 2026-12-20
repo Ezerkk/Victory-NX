@@ -1,0 +1,268 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Draws asked with the registers of the PS4's video card, as a game does, with the shaders of tests/shaders. What comes out
+ * of video/draw.cpp is compared, pixel by pixel. */
+#include "../tests/shaders/test_shaders.h"
+#include "../tests/check.h"
+#include "video.h"
+#include <dirent.h>
+#include <malloc.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <switch.h>
+#include <sys/stat.h>
+
+void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
+enum { SIDE = 64, PLAIN = 4, PICTURE = 5, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000 }; /* surfaces: only names */
+enum { TRIANGLES = 4, FAN = 5, STRIP = 6, RECTANGLES = 17, QUADS = 19 };
+static uint8_t *memory, pixels[SIDE * SIDE * 4];
+static uint32_t *r;
+static char problem[160], said[160];
+static jmp_buf failed;
+static double milliseconds[2];
+static unsigned compiled[2];
+
+static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(problem, sizeof problem, format, arguments);
+    va_end(arguments);
+    longjmp(failed, 1);
+}
+static void say(const char *text) { if (!*said) snprintf(said, sizeof said, "%s", text); }
+
+static void real(uint32_t at, float value) { memcpy(r + at, &value, 4); }
+static void viewport(float height) { /* height: negative, up is up */
+    const float values[6] = {SIDE / 2, SIDE / 2, height / 2, SIDE / 2, 1, 0}; /* scale and offset of x, y and z */
+    memcpy(r + 0xa10f, values, sizeof values);
+}
+/* A draw on a surface of 64x64 and RGBA of 8 bits, with everything else as simple as it can be */
+static void begin(int pixel, uint32_t surface, uint32_t primitive) {
+    r = test_shader_draw(pixel);
+    r[0xa08e] = r[0xa08f] = 15;
+    r[0xa00d] = r[0xa091] = r[0xa095] = SIDE | SIDE << 16;
+    r[0xa202] = 1 << 4;          /* colors are written */
+    r[0xa204] = 1 << 19;         /* depth from 0 to w */
+    r[0xa206] = 0x43f;           /* the whole viewport */
+    r[0xa318] = surface >> 8;
+    r[0xa319] = SIDE / 8 - 1;
+    r[0xa31a] = SIDE * SIDE / 64 - 1;
+    r[0xa31c] = 10 << 2;
+    r[0xc242] = primitive;
+    viewport(-SIDE);
+}
+/* Where each corner is, in pixels of the surface; and its color */
+static void corners(int count, const float (*at)[2], const float *color) {
+    float *to = (float *)(memory + TEST_CORNERS);
+    for (int i = 0; i < count; ++i) {
+        memcpy(to + 6 * i, at[i], 8);
+        memcpy(to + 6 * i + 2, color, 16);
+    }
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f / SIDE, -2.0f / SIDE, -1, 1}, 16);
+}
+static void draw(uint32_t count) { video_draw(r, &(VideoDraw){count, 1, 0, 0}); }
+static void look(uint32_t surface) { /* what is there, at the end of the frame */
+    const size_t size = video_read(surface, pixels, sizeof pixels);
+    if (size != sizeof pixels) fail("%s: a superfície tem %zu bytes; %s", test_shaders[PLAIN].name, size, said);
+    video_present(surface, SIDE, SIDE);
+}
+static void same(const char *what, int x, int y, const uint8_t *wanted) {
+    const uint8_t *got = pixels + 4 * (y * SIDE + x);
+    for (int i = 0; i < 4; ++i)
+        if (abs(got[i] - wanted[i]) > 1)
+            fail("%s: ponto %d,%d = %02x%02x%02x%02x, esperado %02x%02x%02x%02x %s", what, x, y, got[0], got[1], got[2], got[3], wanted[0],
+                 wanted[1], wanted[2], wanted[3], said);
+}
+#define EACH(what, ...) do { for (int y = 0; y < SIDE; ++y) for (int x = 0; x < SIDE; ++x) same(what, x, y, __VA_ARGS__); } while (0)
+static const uint8_t nothing[4], red[4] = {255, 0, 0, 255}, green[4] = {0, 255, 0, 255};
+static const float red_color[4] = {1, 0, 0, 1}, green_color[4] = {0, 1, 0, 1};
+static const float whole[4][2] = {{0, 0}, {SIDE, 0}, {0, SIDE}, {SIDE, SIDE}}, left[4][2] = {{0, 0}, {SIDE / 2, 0}, {0, SIDE}, {SIDE / 2, SIDE}};
+
+static void texel(int x, int y, uint8_t *to) {
+    const uint8_t color[4] = {(uint8_t)(x * 17), (uint8_t)(y * 17), (x ^ y) & 1 ? 255 : 0, (x / 4 + y / 4) & 1 ? 255 : 0};
+    memcpy(to, color, 4);
+}
+/* Positions are also where in the texture: 16 turns of it would fit in one pixel, so the constants put them apart */
+static void picture_corners(float across, float down) {
+    float *to = (float *)(memory + TEST_CORNERS);
+    const float at[3][2] = {{0, 0}, {across, 0}, {0, down}};
+    for (int i = 0; i < 3; ++i) memcpy(to + 6 * i, (const float[]){at[i][0], at[i][1], 1, 1, 1, 1}, 24);
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2 / across, -2 / down, -1, 1}, 16);
+}
+static void test_picture(void) {
+    for (int i = 0; i < 256; ++i) texel(i % 16, i / 16, memory + TEST_PICTURE + 4 * i);
+    begin(PICTURE, FIRST, RECTANGLES);
+    picture_corners(SIDE / 16, SIDE / 16);
+    draw(3);
+    look(FIRST);
+    for (int y = 0; y < SIDE; ++y)
+        for (int x = 0; x < SIDE; ++x) {
+            uint8_t wanted[4];
+            texel(x & 15, y & 15, wanted);
+            same("textura num retângulo", x, y, wanted[3] ? wanted : nothing);
+        }
+}
+/* The same places with a texture of blocks, in the tiles of the PS4 */
+static void test_blocks(void) {
+    uint64_t *blocks = (uint64_t *)(memory + TEST_FREE);
+    memset(blocks, 0, 512);
+    for (int i = 0; i < 16; ++i) {
+        const int x = i & 3, y = i >> 2, place = (x & 1) | (y & 1) << 1 | (x >> 1) << 2 | (y >> 1) << 3;
+        const uint64_t color = (uint64_t)(x * 8) << 11 | (uint64_t)(y * 8);
+        blocks[place] = color | color << 16;
+    }
+    begin(PICTURE, SECOND, TRIANGLES);
+    const uint64_t at = ((uintptr_t)memory + TEST_FREE) >> 8;
+    const uint32_t words[5] = {(uint32_t)at, (uint32_t)(at >> 32) | 35 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, 15 << 13};
+    memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+    r[TEST_PIXEL_DATA + 10] = 0; /* the nearest */
+    picture_corners(2 * SIDE / 16, 2 * SIDE / 16); /* a triangle that covers it all, twice as large */
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f * 16 / SIDE, -2.0f * 16 / SIDE, -1, 1}, 16);
+    draw(3);
+    look(SECOND);
+    for (int y = 0; y < SIDE; ++y)
+        for (int x = 0; x < SIDE; ++x) {
+            const int r5 = (x / 4 & 3) * 8, b5 = (y / 4 & 3) * 8;
+            same("textura de blocos", x, y, (const uint8_t[]){(uint8_t)(r5 << 3 | r5 >> 2), 0, (uint8_t)(b5 << 3 | b5 >> 2), 255});
+        }
+}
+/* Four corners with indices, and half of a color over another */
+static void test_mixing(void) {
+    static const uint16_t order[] = {0, 1, 3, 2};
+    memcpy(memory + TEST_FREE, order, sizeof order);
+    begin(PLAIN, FIRST, QUADS);
+    corners(4, whole, green_color);
+    video_draw(r, &(VideoDraw){4, 1, 2, (uintptr_t)memory + TEST_FREE});
+    look(FIRST);
+    EACH("quadrado com índices", green);
+    begin(PLAIN, FIRST, STRIP);
+    r[0xa1e0] = 4 | 5 << 8 | 1u << 30; /* what comes by its alpha, what is there by the rest */
+    corners(4, left, (const float[]){1, 0, 0, 0.5f});
+    draw(4);
+    look(FIRST);
+    EACH("mistura de cores", x < SIDE / 2 ? (const uint8_t[]){128, 128, 0, 191} : green);
+}
+/* Depth, and the part of the surface that may be written */
+static void test_depth(void) {
+    for (int pass = 0; pass < 2; ++pass) {
+        begin(PLAIN, THIRD, STRIP);
+        r[0xa010] = 3; /* floats */
+        r[0xa012] = r[0xa014] = DEPTH >> 8;
+        r[0xa016] = (SIDE / 8 - 1) | (SIDE / 8 - 1) << 11;
+        r[0xa017] = SIDE * SIDE / 64 - 1;
+        r[0xa200] = 1 << 1 | 1 << 2 | 1 << 4; /* what is nearer */
+        real(0xa113, 0);
+        real(0xa114, pass ? 0.5f : 0.25f);
+        if (pass) r[0xa095] = SIDE | SIDE / 2 << 16, r[0xa292] = 2;
+        corners(4, pass ? whole : left, pass ? green_color : red_color);
+        draw(4);
+    }
+    look(THIRD);
+    EACH("profundidade e recorte", x < SIDE / 2 ? red : y < SIDE / 2 ? green : nothing);
+}
+/* What was drawn is the texture of another draw, which only sees 48x40 of it */
+static void test_surface(void) {
+    static uint8_t source[sizeof pixels];
+    test_picture();
+    memcpy(source, pixels, sizeof pixels);
+    begin(PICTURE, FOURTH, TRIANGLES);
+    const uint32_t words[5] = {FIRST >> 8, 10 << 20, 47 | 39 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (SIDE - 1) << 13};
+    memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+    r[TEST_PIXEL_DATA + 10] = 0;
+    r[0xa095] = 48 | 40 << 16;
+    r[0xa292] = 2;
+    picture_corners(4, 4);
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2 * 48.0f / SIDE, -2 * 40.0f / SIDE, -1, 1}, 16);
+    draw(3);
+    look(FOURTH);
+    EACH("ler o que foi desenhado", x < 48 && y < 40 ? source + 4 * (y * SIDE + x) : nothing);
+}
+/* A surface is clear when its table says so, and the program only fills the table */
+static void test_clear(void) {
+    for (int pass = 0; pass < 2; ++pass) {
+        begin(PLAIN, FIRST, STRIP);
+        r[0xa31c] |= 1 << 13;
+        r[0xa31f] = TABLE >> 8;
+        r[0xa323] = 0xff0000ff;
+        corners(4, left, green_color);
+        if (pass) video_fill(TABLE, 4096);
+        else corners(4, whole, (const float[]){0, 0, 1, 1});
+        draw(4);
+        look(FIRST);
+    }
+    EACH("limpar pela tabela", x < SIDE / 2 ? green : red);
+}
+/* Which side of a triangle is seen: the corners go against the clock, then with it. Both ways of the viewport. */
+static void test_sides(void) {
+    static const float against[3][2] = {{0, 0}, {0, 2 * SIDE}, {2 * SIDE, 0}}, with[3][2] = {{0, 0}, {2 * SIDE, 0}, {0, 2 * SIDE}};
+    char seen[5] = "";
+    for (int i = 0; i < 4; ++i) {
+        begin(PLAIN, FOURTH + 0x100000 * (i + 1), TRIANGLES);
+        corners(3, i & 1 ? with : against, green_color);
+        r[0xa205] = 2; /* the back is not drawn, and the front is against the clock */
+        if (i & 2) {
+            viewport(SIDE);
+            memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f / SIDE, 2.0f / SIDE, -1, -1}, 16);
+        }
+        draw(3);
+        look(FOURTH + 0x100000 * (uint32_t)(i + 1));
+        seen[i] = pixels[4 * (SIDE + 1) + 1] ? '1' : '0';
+    }
+    if (strcmp(seen, "1010")) fail("lados dos triângulos: vi %s, esperado 1010", seen);
+}
+
+static void *run(void *unused) {
+    (void)unused;
+    static const char folder[] = "sdmc:/switch/victory-nx/teste-shaders";
+    mkdir(folder, 0777);
+    DIR *files = opendir(folder);
+    for (struct dirent *file; files && (file = readdir(files));) {
+        char path[400];
+        snprintf(path, sizeof path, "%s/%s", folder, file->d_name);
+        if (strstr(file->d_name, ".dksh")) remove(path);
+    }
+    if (files) closedir(files);
+    for (volatile int pass = 0; pass < 2; ++pass) { /* the second one finds the shaders in the card */
+        if (setjmp(failed)) break;
+        const u64 start = armGetSystemTick();
+        if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); return NULL; }
+        test_picture();
+        test_blocks();
+        test_mixing();
+        test_depth();
+        test_surface();
+        test_clear();
+        test_sides();
+        VideoStats stats;
+        video_stats(&stats);
+        compiled[pass] = stats.compiled;
+        milliseconds[pass] = (double)armTicksToNs(armGetSystemTick() - start) / 1e6;
+        if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || *said)
+            fail("shaders %u, texturas %u, entradas %u e desenhos %llu que falharam; %s", stats.bad_shaders, stats.bad_textures, stats.bad_inputs,
+                 (unsigned long long)stats.skipped, said);
+        video_stop();
+    }
+    if (*problem) video_stop();
+    return NULL;
+}
+int test_draw(void) {
+    const uint32_t *in;
+    uint32_t *out;
+    memory = memalign(256, TEST_MEMORY);
+    CHECK(memory);
+    test_shaders_start(memory, &in, &out);
+    pthread_attr_t attributes;
+    pthread_t thread;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 2 << 20);
+    CHECK_EQ(pthread_create(&thread, &attributes, run, NULL), 0);
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    free(memory);
+    if (*problem) check_failed("desenho", 0, problem, 0, 1);
+    CHECK_EQ(compiled[1], 0);
+    test_note("7 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms", compiled[0], milliseconds[0], milliseconds[1]);
+    return 0;
+}

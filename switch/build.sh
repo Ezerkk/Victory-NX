@@ -27,7 +27,7 @@ compile() { # source, name, more flags
     "$cc" "${flags[@]}" "${@:3}" -c "$1" -o "$out/obj/$2.o" & pids+=($!)
     objects+=("$out/obj/$2.o")
 }
-for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")" -Ishaders --embed-dir=out/shaders/test; done
+for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")" -Ishaders -Ivideo --embed-dir=out/shaders/test; done
 compile tests/shaders/test_shaders.c test_shaders -Ishaders --embed-dir=out/shaders/test
 for test in event_flag offline imports sync; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
 translated+=(-Itests/recomp -Iout/recomp --embed-dir=out/recomp)

@@ -6,7 +6,7 @@
 static const unsigned char code[] = {
 #embed "shaders.bin"
 };
-enum { AT_IN = 0x4000, AT_OUT = 0x5000, AT_CONSTANTS = 0x6000, AT_TABLE = 0x6100, AT_CORNERS = 0x7000, AT_PICTURE = 0x8000 };
+enum { AT_IN = 0x4000, AT_OUT = 0x5000, AT_CONSTANTS = TEST_CONSTANTS, AT_TABLE = 0x6100, AT_CORNERS = TEST_CORNERS, AT_PICTURE = TEST_PICTURE };
 enum { FETCH = 4 }; /* its place in the table of shaders.s, where it has no header */
 static uint8_t *base;
 static uint32_t registers[SHADER_REGISTERS];
@@ -38,20 +38,19 @@ void test_shaders_start(void *memory, const uint32_t **in, uint32_t **out) {
         numbers[i] = i % 4 == 3 ? next : (next >> 12) + 1;
     }
     memcpy(base + AT_CONSTANTS, (const float[]){0.5f, 0.5f, 0.25f, 0}, 16);
-    buffer((uint32_t *)(base + AT_TABLE), (uintptr_t)base + AT_CORNERS, 24, 3, TWO_32, FLOATS);
-    buffer((uint32_t *)(base + AT_TABLE + 16), (uintptr_t)base + AT_CORNERS + 8, 24, 3, FOUR_32, FLOATS);
+    buffer((uint32_t *)(base + AT_TABLE), (uintptr_t)base + AT_CORNERS, 24, 4, TWO_32, FLOATS);
+    buffer((uint32_t *)(base + AT_TABLE + 16), (uintptr_t)base + AT_CORNERS + 8, 24, 4, FOUR_32, FLOATS);
     *in = numbers;
     *out = (uint32_t *)(base + AT_OUT);
 }
 
 static void set(uint32_t first, int count, const uint32_t *values) { memcpy(registers + first, values, (size_t)count * 4); }
 
-char *test_shader_glsl(int which, char *error, size_t size) {
+static void fill(int which) {
     enum { PS = 0x2c08, VS = 0x2c48, CS = 0x2e00, SIZES = 3 << 18 /* 64 bit floats keep the small ones */, VGPRS = 3, SGPRS = 2 << 6 };
     const TestShader *shader = &test_shaders[which];
     const uint64_t program = place(which < FETCH ? which : which + 1) >> 8;
     uint32_t data[16] = {0};
-    memset(registers, 0, sizeof registers);
     if (shader->stage == SHADER_COMPUTE) {
         buffer(data, (uintptr_t)base + AT_IN, 4, NUMBERS, 4, 4);
         buffer(data + 4, (uintptr_t)base + AT_OUT, 4, NUMBERS, 4, 4);
@@ -88,7 +87,17 @@ char *test_shader_glsl(int which, char *error, size_t size) {
         registers[0xa318] = (uint32_t)(((uintptr_t)base + AT_PICTURE) >> 8);
         registers[0xa31c] = 10 << 2; /* RGBA of 8 bits */
     }
-    return shader_translate(registers, shader->stage, error, size);
+}
+char *test_shader_glsl(int which, char *error, size_t size) {
+    memset(registers, 0, sizeof registers);
+    fill(which);
+    return shader_translate(registers, test_shaders[which].stage, error, size);
+}
+uint32_t *test_shader_draw(int pixel) {
+    memset(registers, 0, sizeof registers);
+    fill(3);
+    fill(pixel);
+    return registers;
 }
 
 static uint32_t turn(uint32_t v) { return v >> 13 | v << 19; }

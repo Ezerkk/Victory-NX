@@ -78,7 +78,7 @@ extern "C" int uam_say(FILE* file, const char* format, ...) {
 }
 
 extern "C" void* shader_compile(const char* glsl, int stage, size_t* size, char* messages, size_t messages_size) {
-    static constexpr pipeline_stage stages[] = {pipeline_stage_vertex, pipeline_stage_fragment, pipeline_stage_compute};
+    static constexpr pipeline_stage stages[] = {pipeline_stage_vertex, pipeline_stage_fragment, pipeline_stage_compute, pipeline_stage_geometry};
     std::lock_guard<std::mutex> lock(one);
     said.clear();
     std::vector<uint8_t> module;

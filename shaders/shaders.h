@@ -7,7 +7,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum { SHADER_VERTEX, SHADER_PIXEL, SHADER_COMPUTE, SHADER_REGISTERS = 0xd000 };
+enum { SHADER_VERTEX, SHADER_PIXEL, SHADER_COMPUTE, SHADER_GEOMETRY /* only to compile */, SHADER_REGISTERS = 0xd000 };
 
 /* GLSL (free it) of the stage that the registers choose, or NULL and why. `registers`: the SHADER_REGISTERS of the video
  * card, at their own numbers (0x2c00: of the shaders, 0xa000: of the drawing). */

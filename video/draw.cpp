@@ -1,0 +1,1176 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// What the PS4's video card is asked to draw, drawn by the one of the Switch with deko3d. Only for the Switch.
+// Adapted from switch/gpulib/shim of OlympusPort, by KaueSantosOFC (gow3_render.cpp, gow3_render_dk.cpp and
+// gow3_render_common.cpp), where the rules of shadPS4 (vk_rasterizer.cpp, vk_pipeline_cache.cpp) come from.
+//
+// The memory of the program may be anywhere and come and go, so the video card never reads it: what a draw needs is copied
+// to a ring, and what stays (textures) to images. Nothing that is drawn goes back to the memory yet.
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include <deko3d.h>
+#include "shader_recompiler/frontend/fetch_shader.h"
+#include "corners.h"
+#include "texture.h"
+#include "translate.h"
+#include "video.h"
+#include "video_core/amdgpu/resource.h"
+
+namespace {
+
+using AmdGpu::Regs;
+using Shader::HwStage;
+
+constexpr uint32_t Slots = 2, CommandBytes = 8 << 20, RingBytes = 48 << 20, CodeBytes = 48 << 20, ImageBlock = 32 << 20;
+constexpr uint32_t Descriptors = 4096, Samplers = 1024, MostTargets = 8, MostInputs = 16, MostBuffer = 1 << 20, MostUnits = 32;
+
+void (*say)(const char*);
+std::string folder; // for the shaders that are ready
+DkDevice device;
+DkQueue queue;
+DkCmdBuf cmd;
+DkSwapchain swapchain;
+DkMemBlock swap_memory, code_memory, table_memory, constant_memory;
+DkImage swap_images[2];
+uint32_t code_used;
+VideoStats stats;
+
+void Say(const char* format, ...) __attribute__((format(printf, 1, 2)));
+void Say(const char* format, ...) {
+    static unsigned said;
+    if (!say || ++said > 200) return;
+    char text[400];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(text, sizeof text, format, arguments);
+    va_end(arguments);
+    say(text);
+}
+void Complain(void*, const char* context, DkResult result, const char* message) {
+    if (result != DkResult_Success) Say("deko3d: %s: %s (%d)", context, message ? message : "", int(result));
+}
+uint64_t Mix(uint64_t hash, uint64_t value) { return (hash ^ value) * 0x100000001b3 ^ hash >> 31; }
+uint64_t Hash(const void* data, size_t size) {
+    uint64_t hash = size * 0x9e3779b97f4a7c15, word;
+    const uint8_t* bytes = static_cast<const uint8_t*>(data);
+    for (; size >= 8; size -= 8, bytes += 8) { memcpy(&word, bytes, 8); hash = Mix(hash, word); }
+    for (; size; --size) hash = Mix(hash, *bytes++);
+    return hash;
+}
+bool Readable(uint64_t address, uint64_t size) { return address && size && shader_can_read(address, size); }
+
+/* ---- Memory ---- */
+DkMemBlock Block(uint32_t size, uint32_t flags) {
+    DkMemBlockMaker maker;
+    dkMemBlockMakerDefaults(&maker, device, (size + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1));
+    maker.flags = flags;
+    return dkMemBlockCreate(&maker);
+}
+constexpr uint32_t Shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+
+/* Images live in large blocks; the larger ones alone */
+struct Chunk {
+    DkMemBlock block;
+    uint32_t size;
+    std::map<uint32_t, uint32_t> free; // where: how many bytes
+};
+std::vector<std::unique_ptr<Chunk>> chunks;
+struct Place { Chunk* chunk = nullptr; uint32_t at = 0, size = 0; };
+Place Take(uint32_t size, uint32_t alignment) {
+    size = (size + 0xfff) & ~0xfffu;
+    const auto from = [&](Chunk& chunk) -> Place {
+        for (auto it = chunk.free.begin(); it != chunk.free.end(); ++it) {
+            const uint32_t start = it->first, bytes = it->second, at = (start + alignment - 1) & ~(alignment - 1);
+            if (at - start + size > bytes) continue;
+            chunk.free.erase(it);
+            if (at != start) chunk.free[start] = at - start;
+            if (at + size != start + bytes) chunk.free[at + size] = start + bytes - at - size;
+            return {&chunk, at, size};
+        }
+        return {};
+    };
+    for (auto& chunk : chunks) if (const Place place = from(*chunk); place.chunk) return place;
+    const uint32_t bytes = std::max(size, ImageBlock);
+    const DkMemBlock block = Block(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (!block) return {};
+    stats.image_bytes += bytes;
+    chunks.push_back(std::make_unique<Chunk>(Chunk{block, bytes, {{0u, bytes}}}));
+    return from(*chunks.back());
+}
+void Give(const Place& place) {
+    if (!place.chunk) return;
+    auto& free = place.chunk->free;
+    auto it = free.emplace(place.at, place.size).first;
+    if (const auto next = std::next(it); next != free.end() && it->first + it->second == next->first) { it->second += next->second; free.erase(next); }
+    if (it != free.begin())
+        if (const auto before = std::prev(it); before->first + before->second == it->first) { before->second += it->second; free.erase(it); }
+}
+
+std::vector<uint32_t> free_descriptors;
+
+/* ---- Frames: two, each one with its commands and its ring ---- */
+struct Slot {
+    DkMemBlock commands, ring;
+    DkFence fence;
+    bool used = false;
+    std::vector<Place> dead;         // images and descriptors that the commands may still be using
+    std::vector<uint32_t> dead_descriptors;
+    std::vector<DkMemBlock> extra;   // for what did not fit
+};
+Slot slots[Slots];
+uint32_t slot, ring_used;
+uint64_t frame = 1;
+std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ring already
+
+void Begin() {
+    Slot& s = slots[slot];
+    if (s.used) dkFenceWait(&s.fence, -1);
+    s.used = false;
+    for (const Place& place : s.dead) Give(place);
+    free_descriptors.insert(free_descriptors.end(), s.dead_descriptors.begin(), s.dead_descriptors.end());
+    for (DkMemBlock block : s.extra) dkMemBlockDestroy(block);
+    s.dead.clear();
+    s.dead_descriptors.clear();
+    s.extra.clear();
+    ring_used = 0;
+    shared.clear();
+    dkCmdBufClear(cmd);
+    dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+    dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory), Descriptors);
+    dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
+}
+void End() {
+    Slot& s = slots[slot];
+    dkCmdBufSignalFence(cmd, &s.fence, true);
+    dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
+    dkQueueFlush(queue);
+    s.used = true;
+    slot = (slot + 1) % Slots;
+}
+DkMemBlock Extra(uint32_t size) {
+    const DkMemBlock block = Block(size, Shared);
+    if (block) slots[slot].extra.push_back(block);
+    ++stats.full_rings;
+    return block;
+}
+void MoreCommands(void*, DkCmdBuf buffer, size_t least) {
+    const uint32_t size = uint32_t(std::max<size_t>(least, 1 << 20) + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1);
+    if (const DkMemBlock block = Extra(size)) dkCmdBufAddMemory(buffer, block, 0, size);
+}
+/* Room for the video card to read, until this frame is done */
+struct Room { DkGpuAddr gpu; void* cpu; };
+Room Reserve(uint32_t size) {
+    DkMemBlock block = slots[slot].ring;
+    uint32_t at = ring_used;
+    if (at + size + 256 <= RingBytes) ring_used = (at + size + 255) & ~255u;
+    else { at = 0; block = Extra(size); }
+    if (!block) return {};
+    return {dkMemBlockGetGpuAddr(block) + at, static_cast<uint8_t*>(dkMemBlockGetCpuAddr(block)) + at};
+}
+DkGpuAddr Push(const void* data, uint32_t size) {
+    const Room room = Reserve(size);
+    if (room.cpu) memcpy(room.cpu, data, size);
+    return room.gpu;
+}
+DkGpuAddr PushShared(uint64_t address, uint32_t size) {
+    const uint64_t key = Mix(Mix(0, address), size);
+    if (const auto found = shared.find(key); found != shared.end()) return found->second;
+    return shared[key] = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
+}
+
+/* ---- Descriptors ---- */
+uint32_t descriptor_count, sampler_count;
+std::unordered_map<uint64_t, uint32_t> samplers;
+uint32_t Describe(const DkImageView& view) {
+    uint32_t id = descriptor_count;
+    if (!free_descriptors.empty()) { id = free_descriptors.back(); free_descriptors.pop_back(); }
+    else if (descriptor_count == Descriptors) return 0;
+    else ++descriptor_count;
+    dkImageDescriptorInitialize(static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(table_memory)) + id, &view, false, false);
+    dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    return id;
+}
+uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
+    auto& made = samplers;
+    const uint64_t key = Mix(Mix(Mix(0, s.raw0), s.raw1), shadow);
+    if (const auto found = made.find(key); found != made.end()) return found->second;
+    if (sampler_count == Samplers) return 0;
+    const auto wrap = [](AmdGpu::ClampMode m) {
+        switch (m) {
+        case AmdGpu::ClampMode::Wrap: return DkWrapMode_Repeat;
+        case AmdGpu::ClampMode::Mirror: return DkWrapMode_MirroredRepeat;
+        case AmdGpu::ClampMode::ClampBorder:
+        case AmdGpu::ClampMode::ClampHalfBorder: return DkWrapMode_ClampToBorder;
+        default: return DkWrapMode_ClampToEdge;
+        }
+    };
+    const auto smooth = [](AmdGpu::Filter f) { return f == AmdGpu::Filter::Bilinear || f == AmdGpu::Filter::AnisoLinear ? DkFilter_Linear : DkFilter_Nearest; };
+    DkSampler d;
+    dkSamplerDefaults(&d);
+    d.wrapMode[0] = wrap(s.clamp_x);
+    d.wrapMode[1] = wrap(s.clamp_y);
+    d.wrapMode[2] = wrap(s.clamp_z);
+    d.magFilter = smooth(s.xy_mag_filter);
+    d.minFilter = smooth(s.xy_min_filter);
+    d.mipFilter = s.mip_filter == AmdGpu::MipFilter::Point ? DkMipFilter_Nearest : s.mip_filter == AmdGpu::MipFilter::Linear ? DkMipFilter_Linear : DkMipFilter_None;
+    d.compareEnable = shadow;
+    d.compareOp = DkCompareOp(1 + int(s.depth_compare_func.Value()));
+    d.lodClampMin = s.MinLod();
+    d.lodClampMax = std::max(s.MaxLod(), d.lodClampMin);
+    d.lodBias = std::clamp(s.LodBias(), -15.99f, 15.99f);
+    if (s.border_color_type == AmdGpu::BorderColor::White) for (auto& c : d.borderColor) c.value_f = 1.f;
+    else if (s.border_color_type == AmdGpu::BorderColor::OpaqueBlack) d.borderColor[3].value_f = 1.f;
+    const uint32_t id = sampler_count++;
+    uint8_t* table = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(table_memory)) + Descriptors * sizeof(DkImageDescriptor);
+    dkSamplerDescriptorInitialize(reinterpret_cast<DkSamplerDescriptor*>(table) + id, &d);
+    dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    return made[key] = id;
+}
+DkImageSwizzle Swizzle(AmdGpu::CompSwizzle c) {
+    switch (c) {
+    case AmdGpu::CompSwizzle::Zero: return DkImageSwizzle_Zero;
+    case AmdGpu::CompSwizzle::One: return DkImageSwizzle_One;
+    case AmdGpu::CompSwizzle::Green: return DkImageSwizzle_Green;
+    case AmdGpu::CompSwizzle::Blue: return DkImageSwizzle_Blue;
+    case AmdGpu::CompSwizzle::Alpha: return DkImageSwizzle_Alpha;
+    default: return DkImageSwizzle_Red;
+    }
+}
+void SetSwizzle(DkImageView& view, const AmdGpu::CompMapping& m) {
+    view.swizzle[0] = Swizzle(m.r);
+    view.swizzle[1] = Swizzle(m.g);
+    view.swizzle[2] = Swizzle(m.b);
+    view.swizzle[3] = Swizzle(m.a);
+}
+
+/* ---- Formats ---- */
+DkImageFormat FormatOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { // DkImageFormat_None: unknown
+    using DF = AmdGpu::DataFormat;
+    using NF = AmdGpu::NumberFormat;
+    const bool real = n == NF::Float, linear = n != NF::Srgb, sign = n == NF::Snorm, whole = n == NF::Uint;
+    switch (d) {
+    case DF::Format8: return whole ? DkImageFormat_R8_Uint : sign ? DkImageFormat_R8_Snorm : DkImageFormat_R8_Unorm;
+    case DF::Format8_8: return whole ? DkImageFormat_RG8_Uint : sign ? DkImageFormat_RG8_Snorm : DkImageFormat_RG8_Unorm;
+    case DF::Format8_8_8_8:
+        return !linear ? DkImageFormat_RGBA8_Unorm_sRGB : whole ? DkImageFormat_RGBA8_Uint : sign ? DkImageFormat_RGBA8_Snorm : DkImageFormat_RGBA8_Unorm;
+    case DF::Format16: return real ? DkImageFormat_R16_Float : whole ? DkImageFormat_R16_Uint : DkImageFormat_R16_Unorm;
+    case DF::Format16_16: return real ? DkImageFormat_RG16_Float : whole ? DkImageFormat_RG16_Uint : DkImageFormat_RG16_Unorm;
+    case DF::Format16_16_16_16: return real ? DkImageFormat_RGBA16_Float : whole ? DkImageFormat_RGBA16_Uint : DkImageFormat_RGBA16_Unorm;
+    case DF::Format32: return whole ? DkImageFormat_R32_Uint : DkImageFormat_R32_Float;
+    case DF::Format32_32: return DkImageFormat_RG32_Float;
+    case DF::Format32_32_32_32: return DkImageFormat_RGBA32_Float;
+    case DF::Format2_10_10_10: return DkImageFormat_RGB10A2_Unorm;
+    case DF::Format10_11_11:
+    case DF::Format11_11_10: return DkImageFormat_RG11B10_Float;
+    case DF::FormatBc1: return linear ? DkImageFormat_RGBA_BC1 : DkImageFormat_RGBA_BC1_sRGB;
+    case DF::FormatBc2: return linear ? DkImageFormat_RGBA_BC2 : DkImageFormat_RGBA_BC2_sRGB;
+    case DF::FormatBc3: return linear ? DkImageFormat_RGBA_BC3 : DkImageFormat_RGBA_BC3_sRGB;
+    case DF::FormatBc4: return sign ? DkImageFormat_R_BC4_Snorm : DkImageFormat_R_BC4_Unorm;
+    case DF::FormatBc5: return sign ? DkImageFormat_RG_BC5_Snorm : DkImageFormat_RG_BC5_Unorm;
+    case DF::FormatBc7: return linear ? DkImageFormat_RGBA_BC7_Unorm : DkImageFormat_RGBA_BC7_Unorm_sRGB;
+    default: return DkImageFormat_None;
+    }
+}
+bool MakeImage(DkImage& image, Place& place, DkImageType type, DkImageFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t levels, uint32_t flags) {
+    DkImageLayoutMaker maker;
+    DkImageLayout layout;
+    dkImageLayoutMakerDefaults(&maker, device);
+    maker.type = type;
+    maker.flags = flags;
+    maker.format = format;
+    maker.dimensions[0] = w;
+    maker.dimensions[1] = h;
+    maker.dimensions[2] = d;
+    maker.mipLevels = levels;
+    dkImageLayoutInitialize(&layout, &maker);
+    place = Take(uint32_t(dkImageLayoutGetSize(&layout)), dkImageLayoutGetAlignment(&layout));
+    if (!place.chunk) return false;
+    dkImageInitialize(&image, &layout, place.chunk->block, place.at);
+    return true;
+}
+
+/* ---- What is drawn on ---- */
+struct Target {
+    DkImage image;
+    Place place;
+    uint32_t width = 0, height = 0;
+    DkImageFormat format = DkImageFormat_None;
+    uint64_t version = 1, copied = 0; // of what is drawn, and of what there is in the cut
+    std::unordered_map<uint64_t, uint32_t> descriptors; // by format and order of the colors
+    /* Surfaces are larger than what is seen, up to the next tile, and who reads them wants only that */
+    std::unique_ptr<Target> cut;
+};
+std::unordered_map<uint64_t, Target> targets; // by where they are for the program
+std::unordered_map<uint64_t, bool> metas;     // the small tables that say what is clear. True: all of it
+
+void Forget(Target& t) {
+    if (t.place.chunk) slots[slot].dead.push_back(t.place);
+    for (const auto& d : t.descriptors) slots[slot].dead_descriptors.push_back(d.second);
+    t.descriptors.clear();
+    t.place = {};
+    if (t.cut) Forget(*t.cut);
+    t.cut.reset();
+}
+Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, bool depth) {
+    if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
+    Target& t = targets[address];
+    const bool was_depth = t.format == DkImageFormat_ZF32;
+    if (t.place.chunk && t.width >= width && t.height >= height && was_depth == depth) return &t; // another format of the same size is a view
+    if (t.place.chunk) Forget(t);
+    t.width = width;
+    t.height = height;
+    t.format = format;
+    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | (depth ? DkImageFlags_HwCompression : 0))) {
+        Say("sem memória para uma superfície de %ux%u", width, height);
+        return nullptr;
+    }
+    ++stats.targets;
+    DkImageView view; // the program may use it before it clears it
+    dkImageViewDefaults(&view, &t.image);
+    dkCmdBufBindRenderTargets(cmd, nullptr, 0, nullptr);
+    if (depth) dkCmdBufBindRenderTarget(cmd, nullptr, &view);
+    else dkCmdBufBindRenderTarget(cmd, &view, nullptr);
+    const DkScissor all = {0, 0, width, height};
+    dkCmdBufSetScissors(cmd, 0, &all, 1);
+    if (depth) dkCmdBufClearDepthStencil(cmd, true, 1.f, 0, 0);
+    else dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
+    return &t;
+}
+Target& Cut(Target& t, uint32_t width, uint32_t height) {
+    if ((width == t.width && height == t.height) || width > t.width || height > t.height) return t;
+    if (t.cut && (t.cut->width != width || t.cut->height != height)) { Forget(*t.cut); t.cut.reset(); }
+    if (!t.cut) {
+        auto cut = std::make_unique<Target>();
+        cut->width = width;
+        cut->height = height;
+        cut->format = t.format;
+        if (!MakeImage(cut->image, cut->place, DkImageType_2D, t.format, width, height, 1, 1, DkImageFlags_Usage2DEngine | (t.format == DkImageFormat_ZF32 ? DkImageFlags_UsageRender | DkImageFlags_HwCompression : 0))) return t;
+        t.cut = std::move(cut);
+        t.copied = 0;
+    }
+    if (t.copied != t.version) {
+        DkImageView from, to;
+        dkImageViewDefaults(&from, &t.image);
+        dkImageViewDefaults(&to, &t.cut->image);
+        const DkImageRect all = {0, 0, 0, width, height, 1};
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+        dkCmdBufCopyImage(cmd, &from, &all, &to, &all, 0);
+        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        t.copied = t.version;
+        ++stats.cuts;
+    }
+    return *t.cut;
+}
+bool TakeClear(uint64_t address) { // the table is known from now on
+    const auto found = metas.find(address);
+    if (found == metas.end()) { metas[address] = false; return false; }
+    return std::exchange(found->second, false);
+}
+std::array<float, 4> ClearColor(const AmdGpu::ColorBuffer& c) {
+    using DF = AmdGpu::DataFormat;
+    const bool real = c.GetFixedNumberFormat() == AmdGpu::NumberFormat::Float;
+    const uint32_t w0 = c.clear_word0, w1 = c.clear_word1;
+    const auto half = [&](uint32_t v) {
+        v &= 0xffff;
+        if (!real) return float(v) / 65535.f;
+        const int e = v >> 10 & 31;
+        const float m = float(v & 1023) / 1024.f, value = e ? std::ldexp(1.f + m, e - 15) : std::ldexp(m, -14);
+        return v >> 15 ? -value : value;
+    };
+    const auto byte = [](uint32_t v) { return float(v & 255) / 255.f; };
+    switch (DF(c.info.format)) {
+    case DF::Format8_8_8_8: return {byte(w0), byte(w0 >> 8), byte(w0 >> 16), byte(w0 >> 24)};
+    case DF::Format16_16_16_16: return {half(w0), half(w0 >> 16), half(w1), half(w1 >> 16)};
+    case DF::Format16_16: return {half(w0), half(w0 >> 16), 0, 1};
+    case DF::Format16: return {half(w0), 0, 0, 1};
+    case DF::Format32: return {std::bit_cast<float>(w0), 0, 0, 1};
+    case DF::Format2_10_10_10: return {float(w0 & 1023) / 1023.f, float(w0 >> 10 & 1023) / 1023.f, float(w0 >> 20 & 1023) / 1023.f, float(w0 >> 30) / 3.f};
+    default: return {byte(w0), byte(w0 >> 8), 0, 1};
+    }
+}
+
+/* ---- Textures ---- */
+struct Texture {
+    DkImage image;
+    Place place;
+    DkImageFormat format = DkImageFormat_None;
+    DkImageType type = DkImageType_2D;
+    uint32_t levels = 1, slices = 1;
+    uint64_t address = 0, span = 0, sum = 0, checked = 0, used = 0;
+    std::unordered_map<uint64_t, uint32_t> descriptors;
+    bool bad = false;
+};
+std::unordered_map<uint64_t, Texture> textures;
+Texture white;
+
+/* Enough to notice that it changed: the program may write another texture in the same place */
+uint64_t Sample(uint64_t address, uint64_t span) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(uintptr_t(address));
+    const uint64_t step = std::max<uint64_t>(64, span / 4096 & ~7ull);
+    uint64_t hash = span, word;
+    for (uint64_t i = 0; i + 8 <= span; i += step) { memcpy(&word, bytes + i, 8); hash = Mix(hash, word); }
+    return hash;
+}
+void Upload(Texture& t, const Video::Decoded& d) {
+    DkImageView view;
+    dkImageViewDefaults(&view, &t.image);
+    const uint32_t side = d.block ? 4 : 1;
+    for (uint32_t level = 0; level < d.levels; ++level) {
+        const uint32_t w = std::max(d.width >> level, 1u), h = std::max(d.height >> level, 1u);
+        const uint32_t slices = d.volume ? std::max(d.slices >> level, 1u) : d.slices;
+        const uint32_t bytes = uint32_t(d.data[level].size() / slices);
+        view.mipLevelOffset = uint8_t(level);
+        for (uint32_t slice = 0; slice < slices; ++slice) {
+            const DkCopyBuf from = {Push(d.data[level].data() + size_t(slice) * bytes, bytes), 0, 0};
+            const DkImageRect to = {0, 0, slice, (w + side - 1) / side * side > w && level ? w : w, h, 1};
+            dkCmdBufCopyBufferToImage(cmd, &from, &view, &to, 0);
+        }
+        stats.texture_bytes += d.data[level].size();
+    }
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+}
+Texture* TextureFor(const AmdGpu::Image& image) {
+    const uint64_t key = Hash(&image, sizeof image);
+    Texture& t = textures[key];
+    t.used = frame;
+    if (t.bad) return nullptr;
+    if (t.place.chunk) {
+        if (t.checked == frame || !Readable(t.address, t.span)) return &t;
+        t.checked = frame;
+        const uint64_t sum = Sample(t.address, t.span);
+        if (sum == t.sum) return &t;
+        t.sum = sum;
+        Video::Decoded again;
+        if (Video::Decode(image, true, 2048, again)) Upload(t, again);
+        ++stats.reloaded;
+        return &t;
+    }
+    Video::Decoded d;
+    t.format = FormatOf(image.GetDataFmt(), image.GetNumberFmt());
+    if (t.format == DkImageFormat_None || !Video::Decode(image, true, 2048, d)) {
+        if (t.format == DkImageFormat_None || Readable(image.Address(), 256)) {
+            t.bad = true; // and not only for now
+            ++stats.bad_textures;
+            Say("textura que não sei ler: formato %u, número %u, organização %u, %ux%u", unsigned(image.GetDataFmt()), unsigned(image.GetNumberFmt()),
+                unsigned(image.GetTileMode()), unsigned(image.width) + 1, unsigned(image.height) + 1);
+        }
+        return nullptr;
+    }
+    const bool cube = image.GetType() == AmdGpu::ImageType::Cube && d.slices % 6 == 0;
+    t.type = d.volume ? DkImageType_3D : cube ? (d.slices > 6 ? DkImageType_CubemapArray : DkImageType_Cubemap) : d.slices > 1 ? DkImageType_2DArray : DkImageType_2D;
+    t.levels = d.levels;
+    t.slices = d.slices;
+    if (!MakeImage(t.image, t.place, t.type, t.format, d.width, d.height, d.slices, d.levels, 0)) return nullptr;
+    t.address = image.Address();
+    t.span = d.span;
+    t.sum = Sample(t.address, t.span);
+    t.checked = frame;
+    Upload(t, d);
+    ++stats.textures;
+    return &t;
+}
+/* What has not been used for a while leaves, when the images take too much */
+void Clean() {
+    constexpr uint64_t Most = 700ull << 20, Old = 120;
+    if (stats.image_bytes < Most || frame % 30) return;
+    for (auto it = textures.begin(); it != textures.end();) {
+        if (it->second.used + Old > frame || !it->second.place.chunk) { ++it; continue; }
+        slots[slot].dead.push_back(it->second.place);
+        for (const auto& d : it->second.descriptors) slots[slot].dead_descriptors.push_back(d.second);
+        it = textures.erase(it);
+        ++stats.evicted;
+    }
+}
+
+/* ---- Shaders ---- */
+enum class Kind : uint8_t { Flat, Array, Volume, Cube, Shadow };
+struct Ready {
+    Shaders::Stage stage;
+    std::optional<Shader::Gcn::FetchShaderData> fetch;
+    std::vector<Kind> kinds; // of each combined sampler, by its place in stage.textures
+    uint64_t resources = 0;  // what there was in the descriptors when it was translated
+    DkShader shader, corners; // corners: the third point of a rectangle gives the fourth
+    bool good = false, has_corners = false;
+};
+std::unordered_map<uint64_t, std::vector<std::unique_ptr<Ready>>> ready;
+
+bool Module(const std::string& glsl, int stage, DkShader& out) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%016llx.dksh", folder.c_str(), (unsigned long long)Mix(Hash(glsl.data(), glsl.size()), VIDEO_SHADERS * 4 + stage));
+    size_t size = 0;
+    void* module = nullptr;
+    if (FILE* file = folder.empty() ? nullptr : fopen(path, "rb")) {
+        fseek(file, 0, SEEK_END);
+        size = size_t(ftell(file));
+        rewind(file);
+        module = malloc(size ? size : 1);
+        uint32_t magic = 0;
+        if (module && size >= 512 && fread(module, 1, size, file) == size) memcpy(&magic, module, 4);
+        fclose(file);
+        if (magic != 0x48534b44) { free(module); module = nullptr; } // "DKSH"
+    }
+    if (!module) {
+        char messages[256];
+        module = shader_compile(glsl.c_str(), stage, &size, messages, sizeof messages);
+        if (!module) { Say("shader que não compilou: %s", messages); return false; }
+        ++stats.compiled;
+        if (FILE* file = folder.empty() ? nullptr : fopen(path, "wb")) { fwrite(module, 1, size, file); fclose(file); }
+    }
+    const uint32_t at = code_used, bytes = (uint32_t(size) + DK_SHADER_CODE_ALIGNMENT - 1) & ~(DK_SHADER_CODE_ALIGNMENT - 1);
+    if (at + bytes + DK_SHADER_CODE_UNUSABLE_SIZE > CodeBytes) { free(module); Say("sem lugar para mais shaders"); return false; }
+    code_used += bytes;
+    memcpy(static_cast<uint8_t*>(dkMemBlockGetCpuAddr(code_memory)) + at, module, size);
+    free(module);
+    DkShaderMaker maker;
+    dkShaderMakerDefaults(&maker, code_memory, at);
+    dkShaderInitialize(&out, &maker);
+    dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Shader);
+    return dkShaderIsValid(&out);
+}
+Shader::ShaderParams Params(const Regs& regs, HwStage hw) {
+    return hw == HwStage::Vertex ? AmdGpu::GetParams(regs.vs_program) : hw == HwStage::Compute ? AmdGpu::GetParams(regs.cs_program) : AmdGpu::GetParams(regs.ps_program);
+}
+void Point(Ready& r, const Regs& regs, HwStage hw) { // at the user data of this draw
+    const auto params = Params(regs, hw);
+    r.stage.info->pgm_base = params.Base();
+    r.stage.info->user_data = params.user_data;
+    r.stage.info->RefreshFlatBuf();
+}
+/* What the translation takes from the descriptors, and not only from the code and the registers */
+uint64_t Resources(const Ready& r) {
+    const auto& info = *r.stage.info;
+    const auto order = [](const AmdGpu::CompMapping& m) { return uint64_t(m.r) | uint64_t(m.g) << 4 | uint64_t(m.b) << 8 | uint64_t(m.a) << 12; };
+    uint64_t hash = 1;
+    if (r.fetch)
+        for (const auto& a : r.fetch->attributes) {
+            const auto v = a.GetSharp(info);
+            hash = Mix(hash, uint64_t(AmdGpu::GetNumberClass(v.GetNumberFmt())) | order(v.DstSelect()) << 4 | uint64_t(a.GetStepRate()) << 20);
+        }
+    for (const auto& b : info.buffers) {
+        if (b.IsSpecial()) continue;
+        const auto v = b.GetSharp(info);
+        uint64_t x = uint64_t(v.GetStride()) | uint64_t(v.swizzle_enable) << 14;
+        if (b.is_formatted) x |= uint64_t(v.GetDataFmt()) << 16 | uint64_t(v.GetNumberFmt()) << 22 | order(v.DstSelect()) << 26 | uint64_t(v.GetNumberConversion()) << 42;
+        hash = Mix(hash, x);
+    }
+    for (const auto& i : info.images) {
+        const auto image = i.GetSharp(info);
+        hash = Mix(hash, uint64_t(image.GetViewType(i.is_array)) | uint64_t(AmdGpu::IsInteger(image.GetNumberFmt())) << 8);
+    }
+    return hash;
+}
+uint64_t Around(const uint32_t* raw) { // the registers that the translation looks at, as in boot/census.c
+    const uint32_t* context = raw + 0xa000;
+    uint64_t hash = Hash(context + 0x191, (0x1c6 - 0x191) * 4);
+    for (int i = 0; i < 8; ++i) hash = Mix(hash, context[0x31c + 15 * i] & 0x1f7c);
+    return Mix(Mix(Mix(hash, context[0x8e]), context[0x204]), context[0x207]);
+}
+Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
+    const Regs& regs = *reinterpret_cast<const Regs*>(raw);
+    const auto params = Params(regs, hw);
+    const uint32_t* settings = raw + (hw == HwStage::Vertex ? 0x2c4a : hw == HwStage::Compute ? 0x2e12 : 0x2c0a);
+    auto& same = ready[Mix(Mix(Mix(Mix(hw == HwStage::Compute ? Hash(raw + 0x2e07, 12) : Around(raw), params.hash), settings[0]), settings[1]), uint64_t(hw))];
+    for (auto& r : same) {
+        if (!r->good && !r->stage.info) return nullptr; // it will fail again
+        Point(*r, regs, hw);
+        if (Resources(*r) == r->resources) return r->good ? r.get() : nullptr;
+    }
+    same.push_back(std::make_unique<Ready>());
+    Ready& r = *same.back();
+    const int stage = hw == HwStage::Vertex ? SHADER_VERTEX : hw == HwStage::Compute ? SHADER_COMPUTE : SHADER_PIXEL;
+    try {
+        r.stage = Shaders::Translate(regs, hw);
+        if (hw == HwStage::Vertex) r.fetch = Shader::Gcn::ParseFetchShader(*r.stage.info);
+        Point(r, regs, hw);
+        r.resources = Resources(r);
+    } catch (const std::exception& e) {
+        Say("shader que não traduziu: %s", e.what());
+        r.stage.info.reset();
+        ++stats.bad_shaders;
+        return nullptr;
+    }
+    for (const auto& t : r.stage.textures) {
+        const std::string name = " tex" + std::to_string(t.unit) + ";";
+        const auto has = [&](const char* type) { return r.stage.glsl.find(type + name) != std::string::npos; };
+        r.kinds.push_back(has("sampler2DShadow") ? Kind::Shadow : has("sampler2DArray") ? Kind::Array : has("sampler3D") ? Kind::Volume
+                          : has("samplerCube") ? Kind::Cube : Kind::Flat);
+    }
+    r.good = stage == SHADER_COMPUTE || Module(r.stage.glsl, stage, r.shader); // those do not run yet
+    if (!r.good) ++stats.bad_shaders;
+    ++stats.shaders;
+    return r.good ? &r : nullptr;
+}
+
+/* ---- A draw ---- */
+DkBlendFactor Factor(AmdGpu::BlendControl::BlendFactor f) {
+    using F = AmdGpu::BlendControl::BlendFactor;
+    switch (f) {
+    case F::Zero: return DkBlendFactor_Zero;
+    case F::SrcColor: return DkBlendFactor_SrcColor;
+    case F::OneMinusSrcColor: return DkBlendFactor_InvSrcColor;
+    case F::SrcAlpha: return DkBlendFactor_SrcAlpha;
+    case F::OneMinusSrcAlpha: return DkBlendFactor_InvSrcAlpha;
+    case F::DstAlpha: return DkBlendFactor_DstAlpha;
+    case F::OneMinusDstAlpha: return DkBlendFactor_InvDstAlpha;
+    case F::DstColor: return DkBlendFactor_DstColor;
+    case F::OneMinusDstColor: return DkBlendFactor_InvDstColor;
+    case F::SrcAlphaSaturate: return DkBlendFactor_SrcAlphaSaturate;
+    case F::ConstantColor: return DkBlendFactor_ConstColor;
+    case F::OneMinusConstantColor: return DkBlendFactor_InvConstColor;
+    case F::Src1Color: return DkBlendFactor_Src1Color;
+    case F::InvSrc1Color: return DkBlendFactor_InvSrc1Color;
+    case F::Src1Alpha: return DkBlendFactor_Src1Alpha;
+    case F::InvSrc1Alpha: return DkBlendFactor_InvSrc1Alpha;
+    case F::ConstantAlpha: return DkBlendFactor_ConstAlpha;
+    case F::OneMinusConstantAlpha: return DkBlendFactor_InvConstAlpha;
+    default: return DkBlendFactor_One;
+    }
+}
+DkBlendOp Operation(AmdGpu::BlendControl::BlendFunc f) {
+    using F = AmdGpu::BlendControl::BlendFunc;
+    switch (f) {
+    case F::Subtract: return DkBlendOp_Sub;
+    case F::Min: return DkBlendOp_Min;
+    case F::Max: return DkBlendOp_Max;
+    case F::ReverseSubtract: return DkBlendOp_RevSub;
+    default: return DkBlendOp_Add;
+    }
+}
+/* True: the triangles come out turned, and their front is the other side. OlympusPort saw that the video card looks at them
+ * before it swaps the axis. */
+bool SetViewport(const Regs& regs, bool& clamp) {
+    DkViewport vp;
+    DkViewportSwizzle order{DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
+    bool turned;
+    clamp = false;
+    if (regs.IsClipDisabled()) { // positions are pixels: the shader maps them to a window of 16384
+        vp = {0, 0, 16384, 16384, 0, 1};
+        order.y = DkSwizzle_NegativeY;
+        turned = true;
+    } else {
+        const auto& v = regs.viewports[0];
+        const auto& on = regs.viewport_control;
+        const float xo = on.xoffset_enable ? v.xoffset : 0, xs = on.xscale_enable ? v.xscale : 1;
+        const float yo = on.yoffset_enable ? v.yoffset : 0, ys = on.yscale_enable ? v.yscale : 1;
+        const float zo = on.zoffset_enable ? v.zoffset : 0, zs = on.zscale_enable ? v.zscale : 1;
+        const bool up = ys < 0; // as the Switch's own
+        if (!up) order.y = DkSwizzle_NegativeY;
+        const bool symmetric = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
+        vp = {xo - std::abs(xs), yo - std::abs(ys), std::abs(xs) * 2, std::abs(ys) * 2, zo, zo + zs};
+        clamp = !regs.clipper_control.ZclipEnable() || symmetric;
+        turned = !up;
+    }
+    dkCmdBufSetViewports(cmd, 0, &vp, 1);
+    dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
+    return turned;
+}
+void SetScissor(const Regs& regs, uint32_t width, uint32_t height) {
+    int left = 0, top = 0, right = int(width), bottom = int(height);
+    const auto cut = [&](int l, int t, int r, int b) { if (!(l | t | r | b)) return; left = std::max(left, l); top = std::max(top, t); right = std::min(right, r); bottom = std::min(bottom, b); };
+    cut(regs.screen_scissor.top_left_x, regs.screen_scissor.top_left_y, regs.screen_scissor.bottom_right_x, regs.screen_scissor.bottom_right_y);
+    cut(int(regs.generic_scissor.top_left_x), int(regs.generic_scissor.top_left_y), int(regs.generic_scissor.bottom_right_x), int(regs.generic_scissor.bottom_right_y));
+    const auto& own = regs.viewport_scissors[0];
+    if (regs.mode_control.vport_scissor_enable) cut(int(own.top_left_x), int(own.top_left_y), int(own.bottom_right_x), int(own.bottom_right_y));
+    const DkScissor scissor = {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
+    dkCmdBufSetScissors(cmd, 0, &scissor, 1);
+}
+void SetState(const Regs& regs, const uint32_t count, Target* const* color, bool depth, bool turned, bool clamp) {
+    DkColorState cs;
+    DkColorWriteState cw;
+    DkBlendState blend[MostTargets];
+    dkColorStateDefaults(&cs);
+    dkColorWriteStateDefaults(&cw);
+    for (uint32_t i = 0; i < MostTargets; ++i) {
+        uint32_t mask = 0;
+        dkBlendStateDefaults(&blend[i]);
+        if (i < count && color[i]) { // the mask has the components of the shader, and the image the order of the memory
+            const uint32_t wanted = regs.color_target_mask.GetMask(i) & regs.color_shader_mask.GetMask(i);
+            const AmdGpu::CompMapping order = regs.color_buffers[i].Swizzle();
+            for (uint32_t c = 0; c < 4; ++c) mask |= (wanted >> order.Map(c) & 1) << c;
+            const auto& b = regs.blend_control[i];
+            if (b.enable) {
+                dkColorStateSetBlendEnable(&cs, i, true);
+                const bool own = b.separate_alpha_blend;
+                dkBlendStateSetFactors(&blend[i], Factor(b.color_src_factor), Factor(b.color_dst_factor), Factor(own ? b.alpha_src_factor : b.color_src_factor),
+                                       Factor(own ? b.alpha_dst_factor : b.color_dst_factor));
+                dkBlendStateSetOps(&blend[i], Operation(b.color_func), Operation(own ? b.alpha_func : b.color_func));
+            }
+        }
+        dkColorWriteStateSetMask(&cw, i, mask);
+    }
+    dkCmdBufBindColorState(cmd, &cs);
+    dkCmdBufBindColorWriteState(cmd, &cw);
+    dkCmdBufBindBlendStates(cmd, 0, blend, MostTargets);
+    dkCmdBufSetBlendConst(cmd, regs.blend_constants[0], regs.blend_constants[1], regs.blend_constants[2], regs.blend_constants[3]);
+    DkDepthStencilState ds;
+    dkDepthStencilStateDefaults(&ds);
+    const auto& dc = regs.depth_control;
+    ds.depthTestEnable = depth && dc.depth_enable;
+    ds.depthWriteEnable = depth && dc.depth_enable && dc.depth_write_enable;
+    ds.depthCompareOp = DkCompareOp(1 + uint32_t(dc.depth_func));
+    dkCmdBufBindDepthStencilState(cmd, &ds);
+    DkRasterizerState rs;
+    dkRasterizerStateDefaults(&rs);
+    const auto& pc = regs.polygon_control;
+    rs.cullMode = regs.primitive_type == AmdGpu::PrimitiveType::RectList ? DkFace_None
+                  : pc.cull_front && pc.cull_back ? DkFace_FrontAndBack : pc.cull_front ? DkFace_Front : pc.cull_back ? DkFace_Back : DkFace_None;
+    rs.frontFace = (pc.front_face == AmdGpu::FrontFace::Clockwise) != turned ? DkFrontFace_CW : DkFrontFace_CCW;
+    rs.depthClampEnable = clamp;
+    dkCmdBufBindRasterizerState(cmd, &rs);
+}
+/* The numbers and the buffers of a stage */
+void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
+    auto& info = *r.stage.info;
+    Shader::PushData push{};
+    const auto& v = regs.viewports[0];
+    const auto& on = regs.viewport_control;
+    push.xoffset = on.xoffset_enable ? v.xoffset : 0.f;
+    push.xscale = on.xscale_enable ? v.xscale : 1.f;
+    push.yoffset = on.yoffset_enable ? v.yoffset : 0.f;
+    push.yscale = on.yscale_enable ? v.yscale : 1.f;
+    Shader::Backend::Bindings bindings{};
+    info.PushUd(bindings, push);
+    for (uint32_t i = 0; i < info.buffers.size(); ++i) {
+        push.AddOffset(i, 0);
+        if (std::find(r.stage.buffers.begin(), r.stage.buffers.end(), int(i)) == r.stage.buffers.end()) continue;
+        const auto& b = info.buffers[i];
+        static const uint32_t zero[4] = {};
+        DkGpuAddr at = 0;
+        uint32_t bytes = 0;
+        if (b.buffer_type == Shader::BufferType::Flatbuf) {
+            bytes = uint32_t(info.FlatUserData().size() * 4);
+            if (bytes) at = Push(info.FlatUserData().data(), bytes);
+        } else if (!b.IsSpecial()) {
+            const auto sharp = b.GetSharp(info);
+            bytes = std::min<uint32_t>(sharp.GetSize(), MostBuffer);
+            if (Readable(sharp.base_address, bytes)) at = PushShared(sharp.base_address, bytes);
+            else bytes = 0;
+        }
+        if (!bytes) { at = Push(zero, sizeof zero); bytes = sizeof zero; }
+        dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
+    }
+    const uint32_t index = stage == DkStage_Vertex ? 0 : 1;
+    const DkGpuAddr numbers = dkMemBlockGetGpuAddr(constant_memory) + index * 512, first = numbers + 256;
+    dkCmdBufPushConstants(cmd, numbers, 256, 0, sizeof push, &push);
+    dkCmdBufBindUniformBuffer(cmd, stage, 0, numbers, 256);
+    if (r.stage.uses_base_instance) {
+        const uint32_t block[4] = {instance, 0, 0, 0};
+        dkCmdBufPushConstants(cmd, first, 256, 0, sizeof block, block);
+        dkCmdBufBindUniformBuffer(cmd, stage, 1, first, 256);
+    }
+}
+void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t colors) {
+    const auto& info = *r.stage.info;
+    for (size_t i = 0; i < r.stage.textures.size(); ++i) {
+        const auto& t = r.stage.textures[i];
+        const Kind kind = r.kinds[i];
+        const auto image = info.images[size_t(t.image)].GetSharp(info);
+        uint32_t id = 0, sampler = 0;
+        const uint64_t look = Mix(Mix(Hash(&image, sizeof image), uint64_t(kind)), 1);
+        const auto view_type = [&](DkImageView& view) {
+            view.type = kind == Kind::Array ? DkImageType_2DArray : kind == Kind::Volume ? DkImageType_3D : kind == Kind::Cube ? DkImageType_Cubemap : DkImageType_2D;
+            if (kind == Kind::Flat || kind == Kind::Shadow) view.layerCount = 1;
+        };
+        if (const auto found = targets.find(image.Address()); found != targets.end() && found->second.place.chunk) { // something that was drawn
+            for (uint32_t c = 0; c < colors; ++c) if (color[c] == &found->second) ++stats.feedback;
+            Target& target = Cut(found->second, uint32_t(image.width) + 1, uint32_t(image.height) + 1);
+            auto& made = target.descriptors[look];
+            if (!made) {
+                DkImageView view;
+                dkImageViewDefaults(&view, &target.image);
+                const DkImageFormat format = FormatOf(image.GetDataFmt(), image.GetNumberFmt());
+                if (target.format != DkImageFormat_ZF32 && format != DkImageFormat_None) view.format = format;
+                SetSwizzle(view, image.DstSelect());
+                view_type(view);
+                made = Describe(view);
+            }
+            id = made;
+        } else if (Texture* own = TextureFor(image)) {
+            auto& made = own->descriptors[look];
+            if (!made) {
+                DkImageView view;
+                dkImageViewDefaults(&view, &own->image);
+                SetSwizzle(view, image.DstSelect());
+                view_type(view);
+                made = Describe(view);
+            }
+            id = made;
+        }
+        if (t.sampler >= 0) sampler = SamplerFor(info.samplers[size_t(t.sampler)].GetSharp(info), kind == Kind::Shadow);
+        if (t.unit < int(MostUnits)) dkCmdBufBindTexture(cmd, stage, uint32_t(t.unit), dkMakeTextureHandle(id, sampler));
+    }
+}
+bool InputFormat(AmdGpu::DataFormat d, AmdGpu::NumberFormat n, DkVtxAttribState& a) {
+    using DF = AmdGpu::DataFormat;
+    using NF = AmdGpu::NumberFormat;
+    switch (d) {
+    case DF::Format8: a.size = DkVtxAttribSize_1x8; break;
+    case DF::Format8_8: a.size = DkVtxAttribSize_2x8; break;
+    case DF::Format8_8_8_8: a.size = DkVtxAttribSize_4x8; break;
+    case DF::Format16: a.size = DkVtxAttribSize_1x16; break;
+    case DF::Format16_16: a.size = DkVtxAttribSize_2x16; break;
+    case DF::Format16_16_16_16: a.size = DkVtxAttribSize_4x16; break;
+    case DF::Format32: a.size = DkVtxAttribSize_1x32; break;
+    case DF::Format32_32: a.size = DkVtxAttribSize_2x32; break;
+    case DF::Format32_32_32: a.size = DkVtxAttribSize_3x32; break;
+    case DF::Format32_32_32_32: a.size = DkVtxAttribSize_4x32; break;
+    case DF::Format2_10_10_10: a.size = DkVtxAttribSize_10_10_10_2; break;
+    case DF::Format10_11_11:
+    case DF::Format11_11_10: a.size = DkVtxAttribSize_11_11_10; break;
+    default: return false;
+    }
+    switch (n) {
+    case NF::Unorm: a.type = DkVtxAttribType_Unorm; break;
+    case NF::Snorm:
+    case NF::SnormNz: a.type = DkVtxAttribType_Snorm; break;
+    case NF::Uscaled: a.type = DkVtxAttribType_Uscaled; break;
+    case NF::Sscaled: a.type = DkVtxAttribType_Sscaled; break;
+    case NF::Uint: a.type = DkVtxAttribType_Uint; break;
+    case NF::Sint: a.type = DkVtxAttribType_Sint; break;
+    default: a.type = DkVtxAttribType_Float; break;
+    }
+    return true;
+}
+/* Only what the draw can reach goes to the ring; what is side by side goes once */
+void BindInputs(const Ready& r, const Regs& regs, uint32_t vertices, uint32_t instances) {
+    using Rate = Shader::Gcn::VertexAttribute::InstanceIdType;
+    DkVtxAttribState attributes[MostInputs];
+    DkVtxBufferState states[MostInputs] = {};
+    DkBufExtents buffers[MostInputs] = {};
+    struct Input { uint32_t location; uint64_t base; uint32_t stride, bytes, divisor; } inputs[MostInputs];
+    uint32_t count = 0, last = 0, used = 0;
+    for (auto& a : attributes) { a = {}; a.isFixed = 1; a.size = DkVtxAttribSize_1x32; a.type = DkVtxAttribType_Float; }
+    if (r.fetch)
+        for (const auto& a : r.fetch->attributes) {
+            const uint32_t location = a.semantic;
+            if (location >= MostInputs || count == MostInputs) continue;
+            const auto v = a.GetSharp(*r.stage.info);
+            if (!v.base_address || !InputFormat(v.GetDataFmt(), v.GetNumberFmt(), attributes[location])) { ++stats.bad_inputs; continue; }
+            const auto rate = a.GetStepRate();
+            const uint32_t divisor = rate == Rate::None ? 0 : rate == Rate::OverStepRate0 ? regs.vgt_instance_step_rate_0
+                                     : rate == Rate::OverStepRate1 ? regs.vgt_instance_step_rate_1 : 1;
+            const uint64_t reach = uint64_t(rate == Rate::None ? vertices : instances / std::max(divisor, 1u) + 1) * v.GetStride() + 16;
+            inputs[count++] = {location, v.base_address, uint32_t(v.GetStride()), uint32_t(std::min<uint64_t>(reach, std::max<uint32_t>(v.GetSize(), 16))), divisor};
+            last = std::max(last, location + 1);
+        }
+    bool done[MostInputs] = {};
+    for (uint32_t i = 0; i < count; ++i) {
+        if (done[i]) continue;
+        const auto near = [&](const Input& a) {
+            return a.stride == inputs[i].stride && a.divisor == inputs[i].divisor && a.stride && (a.base > inputs[i].base ? a.base - inputs[i].base : inputs[i].base - a.base) < a.stride;
+        };
+        uint64_t start = inputs[i].base, end = start + inputs[i].bytes;
+        for (uint32_t j = i + 1; j < count; ++j) if (!done[j] && near(inputs[j])) { start = std::min(start, inputs[j].base); end = std::max(end, inputs[j].base + inputs[j].bytes); }
+        const bool good = end - start <= RingBytes / 2 && Readable(start, end - start);
+        if (good) {
+            buffers[used] = {PushShared(start, uint32_t(end - start)), uint32_t(end - start)};
+            states[used] = {inputs[i].stride, inputs[i].divisor};
+        } else ++stats.bad_inputs;
+        for (uint32_t j = i; j < count; ++j)
+            if (j == i || (!done[j] && near(inputs[j]))) {
+                done[j] = true;
+                DkVtxAttribState& a = attributes[inputs[j].location];
+                a.isFixed = !good;
+                a.bufferId = used;
+                a.offset = uint32_t(inputs[j].base - start);
+            }
+        used += good;
+    }
+    dkCmdBufBindVtxAttribState(cmd, attributes, last);
+    dkCmdBufBindVtxBufferState(cmd, states, used);
+    if (used) dkCmdBufBindVtxBuffers(cmd, 0, buffers, used);
+}
+/* False: there is nothing else to do in this draw */
+bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* depth) {
+    using Mode = AmdGpu::ColorControl::OperationMode;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& c = regs.color_buffers[i];
+        if (!color[i] || !c.info.fast_clear || !c.CmaskAddress() || !TakeClear(c.CmaskAddress())) continue;
+        const auto value = ClearColor(c);
+        const DkScissor all = {0, 0, color[i]->width, color[i]->height};
+        dkCmdBufSetScissors(cmd, 0, &all, 1);
+        dkCmdBufClearColorFloat(cmd, i, DkColorMask_RGBA, value[0], value[1], value[2], value[3]);
+        ++stats.clears;
+    }
+    bool only = false;
+    if (depth) {
+        const auto& dc = regs.depth_control;
+        const uint64_t table = regs.depth_buffer.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
+        const bool by_table = table && TakeClear(table), by_draw = regs.depth_render_control.depth_clear_enable && dc.depth_enable && dc.depth_write_enable;
+        if (by_table || by_draw) {
+            const DkScissor all = {0, 0, depth->width, depth->height};
+            dkCmdBufSetScissors(cmd, 0, &all, 1);
+            dkCmdBufClearDepthStencil(cmd, true, regs.depth_clear, 0, 0);
+            ++stats.clears;
+        }
+        only = by_draw && !regs.color_target_mask.raw;
+    }
+    const Mode mode = regs.color_control.mode;
+    return mode != Mode::EliminateFastClear && mode != Mode::FmaskDecompress && !only;
+}
+
+} // namespace
+
+extern "C" void video_window(void* window) {
+    if (swapchain) {
+        dkQueueWaitIdle(queue);
+        dkSwapchainDestroy(swapchain);
+        dkMemBlockDestroy(swap_memory);
+        swapchain = nullptr;
+    }
+    if (window) {
+        DkImageLayoutMaker maker;
+        DkImageLayout layout;
+        dkImageLayoutMakerDefaults(&maker, device);
+        maker.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression;
+        maker.format = DkImageFormat_RGBA8_Unorm;
+        maker.dimensions[0] = 1280;
+        maker.dimensions[1] = 720;
+        dkImageLayoutInitialize(&layout, &maker);
+        const uint32_t alignment = dkImageLayoutGetAlignment(&layout), size = (uint32_t(dkImageLayoutGetSize(&layout)) + alignment - 1) & ~(alignment - 1);
+        swap_memory = Block(size * 2, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+        DkImage const* both[2];
+        for (uint32_t i = 0; i < 2; ++i) { dkImageInitialize(&swap_images[i], &layout, swap_memory, i * size); both[i] = &swap_images[i]; }
+        DkSwapchainMaker swap_maker;
+        dkSwapchainMakerDefaults(&swap_maker, device, window, both, 2);
+        swapchain = dkSwapchainCreate(&swap_maker);
+    }
+}
+
+extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
+    say = log;
+    folder = shaders ? shaders : "";
+    DkDeviceMaker device_maker;
+    dkDeviceMakerDefaults(&device_maker);
+    device_maker.cbDebug = Complain;
+    device = dkDeviceCreate(&device_maker);
+    if (!device) return 0;
+    code_memory = Block(CodeBytes, Shared | DkMemBlockFlags_Code);
+    table_memory = Block(Descriptors * sizeof(DkImageDescriptor) + Samplers * sizeof(DkSamplerDescriptor), Shared);
+    constant_memory = Block(4096, Shared);
+    DkCmdBufMaker cmd_maker;
+    dkCmdBufMakerDefaults(&cmd_maker, device);
+    cmd_maker.cbAddMem = MoreCommands;
+    cmd = dkCmdBufCreate(&cmd_maker);
+    for (Slot& s : slots) {
+        s.commands = Block(CommandBytes, Shared);
+        s.ring = Block(RingBytes, Shared);
+        if (!s.commands || !s.ring) return 0;
+    }
+    DkQueueMaker queue_maker;
+    dkQueueMakerDefaults(&queue_maker, device);
+    queue_maker.flags = DkQueueFlags_Graphics;
+    queue = dkQueueCreate(&queue_maker);
+    Begin();
+    Video::Decoded one; // the descriptor 0: where there is no texture
+    one.width = one.height = one.levels = 1;
+    one.data.push_back(std::vector<uint8_t>(4, 255));
+    if (!MakeImage(white.image, white.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 1, 1, 1, 1, 0)) return 0;
+    Upload(white, one);
+    DkImageView view;
+    dkImageViewDefaults(&view, &white.image);
+    Describe(view);
+    return 1;
+}
+
+extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
+    const Regs& regs = *reinterpret_cast<const Regs*>(raw);
+    ++stats.draws;
+    if (!draw->count || draw->count > 4u << 20) { ++stats.skipped; return; }
+    Target *color[MostTargets] = {}, *depth = nullptr;
+    uint32_t count = 0, width = 16384, height = 16384;
+    const auto smallest = [&](const Target* t) { width = std::min(width, t->width); height = std::min(height, t->height); };
+    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable)
+        for (uint32_t i = 0; i < MostTargets; ++i) {
+            const auto& c = regs.color_buffers[i];
+            if (!c || !c.Address() || !regs.color_target_mask.GetMask(i)) continue;
+            color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), false);
+            if (color[i]) { count = i + 1; smallest(color[i]); }
+        }
+    if (regs.depth_buffer.DepthValid() && regs.depth_control.depth_enable) {
+        const auto& d = regs.depth_buffer;
+        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), DkImageFormat_ZF32, true);
+        if (depth) smallest(depth);
+    }
+    if (!count && !depth) { ++stats.skipped; return; }
+    DkImageView views[MostTargets], depth_view;
+    DkImageView const* bound[MostTargets] = {};
+    for (uint32_t i = 0; i < count; ++i) {
+        Target* t = color[i];
+        if (!t) t = TargetFor(i + 1, width, height, DkImageFormat_RGBA8_Unorm, false); // deko3d wants none missing: nothing is written there
+        if (!t) { ++stats.skipped; return; }
+        dkImageViewDefaults(&views[i], &t->image);
+        if (color[i]) views[i].format = FormatOf(regs.color_buffers[i].GetDataFmt(), regs.color_buffers[i].GetNumberFmt());
+        bound[i] = &views[i];
+        ++t->version;
+    }
+    if (depth) { dkImageViewDefaults(&depth_view, &depth->image); ++depth->version; }
+    dkCmdBufBindRenderTargets(cmd, bound, count, depth ? &depth_view : nullptr);
+    if (!Clears(regs, count, color, depth)) return;
+
+    DkPrimitive primitive;
+    using P = AmdGpu::PrimitiveType;
+    switch (regs.primitive_type) {
+    case P::PointList: primitive = DkPrimitive_Points; break;
+    case P::LineList: primitive = DkPrimitive_Lines; break;
+    case P::LineStrip: primitive = DkPrimitive_LineStrip; break;
+    case P::TriangleList:
+    case P::RectList: primitive = DkPrimitive_Triangles; break;
+    case P::TriangleFan: primitive = DkPrimitive_TriangleFan; break;
+    case P::TriangleStrip: primitive = DkPrimitive_TriangleStrip; break;
+    case P::QuadList: primitive = DkPrimitive_Quads; break;
+    default: ++stats.skipped; return;
+    }
+    if (!regs.vs_program.address) { ++stats.skipped; return; }
+    Ready* vertex = ShaderFor(raw, HwStage::Vertex);
+    Ready* pixel = regs.ps_program.address ? ShaderFor(raw, HwStage::Fragment) : nullptr;
+    if (!vertex || (regs.ps_program.address && !pixel)) { ++stats.skipped; return; }
+    const bool rectangle = regs.primitive_type == P::RectList;
+    if (rectangle && !vertex->has_corners) {
+        if (!Module(Video::Corners(vertex->stage.outputs), SHADER_GEOMETRY, vertex->corners)) { ++stats.skipped; return; }
+        vertex->has_corners = true;
+    }
+    DkShader const* shaders[3] = {&vertex->shader};
+    uint32_t shader_count = 1;
+    if (rectangle) shaders[shader_count++] = &vertex->corners;
+    if (pixel) shaders[shader_count++] = &pixel->shader;
+    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, shader_count);
+
+    bool clamp;
+    const bool turned = SetViewport(regs, clamp);
+    SetScissor(regs, width, height);
+    SetState(regs, count, color, depth, turned, clamp);
+
+    /* The first vertex and the first instance (shadPS4's GetDrawOffsets) */
+    uint32_t first_vertex = regs.index_offset, first_instance = 0;
+    if (vertex->fetch) {
+        const auto user = vertex->stage.info->UserData();
+        if (!first_vertex && vertex->fetch->vertex_offset_sgpr != -1) first_vertex = user[vertex->fetch->vertex_offset_sgpr];
+        if (vertex->fetch->instance_offset_sgpr != -1) first_instance = user[vertex->fetch->instance_offset_sgpr];
+    }
+    const uint32_t instances = std::max(draw->instances, 1u), index_bytes = draw->count * draw->index_size;
+    uint32_t vertices = draw->count;
+    DkGpuAddr index_at = 0;
+    if (draw->index_size) {
+        if (index_bytes > RingBytes / 4 || !Readable(draw->indices, index_bytes)) { ++stats.skipped; return; }
+        uint32_t most = 0;
+        const void* from = reinterpret_cast<const void*>(uintptr_t(draw->indices));
+        const bool strip = regs.enable_primitive_restart;
+        const auto look = [&](const auto* index, uint32_t end) { for (uint32_t i = 0; i < draw->count; ++i) if (!strip || index[i] != end) most = std::max<uint32_t>(most, index[i]); };
+        if (draw->index_size == 4) look(static_cast<const uint32_t*>(from), ~0u);
+        else look(static_cast<const uint16_t*>(from), 0xffff);
+        vertices = std::min(most, 0xffffffu) + 1;
+        index_at = PushShared(draw->indices, index_bytes);
+    }
+    BindBuffers(*vertex, regs, DkStage_Vertex, first_instance);
+    BindTextures(*vertex, DkStage_Vertex, color, count);
+    if (pixel) { BindBuffers(*pixel, regs, DkStage_Fragment, first_instance); BindTextures(*pixel, DkStage_Fragment, color, count); }
+    BindInputs(*vertex, regs, vertices + first_vertex, instances + first_instance);
+    if (draw->index_size) {
+        dkCmdBufSetPrimitiveRestart(cmd, regs.enable_primitive_restart, draw->index_size == 4 ? ~0u : 0xffffu);
+        dkCmdBufBindIdxBuffer(cmd, draw->index_size == 4 ? DkIdxFormat_Uint32 : DkIdxFormat_Uint16, index_at);
+        dkCmdBufDrawIndexed(cmd, primitive, draw->count, instances, 0, int32_t(first_vertex), first_instance);
+    } else dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image); // the next draw may read what this one wrote
+    ++stats.drawn;
+}
+
+extern "C" void video_fill(uint64_t address, uint64_t size) {
+    if (metas.size() < 4096 && size >= 64) for (auto& m : metas) if (m.first >= address && m.first < address + size) m.second = true;
+}
+
+/* What it would compute is not computed yet. But a surface is also cleared like this, when the shader fills its table. */
+extern "C" void video_dispatch(const uint32_t* raw) {
+    ++stats.dispatches;
+    Ready* r = reinterpret_cast<const Regs*>(raw)->cs_program.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute) : nullptr;
+    if (!r) return;
+    for (const auto& b : r->stage.info->buffers)
+        if (b.is_written && !b.IsSpecial()) { const auto v = b.GetSharp(*r->stage.info); video_fill(v.base_address, v.GetSize()); }
+}
+
+extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height) {
+    const auto found = targets.find(address);
+    const bool good = found != targets.end() && found->second.place.chunk;
+    if (swapchain) {
+        const int at = dkQueueAcquireImage(queue, swapchain);
+        DkImageView to;
+        dkImageViewDefaults(&to, &swap_images[at]);
+        if (good) {
+            DkImageView from;
+            dkImageViewDefaults(&from, &found->second.image);
+            from.format = DkImageFormat_RGBA8_Unorm;
+            const DkImageRect all = {0, 0, 0, std::min(width, found->second.width), std::min(height, found->second.height), 1}, screen = {0, 0, 0, 1280, 720, 1};
+            dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+            dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
+        } else {
+            const DkScissor all = {0, 0, 1280, 720};
+            dkCmdBufBindRenderTarget(cmd, &to, nullptr);
+            dkCmdBufSetScissors(cmd, 0, &all, 1);
+            dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 1);
+        }
+        End();
+        dkQueuePresentImage(queue, swapchain, at);
+    } else End();
+    ++(good ? stats.presented : stats.missing);
+    ++frame;
+    Begin();
+    Clean();
+    return good;
+}
+
+extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
+    const auto found = targets.find(address);
+    if (found == targets.end() || !found->second.place.chunk) return 0;
+    const Target& t = found->second;
+    const uint32_t bytes = t.width * t.height * 4;
+    if (bytes > size || bytes > RingBytes / 4) return 0;
+    DkImageView view;
+    dkImageViewDefaults(&view, &t.image);
+    const Room room = Reserve(bytes);
+    if (!room.cpu) return 0;
+    const DkImageRect all = {0, 0, 0, t.width, t.height, 1};
+    const DkCopyBuf out = {room.gpu, 0, 0};
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufCopyImageToBuffer(cmd, &view, &all, &out, 0);
+    End();
+    dkQueueWaitIdle(queue);
+    memcpy(to, room.cpu, bytes);
+    Begin();
+    return bytes;
+}
+
+extern "C" void video_stats(VideoStats* out) { *out = stats; }
+
+extern "C" void video_stop(void) {
+    End();
+    video_window(nullptr);
+    dkQueueWaitIdle(queue);
+    dkQueueDestroy(queue);
+    dkCmdBufDestroy(cmd);
+    for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
+    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
+    for (DkMemBlock block : {code_memory, table_memory, constant_memory}) dkMemBlockDestroy(block);
+    dkDeviceDestroy(device);
+    chunks.clear();
+    targets.clear();
+    textures.clear();
+    metas.clear();
+    ready.clear();
+    samplers.clear();
+    free_descriptors.clear();
+    white = {};
+    descriptor_count = sampler_count = code_used = slot = 0;
+    stats = {};
+}

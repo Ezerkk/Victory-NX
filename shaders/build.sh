@@ -63,6 +63,7 @@ if [[ ! -f $patched/done || shaders/patches/control_flow.patch -nt $patched/done
     touch "$patched/done"
 fi
 
+[[ $where == pc ]] || sources+=(video/draw.cpp)
 objects=() built=0
 for source in "${sources[@]}"; do
     name=${source#"$olympus"/}
