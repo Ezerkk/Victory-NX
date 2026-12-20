@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * What boot/gpu.c asks to be drawn (boot/switch/drawing.c does it). Elsewhere everything goes on, without an image. */
+#ifndef VICTORY_DRAWING_H
+#define VICTORY_DRAWING_H
+#include <stdbool.h>
+#include <stdint.h>
+#ifdef DRAWING
+void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices);
+void drawing_dispatch(const uint32_t *registers);
+void drawing_fill(uint64_t address, uint64_t size);
+void drawing_present(const void *surface, uint32_t width, uint32_t height);
+bool drawing_something(void);       /* a frame with an image came */
+bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
+void drawing_report(void);
+enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
+#else
+static inline void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices) {
+    (void)registers, (void)count, (void)instances, (void)index_size, (void)indices;
+}
+static inline void drawing_dispatch(const uint32_t *registers) { (void)registers; }
+static inline void drawing_fill(uint64_t address, uint64_t size) { (void)address, (void)size; }
+static inline void drawing_present(const void *surface, uint32_t width, uint32_t height) { (void)surface, (void)width, (void)height; }
+static inline void drawing_report(void) {}
+enum { DEVICE_STACK = 256 << 10 };
+#endif
+#endif

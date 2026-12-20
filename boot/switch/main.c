@@ -3,6 +3,7 @@
  * sdmc:/switch/victory-nx/jogo.txt. The program's files are in sdmc:/switch/victory-nx/jogo, and what it writes goes to
  * sdmc:/switch/victory-nx/dados. */
 #include "../boot.h"
+#include "../drawing.h"
 #include "../../switch/demand.h"
 #include "../../switch/exception.h"
 #include "../../switch/page.h"
@@ -114,6 +115,11 @@ static void *play(void *unused) {
     boot_stopped(0);
 }
 
+static void open_screen(Framebuffer *screen) { /* for the text */
+    framebufferCreate(screen, nwindowGetDefault(), PAGE_WIDTH, PAGE_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
+    framebufferMakeLinear(screen);
+}
+
 /* As in switch/main.c: an application asks the system to close it, instead of going back to the loader */
 extern u32 __nx_applet_exit_mode;
 
@@ -131,8 +137,7 @@ int main(void) {
 
     const uint16_t *font = consoleGetDefault()->font.gfx;
     Framebuffer screen;
-    framebufferCreate(&screen, nwindowGetDefault(), PAGE_WIDTH, PAGE_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
-    framebufferMakeLinear(&screen);
+    open_screen(&screen);
     exception_handler = catch_crash;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -144,13 +149,17 @@ int main(void) {
     }
 
     u64 saved = 0;
+    bool image = false, text = false; /* what has the screen, and what was asked to have it */
     while (appletMainLoop()) {
         padUpdate(&pad);
         /* While it runs, each button alone is of the program */
         const u64 buttons = padGetButtonsDown(&pad) ? padGetButtons(&pad) : 0;
         const u64 both = HidNpadButton_Plus | HidNpadButton_Minus, sticks = HidNpadButton_StickL | HidNpadButton_StickR;
         if ((buttons & both) == both || (atomic_load(&stopped) && buttons & HidNpadButton_Plus)) break;
-        if ((buttons & sticks) == sticks) boot_report(); /* for one that does not stop and does not go on */
+        if ((buttons & sticks) == sticks) { /* for one that does not stop and does not go on */
+            boot_report();
+            text = !text;
+        }
         const u64 now = armTicksToNs(armGetSystemTick());
         if (now - saved > 300000000) {
             save_output();
@@ -162,11 +171,24 @@ int main(void) {
             boot_progress();
             told = now;
         }
+        const bool wanted = drawing_something() && !text && !atomic_load(&stopped);
+        if (wanted && !image) {
+            framebufferClose(&screen);
+            image = drawing_window(nwindowGetDefault());
+            if (!image) open_screen(&screen);
+        } else if (!wanted && image && drawing_window(NULL)) {
+            image = false;
+            open_screen(&screen);
+        }
+        if (image) {
+            svcSleepThread(16000000);
+            continue;
+        }
         u32 stride;
         Page page = {(uint32_t *)framebufferBegin(&screen, &stride), font};
         page_clear(&page);
         page_text(&page, 1, 0, RGB(255, 150, 60), atomic_load(&stopped) ? "Victory-Nx: parou. Aperte + para sair; o texto está em " FOLDER "/jogo.txt"
-                                                                       : "Victory-Nx: rodando. + e - juntos saem; os dois analógicos apertados mostram onde cada thread está");
+                                                                       : "Victory-Nx: rodando. + e - juntos saem; os dois analógicos apertados trocam entre este texto e a imagem");
         for (int i = 0; i < SHOWN; ++i) {
             const char *line = lines[(line_count + 1 + i) % SHOWN];
             page_text(&page, 1, i + 2, !strncmp(line, "PAROU", 5) ? RGB(255, 100, 100) : RGB(235, 235, 245), line);
@@ -174,7 +196,8 @@ int main(void) {
         framebufferEnd(&screen);
     }
     save_output();
-    framebufferClose(&screen);
+    if (image) drawing_window(NULL);
+    else framebufferClose(&screen);
     if (!application) svcExitProcess(); /* the program's threads are still there: the loader cannot take it out of memory */
     return 0;
 }

@@ -5,6 +5,7 @@
 #ifndef VICTORY_DEVICES_H
 #define VICTORY_DEVICES_H
 #include "boot.h"
+#include "drawing.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -57,6 +58,7 @@ void events_trigger(uint64_t id, int16_t filter, uint64_t data); /* in all the q
 enum { SCREEN_BUFFERS = 16 };
 uint64_t *video_labels(int32_t handle); /* one for each buffer, 1 while it waits or is on the screen; or NULL */
 void video_flip(uint32_t buffer, int64_t argument); /* the video card got to the end of the frame */
+const void *video_buffer(uint32_t buffer, uint32_t *width, uint32_t *height); /* its memory */
 void video_report(void);
 
 /* ---- The video card ---- */

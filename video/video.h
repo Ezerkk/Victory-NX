@@ -19,7 +19,7 @@ typedef struct {
 } VideoDraw;
 typedef struct {
     uint64_t draws, drawn, dispatches, skipped, clears, feedback, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
-    unsigned targets, textures, bad_textures, reloaded, evicted, shaders, bad_shaders, compiled, bad_inputs;
+    unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs;
 } VideoStats;
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));

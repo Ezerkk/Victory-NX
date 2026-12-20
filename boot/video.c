@@ -89,6 +89,15 @@ void video_flip(uint32_t buffer, int64_t argument) {
     pthread_mutex_unlock(&lock);
 }
 
+const void *video_buffer(uint32_t buffer, uint32_t *width, uint32_t *height) {
+    pthread_mutex_lock(&lock);
+    const void *const memory = buffer < SCREEN_BUFFERS && buffers[buffer].used ? buffers[buffer].memory : NULL;
+    *width = attribute.width;
+    *height = attribute.height;
+    pthread_mutex_unlock(&lock);
+    return memory;
+}
+
 void video_report(void) {
     if (!open) return;
     const double seconds = (double)(last_flip - first_flip) / 1e9;

@@ -248,6 +248,13 @@ DkImageSwizzle Swizzle(AmdGpu::CompSwizzle c) {
     default: return DkImageSwizzle_Red;
     }
 }
+/* Who reads what was drawn waits for it; only once for each group of draws */
+uint64_t serial = 1, waited;
+void WaitDraws(uint64_t last) {
+    if (last <= waited) return;
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    waited = serial;
+}
 void SetSwizzle(DkImageView& view, const AmdGpu::CompMapping& m) {
     view.swizzle[0] = Swizzle(m.r);
     view.swizzle[1] = Swizzle(m.g);
@@ -301,13 +308,24 @@ bool MakeImage(DkImage& image, Place& place, DkImageType type, DkImageFormat for
     return true;
 }
 
+/* Enough to notice that the program wrote something else in the same place: a few of the words */
+uint64_t Sample(uint64_t address, uint64_t span, uint32_t points) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(uintptr_t(address));
+    const uint64_t step = std::max<uint64_t>(8, span / points & ~7ull);
+    uint64_t hash = span, word;
+    for (uint64_t i = 0; i + 8 <= span; i += step) { memcpy(&word, bytes + i, 8); hash = Mix(hash, word); }
+    return hash;
+}
+constexpr uint32_t Few = 64, Many = 4096;
+
 /* ---- What is drawn on ---- */
 struct Target {
     DkImage image;
     Place place;
     uint32_t width = 0, height = 0;
     DkImageFormat format = DkImageFormat_None;
-    uint64_t version = 1, copied = 0; // of what is drawn, and of what there is in the cut
+    uint64_t last = 0, copied = ~0ull; // the last draw on it, and the one that the cut has
+    uint64_t bytes = 0, sum = 0, checked = 0; // in the program's memory, to notice that something else is there now
     std::unordered_map<uint64_t, uint32_t> descriptors; // by format and order of the colors
     /* Surfaces are larger than what is seen, up to the next tile, and who reads them wants only that */
     std::unique_ptr<Target> cut;
@@ -323,7 +341,7 @@ void Forget(Target& t) {
     if (t.cut) Forget(*t.cut);
     t.cut.reset();
 }
-Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, bool depth) {
+Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, uint32_t pixel, bool depth) {
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
     const bool was_depth = t.format == DkImageFormat_ZF32;
@@ -337,6 +355,8 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
         return nullptr;
     }
     ++stats.targets;
+    t.bytes = uint64_t(width) * height * pixel;
+    t.sum = Readable(address, t.bytes) ? Sample(address, t.bytes, Few) : 0;
     DkImageView view; // the program may use it before it clears it
     dkImageViewDefaults(&view, &t.image);
     dkCmdBufBindRenderTargets(cmd, nullptr, 0, nullptr);
@@ -358,17 +378,17 @@ Target& Cut(Target& t, uint32_t width, uint32_t height) {
         cut->format = t.format;
         if (!MakeImage(cut->image, cut->place, DkImageType_2D, t.format, width, height, 1, 1, DkImageFlags_Usage2DEngine | (t.format == DkImageFormat_ZF32 ? DkImageFlags_UsageRender | DkImageFlags_HwCompression : 0))) return t;
         t.cut = std::move(cut);
-        t.copied = 0;
+        t.copied = ~0ull;
     }
-    if (t.copied != t.version) {
+    if (t.copied != t.last) {
         DkImageView from, to;
         dkImageViewDefaults(&from, &t.image);
         dkImageViewDefaults(&to, &t.cut->image);
         const DkImageRect all = {0, 0, 0, width, height, 1};
-        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+        WaitDraws(t.last);
         dkCmdBufCopyImage(cmd, &from, &all, &to, &all, 0);
         dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
-        t.copied = t.version;
+        t.copied = t.last;
         ++stats.cuts;
     }
     return *t.cut;
@@ -408,40 +428,28 @@ struct Texture {
     DkImageFormat format = DkImageFormat_None;
     DkImageType type = DkImageType_2D;
     uint32_t levels = 1, slices = 1;
-    uint64_t address = 0, span = 0, sum = 0, checked = 0, used = 0;
+    uint64_t address = 0, span = 0, sum = 0, quick = 0, checked = 0, used = 0;
     std::unordered_map<uint64_t, uint32_t> descriptors;
     bool bad = false;
 };
 std::unordered_map<uint64_t, Texture> textures;
 Texture white;
 
-/* Enough to notice that it changed: the program may write another texture in the same place */
-uint64_t Sample(uint64_t address, uint64_t span) {
-    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(uintptr_t(address));
-    const uint64_t step = std::max<uint64_t>(64, span / 4096 & ~7ull);
-    uint64_t hash = span, word;
-    for (uint64_t i = 0; i + 8 <= span; i += step) { memcpy(&word, bytes + i, 8); hash = Mix(hash, word); }
-    return hash;
-}
 void Upload(Texture& t, const Video::Decoded& d) {
     DkImageView view;
     dkImageViewDefaults(&view, &t.image);
-    const uint32_t side = d.block ? 4 : 1;
+    view.mipLevelCount = 1;
     for (uint32_t level = 0; level < d.levels; ++level) {
-        const uint32_t w = std::max(d.width >> level, 1u), h = std::max(d.height >> level, 1u);
-        const uint32_t slices = d.volume ? std::max(d.slices >> level, 1u) : d.slices;
-        const uint32_t bytes = uint32_t(d.data[level].size() / slices);
+        const DkCopyBuf from = {Push(d.data[level].data(), uint32_t(d.data[level].size())), 0, 0};
+        const DkImageRect to = {0, 0, 0, std::max(d.width >> level, 1u), std::max(d.height >> level, 1u), d.volume ? std::max(d.slices >> level, 1u) : d.slices};
         view.mipLevelOffset = uint8_t(level);
-        for (uint32_t slice = 0; slice < slices; ++slice) {
-            const DkCopyBuf from = {Push(d.data[level].data() + size_t(slice) * bytes, bytes), 0, 0};
-            const DkImageRect to = {0, 0, slice, (w + side - 1) / side * side > w && level ? w : w, h, 1};
-            dkCmdBufCopyBufferToImage(cmd, &from, &view, &to, 0);
-        }
+        dkCmdBufCopyBufferToImage(cmd, &from, &view, &to, 0);
         stats.texture_bytes += d.data[level].size();
     }
     dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
 }
 Texture* TextureFor(const AmdGpu::Image& image) {
+    if (!image.Address()) return nullptr;
     const uint64_t key = Hash(&image, sizeof image);
     Texture& t = textures[key];
     t.used = frame;
@@ -449,7 +457,10 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     if (t.place.chunk) {
         if (t.checked == frame || !Readable(t.address, t.span)) return &t;
         t.checked = frame;
-        const uint64_t sum = Sample(t.address, t.span);
+        const uint64_t quick = Sample(t.address, t.span, Few);
+        if (quick == t.quick && (frame + (t.address >> 12)) % 16) return &t; // and once in a while a better look
+        const uint64_t sum = Sample(t.address, t.span, Many);
+        t.quick = quick;
         if (sum == t.sum) return &t;
         t.sum = sum;
         Video::Decoded again;
@@ -475,7 +486,8 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     if (!MakeImage(t.image, t.place, t.type, t.format, d.width, d.height, d.slices, d.levels, 0)) return nullptr;
     t.address = image.Address();
     t.span = d.span;
-    t.sum = Sample(t.address, t.span);
+    t.sum = Sample(t.address, t.span, Many);
+    t.quick = Sample(t.address, t.span, Few);
     t.checked = frame;
     Upload(t, d);
     ++stats.textures;
@@ -553,6 +565,17 @@ uint64_t Resources(const Ready& r) {
     const auto& info = *r.stage.info;
     const auto order = [](const AmdGpu::CompMapping& m) { return uint64_t(m.r) | uint64_t(m.g) << 4 | uint64_t(m.b) << 8 | uint64_t(m.a) << 12; };
     uint64_t hash = 1;
+    if (info.has_fetch_shader) { // the code that reads the corners is apart, and another one may come with the same shader
+        uint64_t address;
+        memcpy(&address, info.user_data.data() + info.fetch_shader_sgpr_base, 8);
+        address &= 0xfffffffffffc;
+        for (int i = 0; i < 256; ++i) {
+            if ((!i || !((address + 4 * i) & 4095)) && !Readable(address + 4 * i, 4)) break;
+            const uint32_t word = reinterpret_cast<const uint32_t*>(uintptr_t(address))[i];
+            hash = Mix(hash, word);
+            if ((word & 0xffffff00) == 0xbe802000) break; // S_SETPC, the end
+        }
+    }
     if (r.fetch)
         for (const auto& a : r.fetch->attributes) {
             const auto v = a.GetSharp(info);
@@ -783,8 +806,20 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             view.type = kind == Kind::Array ? DkImageType_2DArray : kind == Kind::Volume ? DkImageType_3D : kind == Kind::Cube ? DkImageType_Cubemap : DkImageType_2D;
             if (kind == Kind::Flat || kind == Kind::Shadow) view.layerCount = 1;
         };
-        if (const auto found = targets.find(image.Address()); found != targets.end() && found->second.place.chunk) { // something that was drawn
+        auto found = targets.find(image.Address());
+        if (found != targets.end() && found->second.place.chunk && found->second.checked != frame) {
+            Target& t = found->second;
+            t.checked = frame;
+            if (t.last != serial && Readable(image.Address(), t.bytes) && Sample(image.Address(), t.bytes, Few) != t.sum) {
+                Forget(t);
+                targets.erase(found);
+                found = targets.end();
+                ++stats.replaced;
+            }
+        }
+        if (found != targets.end() && found->second.place.chunk) { // something that was drawn
             for (uint32_t c = 0; c < colors; ++c) if (color[c] == &found->second) ++stats.feedback;
+            WaitDraws(found->second.last);
             Target& target = Cut(found->second, uint32_t(image.width) + 1, uint32_t(image.height) + 1);
             auto& made = target.descriptors[look];
             if (!made) {
@@ -996,27 +1031,28 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         for (uint32_t i = 0; i < MostTargets; ++i) {
             const auto& c = regs.color_buffers[i];
             if (!c || !c.Address() || !regs.color_target_mask.GetMask(i)) continue;
-            color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), false);
+            color[i] = TargetFor(c.Address(), c.Pitch(), c.Height(), FormatOf(c.GetDataFmt(), c.GetNumberFmt()), AmdGpu::NumBitsPerBlock(c.GetDataFmt()) / 8, false);
             if (color[i]) { count = i + 1; smallest(color[i]); }
         }
     if (regs.depth_buffer.DepthValid() && regs.depth_control.depth_enable) {
         const auto& d = regs.depth_buffer;
-        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), DkImageFormat_ZF32, true);
+        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), DkImageFormat_ZF32, 4, true);
         if (depth) smallest(depth);
     }
     if (!count && !depth) { ++stats.skipped; return; }
+    ++serial;
     DkImageView views[MostTargets], depth_view;
     DkImageView const* bound[MostTargets] = {};
     for (uint32_t i = 0; i < count; ++i) {
         Target* t = color[i];
-        if (!t) t = TargetFor(i + 1, width, height, DkImageFormat_RGBA8_Unorm, false); // deko3d wants none missing: nothing is written there
+        if (!t) t = TargetFor(i + 1, width, height, DkImageFormat_RGBA8_Unorm, 4, false); // deko3d wants none missing: nothing is written there
         if (!t) { ++stats.skipped; return; }
         dkImageViewDefaults(&views[i], &t->image);
         if (color[i]) views[i].format = FormatOf(regs.color_buffers[i].GetDataFmt(), regs.color_buffers[i].GetNumberFmt());
         bound[i] = &views[i];
-        ++t->version;
+        t->last = serial;
     }
-    if (depth) { dkImageViewDefaults(&depth_view, &depth->image); ++depth->version; }
+    if (depth) { dkImageViewDefaults(&depth_view, &depth->image); depth->last = serial; }
     dkCmdBufBindRenderTargets(cmd, bound, count, depth ? &depth_view : nullptr);
     if (!Clears(regs, count, color, depth)) return;
 
@@ -1083,7 +1119,6 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         dkCmdBufBindIdxBuffer(cmd, draw->index_size == 4 ? DkIdxFormat_Uint32 : DkIdxFormat_Uint16, index_at);
         dkCmdBufDrawIndexed(cmd, primitive, draw->count, instances, 0, int32_t(first_vertex), first_instance);
     } else dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
-    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image); // the next draw may read what this one wrote
     ++stats.drawn;
 }
 
@@ -1169,6 +1204,8 @@ extern "C" void video_stop(void) {
     metas.clear();
     ready.clear();
     samplers.clear();
+    serial = 1;
+    waited = 0;
     free_descriptors.clear();
     white = {};
     descriptor_count = sampler_count = code_used = slot = 0;

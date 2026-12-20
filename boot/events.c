@@ -30,7 +30,7 @@ volatile bool devices_stopping;
 void device_thread(void *(*run)(void *), void *argument) {
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, 256 << 10);
+    pthread_attr_setstacksize(&attributes, DEVICE_STACK);
     pthread_mutex_lock(&device_lock);
     if (device_count == sizeof device_threads / sizeof *device_threads ||
         pthread_create(&device_threads[device_count++], &attributes, run, argument)) boot_stop("uma thread do sistema não começou");

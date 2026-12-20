@@ -49,8 +49,12 @@ static uint8_t constant_memory[CONSTANTS], shared_memory[SHARED];
 static _Thread_local Queue *current;
 /* All that SET_* wrote, each kind from its own 0. The ones of the shaders are of each queue. */
 enum { REGISTERS = 0x400 };
-static uint32_t context_registers[REGISTERS], user_registers[REGISTERS], shader_registers[1 + RINGS][REGISTERS];
+static uint32_t registers[0xd000], ring_registers[RINGS][REGISTERS]; /* the first has the ones of the graphics in their places */
+static uint32_t *const context_registers = registers + 0xa000, *const user_registers = registers + 0xc000;
+static uint32_t *shader_registers(const Queue *q) { return q == queues ? registers + 0x2c00 : ring_registers[q - queues - 1]; }
 static uint32_t index_type, instances = 1;
+static uint64_t index_base;
+static uint64_t indirect_draws; /* they are not drawn yet */
 static struct { uint64_t submissions, frames, draws, dispatches, unknown; } total;
 
 const char *gpu_here(void) {
@@ -173,6 +177,7 @@ static void copy_dma(const uint32_t *p) {
     if (p[3] == 0x3022c || to == 1) return; /* a register of the cache, or GDS */
     if (from == 1) { from_shared(address, p[1] & 0xffff, size); return; }
     if (from != 2) { write_memory(address, (const void *)(uintptr_t)address_of(p[1], p[2]), size); return; }
+    drawing_fill(address, size);
     if (address & 3) return;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (uint32_t i = 0; i < size / 4; ++i) ((uint32_t *)(uintptr_t)address)[i] = p[1];
@@ -202,11 +207,16 @@ static void set_registers(const Queue *q, uint32_t *registers, const uint32_t *p
     if (first > REGISTERS || size - 1 > REGISTERS - first) complain(q, packet, "registrador fora do lugar");
     else memcpy(registers + first, packet + 2, (size - 1) * 4);
 }
-static void draw(uint32_t code) {
+static void draw(uint32_t code, const uint32_t *p, uint32_t size) {
     ++total.draws;
     const bool indexed = code != DRAW_INDIRECT && code != DRAW_INDIRECT_MULTI && code != DRAW_AUTO;
     const bool indirect = code != DRAW_INDEX && code != DRAW_AUTO && code != DRAW_INDEX_OFFSET;
-    census_draw(shader_registers[0], context_registers, user_registers, &(DrawKind){indexed, indirect, index_type, instances});
+    census_draw(shader_registers(queues), context_registers, user_registers, &(DrawKind){indexed, indirect, index_type, instances});
+    const uint32_t bytes = index_type & 3 ? 4 : 2;
+    if (code == DRAW_AUTO && size >= 1) drawing_draw(registers, p[0], instances, 0, 0);
+    else if (code == DRAW_INDEX && size >= 4) drawing_draw(registers, p[3], instances, bytes, address_of(p[1], p[2] & 0xffff));
+    else if (code == DRAW_INDEX_OFFSET && size >= 3) drawing_draw(registers, p[2], instances, bytes, index_base + (uint64_t)p[1] * bytes);
+    else ++indirect_draws;
 }
 
 static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int depth) {
@@ -227,15 +237,20 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
             const bool any = flip_first != flip_last;
             flip_first += any;
             pthread_mutex_unlock(&lock);
-            if (any) video_flip(buffer, argument);
+            if (!any) break;
+            uint32_t width, height;
+            const void *const surface = video_buffer(buffer, &width, &height);
+            drawing_present(surface, width, height);
+            video_flip(buffer, argument);
             break;
         case DRAW_INDIRECT: case DRAW_INDEX_INDIRECT: case DRAW_INDEX: case DRAW_INDIRECT_MULTI: case DRAW_AUTO: case DRAW_INDEX_OFFSET:
         case DRAW_INDEX_INDIRECT_MULTI: case DRAW_INDEX_INDIRECT_COUNT:
-            draw(code);
+            draw(code, p, size);
             break;
         case DISPATCH_DIRECT: case DISPATCH_INDIRECT:
             __atomic_fetch_add(&total.dispatches, 1, __ATOMIC_RELAXED);
-            census_dispatch(shader_registers[q - queues]);
+            census_dispatch(shader_registers(q));
+            if (q == queues) drawing_dispatch(registers);
             break;
         case COND_EXEC:
             if (size >= 3 && !*(const uint8_t *)(uintptr_t)address_of(p[0] & ~3u, p[1] & 0xffff)) skip = p[2] & 0x3fff;
@@ -274,11 +289,12 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
         case WAIT_CONSTANTS: if (q->constants_done <= q->draws_done) run_constants(q, false); break;
         /* What these change is of the drawing, which does not exist yet */
         case SET_CONTEXT: set_registers(q, context_registers, packet, size); break;
-        case SET_SHADER: set_registers(q, shader_registers[q - queues], packet, size); break;
+        case SET_SHADER: set_registers(q, shader_registers(q), packet, size); break;
         case SET_USER_CONFIG: set_registers(q, user_registers, packet, size); break;
+        case INDEX_BASE: if (size >= 2) index_base = address_of(p[0], p[1] & 0xffff); break;
         case INDEX_TYPE: index_type = p[0]; break;
         case INSTANCES: instances = p[0]; break;
-        case SET_BASE: case CLEAR_STATE: case INDEX_BUFFER_SIZE: case SET_PREDICATION: case INDEX_BASE: case CONTEXT_CONTROL:
+        case SET_BASE: case CLEAR_STATE: case INDEX_BUFFER_SIZE: case SET_PREDICATION: case CONTEXT_CONTROL:
         case STREAM_OUT_UPDATE: case SYNC_ME: case SURFACE_SYNC: case ACQUIRE_MEMORY: case SET_CONFIG:
         case SET_QUEUE: case LOD_STATS: break;
         default: complain(q, packet, "comando desconhecido");
@@ -411,4 +427,6 @@ void gpu_report(void) {
         if (q->count && place) printf(", espera %#x em %p (máscara %#x, agora %#x)", q->wait_value, (const void *)place, q->wait_mask, *place);
         if (q->count) printf("\n");
     }
+    if (indirect_draws) printf("  %llu desenhos com a conta na memória, que ainda não são feitos\n", (unsigned long long)indirect_draws);
+    drawing_report();
 }
