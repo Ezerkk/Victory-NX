@@ -44,6 +44,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 | `recomp/` | Tradutor de x86-64 para C e o que o código traduzido usa |
 | `boot/` | O que um programa traduzido precisa para rodar: memória, threads, tela, placa de vídeo, som, controle e ligação com o PS4 Core, no PC e no Switch |
 | `shaders/` | Tradutor de shaders do PS4 para o Switch |
+| `video/` | A placa de vídeo do PS4 na do Switch: por enquanto, a leitura das texturas |
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |

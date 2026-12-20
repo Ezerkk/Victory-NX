@@ -20,6 +20,8 @@ recomp=$!
 boot=$!
 (if bash tests/shaders/build.sh --check; then bash tests/shaders/build.sh; else echo "shaders: teste pulado"; fi) > out/tests/shaders.txt 2>&1 &
 shaders=$!
+(if bash shaders/build.sh --check; then bash tests/video/build.sh; else echo "texturas: teste pulado"; fi) > out/tests/video.txt 2>&1 &
+video=$!
 trap wait EXIT # they must not go on alone when another test fails
 "$PY" -I tests/test_check_repo.py
 for t in event_flag offline imports; do
@@ -38,6 +40,8 @@ wait "$boot" || { cat out/tests/boot.txt; exit 1; }
 tail -1 out/tests/boot.txt
 wait "$shaders" || { cat out/tests/shaders.txt; exit 1; }
 tail -1 out/tests/shaders.txt
+wait "$video" || { cat out/tests/video.txt; exit 1; }
+tail -1 out/tests/video.txt
 wait "$recomp" || { cat out/tests/recomp.txt; exit 1; }
 cat out/tests/recomp.txt
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc

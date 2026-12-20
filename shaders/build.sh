@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The translator of shaders: out/shaders/pc/libshaders.a and out/shaders/switch/libshaders.a. Only what changed.
+# The translator of shaders, and what video/ has that needs the same sources: out/shaders/pc/libshaders.a and out/shaders/switch/libshaders.a. Only what changed.
 #
 # build.sh pc|switch
 # build.sh --check      is all that here?
@@ -24,7 +24,7 @@ TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$
 
 gpu=$olympus/gpu third=$olympus/third_party shim=$olympus/switch/gpulib/shim
 flags=(-std=c++23 -O2 -fno-strict-aliasing -ffunction-sections -DFMT_HEADER_ONLY -DNDEBUG -D__SWITCH__
-       -DBOOST_CONTAINER_USER_DEFINED_THROW_CALLBACKS -Ishaders)
+       -DBOOST_CONTAINER_USER_DEFINED_THROW_CALLBACKS -Ishaders -Ivideo)
 theirs=(-w)
 if [[ $where == pc ]]; then
     command -v clang++ >/dev/null || PATH=$PATH:$PWD/../ferramentas/msys64/clang64/bin
@@ -47,7 +47,7 @@ fi
 for folder in "$shim" "$gpu/shim" "$gpu/shadps4" "$gpu/third_party/"{gcn/include,sirit/include,sirit/src,sirit/externals/SPIRV-Headers/include,half/include} \
               "$third/"{magic_enum/include,boost,fmt/include,SPIRV-Cross}; do flags+=(-isystem "$folder"); done
 
-sources=(shaders/*.cpp "$shim/xbyak_interp.cpp" "$gpu/shadps4/video_core/amdgpu/"{pixel_format,tiling}.cpp
+sources=(shaders/*.cpp video/texture.cpp "$shim/xbyak_interp.cpp" "$gpu/shadps4/video_core/amdgpu/"{pixel_format,tiling}.cpp
          "$third/SPIRV-Cross/"{spirv_cross,spirv_parser,spirv_cross_parsed_ir,spirv_cfg,spirv_glsl}.cpp)
 while IFS= read -r source; do sources+=("$source"); done < <(find "$gpu/shadps4/shader_recompiler" "$gpu/third_party/sirit/src" -name '*.cpp' | sort)
 
@@ -69,11 +69,11 @@ for source in "${sources[@]}"; do
     [[ ! -f $patched/${name##*/} ]] || source=$patched/${name##*/}
     object=$out/$(tr '/' '_' <<< "${name%.cpp}").o
     objects+=("$object")
-    [[ $object -nt $source && ($source != shaders/* || -z $(find shaders -name '*.h' -newer "$object")) ]] && continue
+    [[ $object -nt $source && (($source != shaders/* && $source != video/*) || -z $(find shaders video -name '*.h' -newer "$object")) ]] && continue
     while (($(jobs -rp | wc -l) >= JOBS)); do wait -n || true; done
     rm -f "$object"
     extra=("${theirs[@]}")
-    [[ $source == shaders/* ]] && extra=(-Wall -Wextra -Werror)
+    [[ $source == shaders/* || $source == video/* ]] && extra=(-Wall -Wextra -Werror)
     "$compiler" "${flags[@]}" "${extra[@]}" -c "$source" -o "$object" 2> "${object%.o}.txt" &
     built=$((built + 1))
 done

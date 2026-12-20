@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What video/ does without a video card, on this PC. Needs what shaders/build.sh needs.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/../.."
+command -v clang >/dev/null || PATH=$PATH:$PWD/../ferramentas/msys64/clang64/bin
+bash shaders/build.sh pc
+out=out/video
+mkdir -p "$out"
+TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$TMP TMPDIR=$TMP
+clang -std=gnu23 -O2 -Wall -Wextra -Werror -c tests/video/test_textures.c -o "$out/test_textures.o"
+clang++ -static -o "$out/textures.exe" "$out/test_textures.o" out/shaders/pc/libshaders.a
+timeout 60 "$out/textures.exe"
