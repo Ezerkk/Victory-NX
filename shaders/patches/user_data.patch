@@ -1,0 +1,42 @@
+Of Victory-Nx, to xbyak_interp.cpp of OlympusPort (GPL-2.0-or-later). The registers that a walker starts from, and where
+it writes, are memory of the translator: asking if the guest may read it made every table of resources come out empty.
+--- a/xbyak_interp.cpp
++++ b/xbyak_interp.cpp
+@@ -149,7 +149,7 @@
+         uint64_t v = 0;
+         /* the interpreter's rules: an address outside the guest range or unreadable reads 0 */
+         const uint64_t a = (n.parent < 0 ? (uint64_t)(uintptr_t)user_data : ptrs[n.parent]) + uint64_t(n.off);
+-        if (Readable(a, 8)) std::memcpy(&v, (const void*)(uintptr_t)a, 8);
++        if (n.parent < 0 || Readable(a, 8)) std::memcpy(&v, (const void*)(uintptr_t)a, 8);
+         ptrs[i] = v & 0xFFFFFFFFFFFFull;
+         /* every dword the program copies from this level readable at once */
+         span[i] = n.lo < n.hi && (gow3_walker_tool_memory || GuestAddr(ptrs[i] + uint64_t(n.hi) - 1)) &&
+@@ -265,6 +265,10 @@
+         if (o.index < NUM_REGS) a += r[o.index];
+         return a;
+     };
++    /* the user data and the result are of who calls, and not of the guest */
++    auto own = [&](const Operand& o, uint64_t a) {
++        return o.base == RSI || a - (uint64_t)(uintptr_t)user_data < 64;
++    };
+     auto read = [&](const Operand& o) -> uint64_t {
+         switch (o.kind) {
+         case K_REG: return r[o.reg] & mask(o.bits);
+@@ -273,7 +277,7 @@
+             uint64_t a = addr_of(o);
+             /* user data pointing at memory the game already freed or reused (log 153: a load
+              * from 0xfac01ffc7ff while POS300 was loading took the process down): read as 0 */
+-            if (!Readable(a, o.bits == 64 ? 8 : 4)) return 0;
++            if (!own(o, a) && !Readable(a, o.bits == 64 ? 8 : 4)) return 0;
+             if (o.bits == 64) { uint64_t v; std::memcpy(&v, (const void*)(uintptr_t)a, 8); return v; }
+             uint32_t v; std::memcpy(&v, (const void*)(uintptr_t)a, 4); return v;
+         }
+@@ -285,7 +289,7 @@
+             r[o.reg] = v & mask(o.bits); /* 32-bit writes clear the upper half */
+         } else if (o.kind == K_MEM) {
+             uint64_t a = addr_of(o);
+-            if (!Readable(a, o.bits == 64 ? 8 : 4)) return;
++            if (!own(o, a) && !Readable(a, o.bits == 64 ? 8 : 4)) return;
+             if (o.bits == 64) std::memcpy((void*)(uintptr_t)a, &v, 8);
+             else { uint32_t w = (uint32_t)v; std::memcpy((void*)(uintptr_t)a, &w, 4); }
+         }

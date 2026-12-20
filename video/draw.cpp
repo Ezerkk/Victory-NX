@@ -316,7 +316,6 @@ DkImageFormat FormatOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { // DkImag
     case DF::Format32_32: return DkImageFormat_RG32_Float;
     case DF::Format32_32_32_32: return DkImageFormat_RGBA32_Float;
     case DF::Format2_10_10_10: return DkImageFormat_RGB10A2_Unorm;
-    case DF::Format4_4_4_4: return DkImageFormat_RGBA4_Unorm;
     case DF::Format10_11_11:
     case DF::Format11_11_10: return DkImageFormat_RG11B10_Float;
     case DF::FormatBc1: return linear ? DkImageFormat_RGBA_BC1 : DkImageFormat_RGBA_BC1_sRGB;
@@ -549,7 +548,8 @@ Texture* TextureFor(const AmdGpu::Image& image) {
         return &t;
     }
     Video::Decoded d;
-    t.format = FormatOf(image.GetDataFmt(), image.GetNumberFmt());
+    const bool small = image.GetDataFmt() == AmdGpu::DataFormat::Format4_4_4_4; // Decode makes it larger
+    t.format = FormatOf(small ? AmdGpu::DataFormat::Format8_8_8_8 : image.GetDataFmt(), image.GetNumberFmt());
     if (t.format == DkImageFormat_None || !Video::Decode(image, true, 2048, d)) {
         if (t.format == DkImageFormat_None || Readable(image.Address(), 256)) {
             t.bad = true; // and not only for now

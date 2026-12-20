@@ -163,11 +163,13 @@ begin picture
 finish picture, 0, 6
 
 # light: how a game corrects the brightness: (texture * a) to the power of b, over c; and the square root of the alpha.
-# s[0:7] texture, s[8:11] sampler, s[12:15] the constants, s16 M0
+# s[0:7] texture, s[8:11] sampler, s[12:13] a table with where the constants are, s14 M0
 begin light
-    s_mov_b32 m0, s16
+    s_mov_b32 m0, s14
     s_wqm_b64 exec, exec
-    s_buffer_load_dwordx4 s[20:23], s[12:15], 0
+    s_load_dwordx4 s[16:19], s[12:13], 4
+    s_waitcnt 0
+    s_buffer_load_dwordx4 s[20:23], s[16:19], 0
     v_interp_p1_f32 v2, v0, attr1.x
     v_interp_p2_f32 v2, v1, attr1.x
     v_interp_p1_f32 v3, v0, attr1.y

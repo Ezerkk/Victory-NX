@@ -18,7 +18,7 @@ void test_shaders_start(void *memory, const uint32_t **in, uint32_t **out);
 char *test_shader_glsl(int which, char *error, size_t size);
 /* The registers of a draw, without its surfaces: the vertex shader is `corner` and the one of pixels is `pixel`. The places
  * are from the start of the memory: the four corners (6 floats each), the 4 constants, the 3 of `light`, and the picture of 16x16. */
-enum { TEST_CONSTANTS = 0x6000, TEST_LIGHT = 0x6200, TEST_CORNERS = 0x7000, TEST_PICTURE = 0x8000, TEST_FREE = 0x9000, TEST_PIXEL_DATA = 0x2c0c };
+enum { TEST_CONSTANTS = 0x6000, TEST_LIGHT = 0x6200, TEST_LIGHT_TABLE = 0x6300, TEST_CORNERS = 0x7000, TEST_PICTURE = 0x8000, TEST_FREE = 0x9000, TEST_PIXEL_DATA = 0x2c0c };
 uint32_t *test_shader_draw(int pixel);
 /* What a compute shader has to answer */
 uint32_t test_shader_answer(int which, const uint32_t *in, int i);

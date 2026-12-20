@@ -51,15 +51,16 @@ sources=(shaders/*.cpp video/texture.cpp "$shim/xbyak_interp.cpp" "$gpu/shadps4/
          "$third/SPIRV-Cross/"{spirv_cross,spirv_parser,spirv_cross_parsed_ir,spirv_cfg,spirv_glsl}.cpp)
 while IFS= read -r source; do sources+=("$source"); done < <(find "$gpu/shadps4/shader_recompiler" "$gpu/third_party/sirit/src" -name '*.cpp' | sort)
 
-# Later corrections of shadPS4, in copies
+# Later corrections of shadPS4 and our own, in copies
 patched=$out/patched
-if [[ ! -f $patched/done || shaders/patches/control_flow.patch -nt $patched/done ]]; then
+if [[ ! -f $patched/done || -n $(find shaders/patches -newer "$patched/done") ]]; then
     rm -rf "$patched"
     mkdir -p "$patched"
     for name in control_flow_graph structured_control_flow; do
         tr -d '\r' < "$gpu/shadps4/shader_recompiler/frontend/$name.cpp" > "$patched/$name.cpp"
     done
-    patch -s -p1 -d "$patched" < shaders/patches/control_flow.patch
+    tr -d '\r' < "$shim/xbyak_interp.cpp" > "$patched/xbyak_interp.cpp"
+    for change in shaders/patches/*.patch; do patch -s -p1 -d "$patched" < "$change"; done
     touch "$patched/done"
 fi
 

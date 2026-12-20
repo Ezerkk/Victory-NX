@@ -91,7 +91,7 @@ static int test_back(int format, uint32_t size, int organization, uint32_t width
     memcpy(before, memory, MEMORY);
     for (uint32_t i = 0; i < width * height; ++i) { /* out of its place, and then back */
         uint32_t place = got(i, size);
-        if (size > 2) memset(memory + (size_t)place * size, 0xee, size);
+        memset(memory + (size_t)place * size, 0xee, size);
     }
     CHECK(texture_store(t, rows));
     const bool same = !memcmp(before, memory, MEMORY);
@@ -103,7 +103,18 @@ static int test_back(int format, uint32_t size, int organization, uint32_t width
     CHECK_EQ(texture_level(t, 0, rows, MEMORY), bytes);
     for (size_t i = 0; i < bytes; ++i) CHECK_EQ(rows[i], 0x55);
     describe(t, format, organization, 4096, 4096, 4096, 1); /* does not fit */
-    CHECK(size < 4 || !texture_store(t, rows));
+    CHECK(!texture_store(t, rows));
+    return 0;
+}
+/* 4 bits for each color come out as 8 */
+static int test_four_bits(void) {
+    uint32_t t[8];
+    uint16_t colors[32 * 32];
+    for (int i = 0; i < 32 * 32; ++i) colors[i] = (uint16_t)(i * 40503u >> 3);
+    describe(t, RGBA4, THIN_1D, 32, 32, 32, 1);
+    CHECK(texture_store(t, colors));
+    CHECK_EQ(texture_level(t, 0, rows, MEMORY), sizeof colors * 2);
+    for (int i = 0; i < 32 * 32 * 4; ++i) CHECK_EQ(rows[i], (colors[i / 4] >> i % 4 * 4 & 15) * 17);
     return 0;
 }
 static int test_rows(void) {
@@ -130,7 +141,7 @@ int main(void) {
         test_small_tiles(BC3, 16, 4, 128, 128, 8) || test_large_tiles(THIN_2D, 256, 256) || test_large_tiles(THIN_2D, 512, 128) ||
         test_large_tiles(SCREEN_2D, 1280, 768) || test_back(RGBA8, 4, THIN_1D, 128, 64, 128) ||
         test_back(RGBA8, 4, THIN_2D, 128, 64, 128) || test_back(RGBA8, 4, SCREEN_2D, 256, 128, 256) || test_back(RGBA8, 4, LINEAR, 100, 64, 128) ||
-        test_back(RG16, 4, THIN_1D, 24, 40, 24) || test_back(RGBA4, 2, THIN_1D, 32, 32, 32)) return 1;
+        test_back(RG16, 4, THIN_1D, 24, 40, 24) || test_four_bits()) return 1;
     puts("texturas: ok");
     return 0;
 }

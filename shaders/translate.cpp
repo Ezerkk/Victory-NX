@@ -267,8 +267,19 @@ Stage Translate(const AmdGpu::Regs& regs, HwStage hw) {
 
 } // namespace Shaders
 
+static constexpr HwStage stages[] = {HwStage::Vertex, HwStage::Fragment, HwStage::Compute};
+extern "C" uint64_t shader_buffer(const uint32_t* registers, int stage, unsigned number) {
+    try {
+        const auto made = Shaders::Translate(*reinterpret_cast<const AmdGpu::Regs*>(registers), stages[stage]);
+        made.info->RefreshFlatBuf(); // as for every draw
+        if (number >= made.info->buffers.size() || made.info->buffers[number].IsSpecial()) return 0;
+        const auto buffer = made.info->buffers[number].GetSharp(*made.info);
+        return buffer.GetSize() ? uint64_t(buffer.base_address) : 0;
+    } catch (...) {
+        return 0;
+    }
+}
 extern "C" char* shader_translate(const uint32_t* registers, int stage, char* error, size_t size) {
-    static constexpr HwStage stages[] = {HwStage::Vertex, HwStage::Fragment, HwStage::Compute};
     try {
         const std::string glsl = Shaders::Translate(*reinterpret_cast<const AmdGpu::Regs*>(registers), stages[stage]).glsl;
         char* copy = static_cast<char*>(std::malloc(glsl.size() + 1));

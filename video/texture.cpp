@@ -294,6 +294,15 @@ bool Decode(const AmdGpu::Image& image, bool layered, uint32_t max_dim, Decoded&
             }
         }
     }
+    if (dfmt == DataFormat::Format4_4_4_4) { /* the first color is in the lowest bits, and deko3d has another order */
+        for (auto& level : out.data) {
+            std::vector<uint8_t> wide(level.size() * 2);
+            for (size_t i = 0; i < level.size(); ++i) wide[2 * i] = uint8_t((level[i] & 15) * 17), wide[2 * i + 1] = uint8_t((level[i] >> 4) * 17);
+            level = std::move(wide);
+        }
+        out.dfmt = DataFormat::Format8_8_8_8;
+        out.elem = 4;
+    }
     return true;
 }
 

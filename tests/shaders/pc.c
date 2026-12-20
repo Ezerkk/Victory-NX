@@ -52,6 +52,10 @@ int main(int count, char **arguments) {
         bad |= compile(arguments[1], test_shaders[i].name, glsl, test_shaders[i].stage);
         free(glsl);
     }
+    /* what a table says is found, though the registers that say where the table is are not in the program's memory */
+    uint32_t *const light = test_shader_draw(6);
+    for (int turn = 0; turn < 6; ++turn) /* the first ones are looked at twice */
+        if (shader_buffer(light, SHADER_PIXEL, 0) != (uintptr_t)memory + TEST_LIGHT) { printf("a tabela de constantes não foi lida (%d)\n", turn); bad = 1; break; }
     char messages[128];
     size_t size = 1;
     if (shader_compile("#version 430\nvoid main() { nothing(); }\n", SHADER_PIXEL, &size, messages, sizeof messages) || size || !strstr(messages, "nothing")) {

@@ -75,9 +75,13 @@ static void fill(int which) {
             const uint32_t words[12] = {(uint32_t)image, (uint32_t)(image >> 32) | 10 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 8 << 20 | 9u << 28,
                                         15 << 13, 0, 0, 0, 0, 0xfff000, 5 << 20, 0};
             memcpy(data, words, sizeof words);
-            if (light) buffer(data + 12, (uintptr_t)base + TEST_LIGHT, 16, 1, 14, 7);
+            if (light) { /* the constants are the second thing in a table, and the registers only say where it is */
+                const uint64_t table = (uintptr_t)base + TEST_LIGHT_TABLE;
+                memcpy(data + 12, &table, 8);
+                buffer((uint32_t *)(base + TEST_LIGHT_TABLE + 16), (uintptr_t)base + TEST_LIGHT, 16, 1, 14, 7);
+            }
         }
-        set(PS, 4, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32), SIZES | VGPRS | SGPRS, (light ? 16 : picture ? 12 : 0) << 1});
+        set(PS, 4, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32), SIZES | VGPRS | SGPRS, (light ? 14 : picture ? 12 : 0) << 1});
         set(PS + 4, 16, data);
         registers[0xa191] = 0;
         registers[0xa192] = 1;
