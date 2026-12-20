@@ -1,0 +1,163 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * The program's memory. The PS4 has two kinds: direct, which the program takes in pieces and then maps, and flexible,
+ * which is taken when it is mapped. Here each kind is one range of addresses, and a piece is always at the same place in
+ * it: mapping again, or twice, gives the same memory, as there. The rules and the errors follow runtime_memory.c of PS4
+ * Core, by HayatoG, which needs a system that can map the same memory in many places. */
+#include "boot.h"
+#include "runtime.h"
+#include <inttypes.h>
+#include <pthread.h>
+
+#define INVALID ((int32_t)0x80020016)
+#define NO_MEMORY ((int32_t)0x8002000c)
+#define NO_SPACE ((int32_t)0x80020023)
+#define MIB(number) ((uint64_t)(number) << 20)
+#define DIRECT_SIZE MIB(5056) /* what a program has on the PS4. Only what it uses takes memory here. */
+#define FLEXIBLE_SIZE MIB(448)
+#define PAGE UINT64_C(0x4000)
+#define ALIGNED_TO MIB(64) /* the ranges themselves: no piece can ask for more */
+enum { FIXED = 0x10, ANONYMOUS = 0x1000, PROTECTIONS = 0x37 };
+
+typedef struct { const char *name; uint64_t size, taken, most; uint8_t *base; uint64_t *used; /* a bit for each page */ } Range;
+static uint64_t direct_used[DIRECT_SIZE / PAGE / 64], flexible_used[FLEXIBLE_SIZE / PAGE / 64];
+static Range direct = {"direta", DIRECT_SIZE, 0, 0, NULL, direct_used};
+static Range flexible = {"flexível", FLEXIBLE_SIZE, 0, 0, NULL, flexible_used};
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool is_used(const Range *r, uint64_t page) { return r->used[page / 64] >> page % 64 & 1; }
+static void mark(Range *r, uint64_t start, uint64_t size, bool used) {
+    for (uint64_t page = start / PAGE; page < (start + size) / PAGE; ++page) {
+        const uint64_t bit = UINT64_C(1) << page % 64;
+        if (is_used(r, page) == used) continue;
+        r->used[page / 64] ^= bit;
+        if (used) r->taken += PAGE;
+        else r->taken -= PAGE;
+    }
+    if (r->taken > r->most) r->most = r->taken;
+}
+/* All the pages are in this state */
+static bool all(const Range *r, uint64_t start, uint64_t size, bool used) {
+    if (start > r->size || size > r->size - start) return false;
+    for (uint64_t page = start / PAGE; page < (start + size) / PAGE; ++page)
+        if (is_used(r, page) != used) return false;
+    return true;
+}
+static bool ready(Range *r) {
+    if (r->base) return true;
+    uint8_t *base = host_reserve(r->size + ALIGNED_TO);
+    if (base) r->base = (uint8_t *)(((uintptr_t)base + ALIGNED_TO - 1) & ~(uintptr_t)(ALIGNED_TO - 1));
+    return base != NULL;
+}
+/* The first place with `size` free bytes in [low, high), or UINT64_MAX */
+static uint64_t take(Range *r, uint64_t low, uint64_t high, uint64_t size, uint64_t alignment) {
+    uint64_t start = (low + alignment - 1) & ~(alignment - 1);
+    for (uint64_t at = start; start < high && size <= high - start; at += PAGE) {
+        if (at == start + size) {
+            if (!ready(r) || !host_commit(r->base + start, size)) break;
+            mark(r, start, size, true);
+            return start;
+        }
+        if (is_used(r, at / PAGE)) at = start = (at + PAGE + alignment - 1) & ~(alignment - 1), at -= PAGE;
+    }
+    return UINT64_MAX;
+}
+static bool good_alignment(uint64_t alignment) { return alignment >= PAGE && !(alignment & (alignment - 1)); }
+
+static ABI uint64_t direct_size(void) { return DIRECT_SIZE; }
+static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size, uint64_t alignment, int type, int64_t *out) {
+    if (!alignment) alignment = PAGE;
+    if (!out || low < 0 || high < 0 || !size || size % PAGE || !good_alignment(alignment) || type < 0 || type > 10) return INVALID;
+    pthread_mutex_lock(&lock);
+    const uint64_t start = take(&direct, (uint64_t)low, (uint64_t)high < DIRECT_SIZE ? (uint64_t)high : DIRECT_SIZE, size, alignment);
+    pthread_mutex_unlock(&lock);
+    printf("memória direta: %" PRIu64 " KiB, tipo %d, %s\n", size >> 10, type, start == UINT64_MAX ? "não coube" : "ok");
+    if (start == UINT64_MAX) return NO_SPACE;
+    *out = (int64_t)start;
+    return 0;
+}
+static ABI int32_t direct_map(void **address, uint64_t size, int protection, int flags, int64_t physical, uint64_t alignment) {
+    if (!alignment) alignment = PAGE;
+    if (!address || physical < 0 || (uint64_t)physical % PAGE || !size || size % PAGE || !good_alignment(alignment) ||
+        protection & ~PROTECTIONS) return INVALID;
+    pthread_mutex_lock(&lock);
+    const bool exists = all(&direct, (uint64_t)physical, size, true);
+    pthread_mutex_unlock(&lock);
+    if (!exists) return INVALID;
+    uint8_t *place = direct.base + physical;
+    /* The address that the program asks for is only a wish, unless it says that it is fixed */
+    if (flags & FIXED && *address != place) boot_stop("memória direta em um endereço fixo (%p)", *address);
+    if ((uintptr_t)place % alignment) boot_stop("memória direta alinhada em %" PRIu64 " KiB", alignment >> 10);
+    *address = place;
+    return 0;
+}
+static ABI int32_t direct_release(uint64_t start, uint64_t size) {
+    if (start % PAGE || size % PAGE) return INVALID;
+    if (!size) return 0;
+    pthread_mutex_lock(&lock);
+    const bool exists = all(&direct, start, size, true);
+    if (exists) {
+        host_forget(direct.base + start, size);
+        mark(&direct, start, size, false);
+    }
+    pthread_mutex_unlock(&lock);
+    return exists ? 0 : INVALID;
+}
+static ABI int32_t flexible_map(void **address, uint64_t size, int protection, int flags) {
+    if (!address || !size || size % PAGE || protection & ~PROTECTIONS) return INVALID;
+    if (flags & FIXED) boot_stop("memória flexível em um endereço fixo (%p)", *address);
+    pthread_mutex_lock(&lock);
+    const uint64_t start = take(&flexible, 0, FLEXIBLE_SIZE, size, PAGE);
+    pthread_mutex_unlock(&lock);
+    if (start == UINT64_MAX) {
+        printf("memória flexível: %" PRIu64 " KiB não couberam\n", size >> 10);
+        return NO_MEMORY;
+    }
+    *address = flexible.base + start;
+    return 0;
+}
+static ABI int32_t flexible_map_named(void **address, uint64_t size, int protection, int flags, const char *name) {
+    (void)name;
+    return flexible_map(address, size, protection, flags);
+}
+/* Of any kind. Direct memory keeps what it has until it is released. */
+static ABI int32_t unmap(void *address, uint64_t size) {
+    size = (size + PAGE - 1) & ~(PAGE - 1);
+    if ((uintptr_t)address % PAGE || !size) return INVALID;
+    const uint64_t start = (uintptr_t)address - (uintptr_t)flexible.base;
+    pthread_mutex_lock(&lock);
+    if (flexible.base && start < FLEXIBLE_SIZE && size <= FLEXIBLE_SIZE - start) {
+        host_forget(address, size);
+        mark(&flexible, start, size, false);
+    }
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+/* As the C library uses it: memory without a file */
+static ABI void *posix_map(void *address, uint64_t size, int protection, int flags, int file, int64_t offset) {
+    const bool good = flags & ANONYMOUS && file == -1 && !offset;
+    if (good && !flexible_map(&address, (size + PAGE - 1) & ~(PAGE - 1), protection, flags & FIXED)) return address;
+    *runtime_errno() = good ? 12 : 19;
+    return (void *)-1;
+}
+static ABI int32_t posix_unmap(void *address, uint64_t size) {
+    if (!unmap(address, size)) return 0;
+    *runtime_errno() = 22;
+    return -1;
+}
+static ABI int32_t posix_sync(void *address, uint64_t size, int flags) { (void)address; (void)size; (void)flags; return 0; }
+
+void guest_memory_report(void) {
+    const Range *const ranges[] = {&direct, &flexible};
+    for (int i = 0; i < 2; ++i)
+        printf("memória %s: %" PRIu64 " MiB em uso, no máximo %" PRIu64 " de %" PRIu64 "\n", ranges[i]->name, ranges[i]->taken >> 20,
+               ranges[i]->most >> 20, ranges[i]->size >> 20);
+}
+
+const GuestExport guest_memory_exports[] = {
+    GUEST_EXPORT("sceKernelGetDirectMemorySize", direct_size), GUEST_EXPORT("sceKernelAllocateDirectMemory", direct_allocate),
+    GUEST_EXPORT("sceKernelMapDirectMemory", direct_map), GUEST_EXPORT("sceKernelReleaseDirectMemory", direct_release),
+    GUEST_EXPORT("sceKernelMapFlexibleMemory", flexible_map), GUEST_EXPORT("sceKernelMapNamedFlexibleMemory", flexible_map_named),
+    GUEST_EXPORT("sceKernelMunmap", unmap), GUEST_EXPORT("munmap", posix_unmap), GUEST_EXPORT("mmap", posix_map),
+    GUEST_EXPORT("msync", posix_sync), {NULL, NULL}};
+uintptr_t runtime_memory_resolve(const char *name) { (void)name; return 0; } /* boot.c looks in the table first */
+void runtime_memory_report(void) {}

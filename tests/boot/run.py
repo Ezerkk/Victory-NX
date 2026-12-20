@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Runs the program of game.c on the PC: what it does with the system, and what is said of one that stops."""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+exe, image, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3])
+# What the program is asked to do, how it has to end and what the report has to say
+CASES = [(None, 0, ["o programa terminou: 0"]),
+         ("a", 3, ["PAROU: função que ainda não existe", "sceKernelCreateEqueue", "retornos: ", "sceKernelOpen sceKernelRead sceKernelClose"]),
+         ("q", 3, ["PAROU: quebrou ao escrever em 0x1230"]),
+         ("w", 4, ["o tempo acabou: 2", "thread 'principal': espera condition variable 'nunca'", "scePthreadCondWait"]),
+         ("s", 7, ["o sistema encerrou o programa: 7"]),
+         ("f", 0, ["o sistema encerrou o programa: "])]
+shutil.rmtree(folder, ignore_errors=True)
+game, user = folder / "jogo", folder / "usuario"
+(game / "pasta").mkdir(parents=True)
+size = 3 << 20
+(game / "dados.bin").write_bytes(bytes((i * 7 + (i >> 8)) & 255 for i in range(size)))
+for mode, status, expected in CASES:
+    if mode:
+        (game / "modo.txt").write_text(mode)
+    result = subprocess.run([exe, image, game, user, "2" if mode == "w" else "50"], capture_output=True, timeout=60)
+    text = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
+    wrong = [part for part in expected if part not in text]
+    if (mode != "f" and result.returncode != status) or wrong:
+        sys.exit(f"{text}\nsistema do jogo: caso {mode}, saída {result.returncode} (esperada {status}), faltou {wrong}")
+print(f"sistema do jogo: {len(CASES)} casos ok")

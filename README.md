@@ -22,7 +22,9 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] As das duas bibliotecas que vêm com o jogo também, menos 3 de uma função (contas de 80 bits iguais às do PC no console)
 - [ ] Jogo rodando no PC, como referência
 - [x] Tradução do código do jogo para C
-- [ ] Esse código compilado para o Switch
+- [x] Esse código compilado para o Switch
+- [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC com um programa feito para isso
+- [ ] O mesmo teste no console
 - [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
@@ -38,6 +40,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 | `src/` | Funções do sistema usadas no PC e no Switch |
 | `pc/` | Ligação com o PS4 Core, para a versão de referência no PC |
 | `recomp/` | Tradutor de x86-64 para C e o que o código traduzido usa |
+| `boot/` | O que um programa traduzido precisa para começar: memória, threads e ligação com o PS4 Core, no PC e no Switch |
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `tools/` | Bloqueio de arquivos do jogo |
@@ -85,6 +88,19 @@ Cada função que o programa importa do sistema vira um lugar na imagem, e quem 
 Com `--check` no lugar da pasta de saída, o tradutor só lista o que há no programa, sem gerar código.
 
 O resultado da tradução de um jogo é derivado do jogo: não publique.
+
+### Rodar um programa traduzido
+
+```sh
+bash boot/build.sh PASTA NOME    # gera PASTA/NOME.exe e PASTA/NOME.nro
+PASTA/NOME.exe PASTA/image.bin PASTA_DO_PROGRAMA PASTA_DO_USUARIO 60
+```
+
+O último número é o tempo máximo, em segundos. Ainda não há vídeo, som nem controle: na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
+
+No console, os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
+
+O `.exe` e o `.nro` contêm o programa traduzido: também não publique.
 
 ### Programa de teste no Switch
 

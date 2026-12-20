@@ -36,22 +36,26 @@ static void __attribute__((format(printf, 2, 3))) add(uint32_t color, const char
 
 /* Tests: each tests/test_*.c is built with its main() renamed */
 int test_event_flag(void);
+int test_sync(void);
 int test_offline(void);
 int test_imports(void);
 int test_demand(void); /* test_demand.c, here */
 int test_recomp(void); /* tests/recomp */
 int test_order(void); /* tests/recomp */
 int test_ps4(void); /* tests/recomp */
+int test_boot(void); /* tests/boot */
 int test_crash(void); /* test_crash.c, here */
+static int test_waits(void) { return test_event_flag() || test_sync(); }
 enum { WAITING, RUNNING, PASSED, FAILED };
 static struct { const char *name; int (*run)(void); atomic_int state; char message[128]; } tests[] = {
-    {"Sincronização (event flags)", test_event_flag, WAITING, ""},
+    {"Sincronização (event flags e mutexes)", test_waits, WAITING, ""},
     {"Diálogos e serviços sem internet", test_offline, WAITING, ""},
     {"As 47 funções têm resposta", test_imports, WAITING, ""},
     {"Memória sob demanda", test_demand, WAITING, ""},
     {"Tradutor de x86-64", test_recomp, WAITING, ""},
     {"Ordem da memória entre núcleos", test_order, WAITING, ""},
     {"Executável no formato do PS4", test_ps4, WAITING, ""},
+    {"Programa que usa o sistema como um jogo", test_boot, WAITING, ""},
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };
@@ -129,7 +133,6 @@ static void measure_memory(void) {
     add(full ? GREEN : YELLOW, "  Modo: %s", full ? "aplicativo (memória completa)" : "applet (memória reduzida)");
     add(GRAY, "  Total do programa: %llu MiB, em uso: %llu MiB", MIB(info(InfoType_TotalMemorySize)), MIB(info(InfoType_UsedMemorySize)));
     add(good ? GREEN : RED, "  Livre para o jogo: %llu MiB, %s", MIB(available), good ? "escrito e lido" : "FALHOU ao usar");
-    add(GRAY, "  Reserva do sistema para mapear memória: %llu MiB", MIB(info(InfoType_SystemResourceSizeTotal)));
     add(wide ? GREEN : YELLOW, "  Endereços: %d bits (%llu MiB, alias %llu, heap %llu)", wide ? 39 : 36, MIB(addresses),
         MIB(info(InfoType_AliasRegionSize)), MIB(info(InfoType_HeapRegionSize)));
     add(GRAY, "  Núcleos permitidos: %d, sistema %u.%u.%u", __builtin_popcountll(info(InfoType_CoreMask)),

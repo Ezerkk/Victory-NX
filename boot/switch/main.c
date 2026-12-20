@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Runs a translated program on the console and shows what it and the system say, until it stops. The same text goes to
+ * sdmc:/switch/victory-nx/jogo.txt. The program's files are in sdmc:/switch/victory-nx/jogo, and what it writes goes to
+ * sdmc:/switch/victory-nx/dados. */
+#include "../boot.h"
+#include "../../switch/demand.h"
+#include "../../switch/exception.h"
+#include "../../switch/page.h"
+#include <malloc.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <switch.h>
+#include <sys/iosupport.h>
+#include <sys/stat.h>
+
+#define FOLDER "sdmc:/switch/victory-nx"
+extern const X64Image GAME_IMAGE;
+
+/* ---- What is printed, by any thread. Only the main one writes it, so that the program does not wait for the card. */
+enum { PENDING = 256 << 10, SHOWN = PAGE_ROWS - 3, LINE_SIZE = 200 };
+static Mutex pending_lock;
+static char pending[PENDING], taken[PENDING];
+static size_t pending_size, pending_lost;
+static ssize_t keep(struct _reent *r, void *file, const char *text, size_t size) {
+    (void)r; (void)file;
+    mutexLock(&pending_lock);
+    const size_t fits = size < PENDING - pending_size ? size : PENDING - pending_size;
+    memcpy(pending + pending_size, text, fits);
+    pending_size += fits;
+    pending_lost += size - fits;
+    mutexUnlock(&pending_lock);
+    return (ssize_t)size;
+}
+static const devoptab_t output = {.name = "saida", .write_r = keep};
+
+static char lines[SHOWN][LINE_SIZE];
+static int line_count;
+static size_t line_size;
+static void show_text(const char *text, size_t size) { /* the last lines stay on the screen */
+    for (size_t i = 0; i < size; ++i) {
+        char *line = lines[line_count % SHOWN];
+        if (text[i] != '\n') {
+            if (line_size < LINE_SIZE - 1) line[line_size++] = text[i];
+            line[line_size] = 0;
+            continue;
+        }
+        lines[++line_count % SHOWN][0] = 0;
+        line_size = 0;
+    }
+}
+static bool save_output(void) { /* true: there was something */
+    mutexLock(&pending_lock);
+    const size_t size = pending_size, lost = pending_lost;
+    memcpy(taken, pending, size);
+    pending_size = pending_lost = 0;
+    mutexUnlock(&pending_lock);
+    if (!size) return false;
+    show_text(taken, size);
+    static bool started;
+    FILE *file = fopen(FOLDER "/jogo.txt", started ? "a" : "w"); /* closed each time: the card has it even if all stops */
+    started = true;
+    if (!file) return true;
+    fwrite(taken, 1, size, file);
+    if (lost) fprintf(file, "\n(faltam %zu bytes)\n", lost);
+    fclose(file);
+    return true;
+}
+
+/* ---- The end ---- */
+static atomic_bool stopped;
+static _Noreturn void wait_for_ever(void) { for (;;) svcSleepThread(1000000000); }
+_Noreturn void boot_stopped(int status) {
+    (void)status;
+    fflush(stdout);
+    atomic_store(&stopped, true);
+    wait_for_ever();
+}
+
+static ExceptionInfo crash;
+static atomic_bool crashing;
+extern char _start[];
+static _Noreturn void crashed(void) {
+    static char what[160];
+    const u32 class = crash.esr >> 26, status = crash.esr & 0x3f;
+    const bool data = class == 0x24 || class == 0x25;
+    const DemandStats memory = demand_stats();
+    snprintf(what, sizeof what, "quebrou: %s %#llx (código em %#llx, de %#llx, esr %#x; memória %zu MiB, %llu pedidos)",
+             !data ? "exceção" : status == 0x21 ? "endereço desalinhado" : crash.esr & 0x40 ? "ao escrever em" : "ao ler",
+             (unsigned long long)crash.far, (unsigned long long)(crash.pc - (u64)_start), (unsigned long long)(crash.lr - (u64)_start),
+             crash.esr, memory.committed >> 20, (unsigned long long)memory.faults);
+    boot_crash(what);
+}
+static bool catch_crash(ExceptionInfo *info) {
+    const bool first = !atomic_exchange(&crashing, true);
+    if (first) crash = *info;
+    info->sp &= ~15ull;
+    info->pc = first ? (u64)crashed : (u64)wait_for_ever; /* the others would only hide the first one */
+    return true;
+}
+
+static void *play(void *unused) {
+    (void)unused;
+    FILE *file = fopen("romfs:/image.bin", "rb");
+    void *bytes = malloc(GAME_IMAGE.size);
+    if (!file || !bytes || fread(bytes, 1, GAME_IMAGE.size, file) != GAME_IMAGE.size) boot_stop("não consegui ler o programa");
+    fclose(file);
+    if (!boot_load(&(Boot){&GAME_IMAGE, bytes, FOLDER "/jogo", FOLDER "/dados"}))
+        boot_stop("sem memória: abra como aplicativo, não pelo álbum");
+    free(bytes);
+    const u64 result = boot_run();
+    printf("o programa terminou: %llu\n", (unsigned long long)result);
+    boot_stopped(0);
+}
+
+/* As in switch/main.c: an application asks the system to close it, instead of going back to the loader */
+extern u32 __nx_applet_exit_mode;
+
+int main(void) {
+    const bool application = appletGetAppletType() == AppletType_Application;
+    if (application) __nx_applet_exit_mode = 1;
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+    mkdir("sdmc:/switch", 0777);
+    mkdir(FOLDER, 0777);
+    devoptab_list[STD_OUT] = devoptab_list[STD_ERR] = &output;
+    setvbuf(stdout, NULL, _IOLBF, 1024);
+    setvbuf(stderr, NULL, _IOLBF, 1024);
+
+    const uint16_t *font = consoleGetDefault()->font.gfx;
+    Framebuffer screen;
+    framebufferCreate(&screen, nwindowGetDefault(), PAGE_WIDTH, PAGE_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
+    framebufferMakeLinear(&screen);
+    exception_handler = catch_crash;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 1 << 20);
+    pthread_t thread;
+    if (romfsInit() || pthread_create(&thread, &attributes, play, NULL)) {
+        printf("PAROU: o programa não começou\n");
+        atomic_store(&stopped, true);
+    }
+
+    u64 saved = 0;
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        const u64 buttons = padGetButtonsDown(&pad);
+        if (buttons & HidNpadButton_Plus) break;
+        if (buttons & HidNpadButton_Minus) boot_report(); /* for one that does not stop and does not go on */
+        const u64 now = armTicksToNs(armGetSystemTick());
+        if (now - saved > 300000000) {
+            save_output();
+            saved = now;
+        }
+        u32 stride;
+        Page page = {(uint32_t *)framebufferBegin(&screen, &stride), font};
+        page_clear(&page);
+        page_text(&page, 1, 0, RGB(255, 150, 60), atomic_load(&stopped) ? "Victory-Nx: parou. Aperte + para sair; o texto está em " FOLDER "/jogo.txt"
+                                                                       : "Victory-Nx: rodando. + sai, - mostra onde cada thread está");
+        for (int i = 0; i < SHOWN; ++i) {
+            const char *line = lines[(line_count + 1 + i) % SHOWN];
+            page_text(&page, 1, i + 2, !strncmp(line, "PAROU", 5) ? RGB(255, 100, 100) : RGB(235, 235, 245), line);
+        }
+        framebufferEnd(&screen);
+    }
+    save_output();
+    framebufferClose(&screen);
+    if (!application) svcExitProcess(); /* the program's threads are still there: the loader cannot take it out of memory */
+    return 0;
+}

@@ -105,6 +105,7 @@ void x64_call_native(X64Ctx *ctx, void (*function)(void)) {
 void x64_call_import(X64Ctx *ctx, const X64Image *image, uint32_t number) {
     const X64Import *import = &image->imports[number];
     const X64Native *native = &image->natives[number];
+    ctx->recent[ctx->recent_count++ % (sizeof ctx->recent / sizeof *ctx->recent)] = number;
     if (!native->function && !native->translated) {
         if (import->guest) import->guest(ctx); /* its RET takes the return address */
         else x64_trap(ctx, ctx->image_base + image->size, import->name);

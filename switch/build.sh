@@ -6,7 +6,10 @@ cd -- "$(dirname -- "$0")/.."
 DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 source switch/flags.sh
 out=out/switch
-bash tests/recomp/build.sh # the translated programs, and the answers of this PC's CPU
+source boot/sources.sh
+bash tests/recomp/build.sh & recomp=$! # the translated programs, and the answers of this PC's CPU
+bash tests/boot/build.sh # the one that uses the system
+wait "$recomp"
 mkdir -p "$out/obj" "$out/romfs/shaders"
 # Compilers outside MSYS2 cannot use its /tmp.
 TMP=$(cygpath -m "$PWD/$out/obj" 2>/dev/null || echo "$PWD/$out/obj"); export TMP TEMP=$TMP TMPDIR=$TMP
@@ -20,8 +23,8 @@ compile() { # source, name, more flags
     "$cc" "${flags[@]}" "${@:3}" -c "$1" -o "$out/obj/$2.o" & pids+=($!)
     objects+=("$out/obj/$2.o")
 }
-for source in switch/*.c switch/*.S src/*.c; do compile "$source" "$(basename "${source%.*}")"; done
-for test in event_flag offline imports; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
+for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")"; done
+for test in event_flag offline imports sync; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
 translated+=(-Itests/recomp -Iout/recomp --embed-dir=out/recomp)
 for source in out/recomp/cases*.c out/recomp/{programs,ps4}/*.c; do
     folder=$(dirname "$source")
@@ -32,7 +35,14 @@ compile tests/recomp/runner.c runner "${translated[@]}" -Iout/recomp/programs
 for source in out/recomp/unordered_*.c; do
     compile "$source" "$(basename "${source%.c}")" "${translated[@]}" "${generated[@]}" -DX64_UNORDERED
 done
-for test in recomp order ps4; do compile "tests/recomp/test_$test.c" "test_$test" "${translated[@]}" "-Dmain=test_$test"; done
+for test in recomp order ps4; do compile "tests/recomp/test_$test.c" "test_$test" "${translated[@]}" "${switch_flags[@]}" "-Dmain=test_$test"; done
+# The system around the program of tests/boot
+for source in "${core_sources[@]}"; do compile "$source" "core_$(basename "${source%.c}")" "${switch_core_flags[@]}"; done
+for source in "${boot_sources[@]}" "${switch_sources[@]}"; do
+    compile "$source" "boot_$(basename "${source%.c}")" "${translated[@]}" "${boot_flags[@]}" "${switch_flags[@]}" -Dx64_trap=boot_trap
+done
+for source in out/boot/game/*.c; do compile "$source" "game_$(basename "${source%.c}")" "${translated[@]}" "${generated[@]}" -Iout/boot/game; done
+compile tests/boot/test_boot.c test_boot "${translated[@]}" "${switch_flags[@]}" --embed-dir=out
 for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.

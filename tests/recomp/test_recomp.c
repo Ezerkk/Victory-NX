@@ -20,7 +20,14 @@ enum { MOST_REPORTED = 40 };
 
 jmp_buf trapped; /* on the Switch, test_ps4.c also uses them */
 const char *volatile trap_message;
+#ifdef __SWITCH__
+#include "../../boot/boot.h"
+void boot_trap(X64Ctx *ctx, uint64_t address, const char *what); /* boot.c's own x64_trap, with another name there */
+#endif
 void x64_trap(X64Ctx *ctx, uint64_t address, const char *what) {
+#ifdef __SWITCH__
+    if (ctx == guest_context()) boot_trap(ctx, address, what);
+#endif
     (void)ctx; (void)address;
     trap_message = what;
     longjmp(trapped, 1);

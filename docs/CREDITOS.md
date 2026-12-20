@@ -15,6 +15,7 @@ O que já foi reaproveitado:
 | `recomp/functions.py` | Adaptado de `scripts/add_missing_functions.py` e `scripts/add_cluster_auto.py` do OlympusPort, de KaueSantosOFC |
 | `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py`, `link_libc.py` e `link_modules.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
 | `recomp/runtime/` | `x64ctx.c`, `x64ctx.h` e `x64simd.h` adaptados do OlympusPort, de KaueSantosOFC |
+| `boot/guest_thread.c`, `boot/guest_memory.c`, `boot/boot.c` | Comportamento e códigos de erro conforme `port/src` do ps4_core, de HayatoG. O restante do sistema é o próprio ps4_core, compilado do submódulo sem mudanças |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.

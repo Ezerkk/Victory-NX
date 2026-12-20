@@ -15,7 +15,9 @@ TMP=$(cygpath -m "$PWD/out/tests" 2>/dev/null || echo "$PWD/out/tests"); export 
 # The slowest one, at the same time as the others
 (if bash tests/recomp/build.sh --check; then bash tests/recomp/build.sh; else echo "tradutor: teste pulado"; fi) > out/tests/recomp.txt 2>&1 &
 recomp=$!
-trap wait EXIT # it must not go on alone when another test fails
+(if bash tests/recomp/build.sh --check > /dev/null; then bash tests/boot/build.sh; else echo "sistema do jogo: teste pulado"; fi) > out/tests/boot.txt 2>&1 &
+boot=$!
+trap wait EXIT # they must not go on alone when another test fails
 "$PY" -I tests/test_check_repo.py
 for t in event_flag offline imports; do
     PATH=$cc_path "$CC" "${flags[@]}" -o "out/tests/$t.exe" "tests/test_$t.c" src/*.c -pthread
@@ -27,6 +29,10 @@ PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/memory.exe tests/test_memory.c
 PATH=$cc_path timeout 60 ./out/tests/memory.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/demand.exe tests/test_demand.c switch/demand.c -pthread
 PATH=$cc_path timeout 60 ./out/tests/demand.exe
+PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/sync.exe tests/test_sync.c boot/sync.c -pthread
+PATH=$cc_path timeout 60 ./out/tests/sync.exe
+wait "$boot" || { cat out/tests/boot.txt; exit 1; }
+tail -1 out/tests/boot.txt
 wait "$recomp" || { cat out/tests/recomp.txt; exit 1; }
 cat out/tests/recomp.txt
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
@@ -37,6 +43,7 @@ if [[ -x $A64 || -x $A64.exe ]]; then
     done
     if [[ -f out/recomp/ps4/table.c ]]; then
         bash recomp/compile.sh out/recomp/ps4 ps4 > out/tests/compile.txt 2>&1 || { cat out/tests/compile.txt; exit 1; }
+        SWITCH_ONLY=1 bash boot/build.sh out/boot/game game > out/tests/nro.txt 2>&1 || { cat out/tests/nro.txt; exit 1; }
     fi
     echo "switch: compila"
 else

@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Puts a linked x86-64 ELF in the PS4's format, with names made up here, to test the reader without any file of a PS4.
 
-make_ps4.py INPUT OUTPUT --name NAME (--program | --module) [--import NAME=LIBRARY.so]... [--header NAMES.h]
+make_ps4.py INPUT OUTPUT --name NAME (--program | --module) [--import NAME=LIBRARY.so]... [--header NAMES.h] [--real LIST.inc]
+
+With --real, the functions of the system that are in the list (tests/all_imports.inc) have the names of the PS4.
 """
 import argparse
 import base64
 import hashlib
+import re
 import struct
 from pathlib import Path
 
@@ -14,9 +17,12 @@ ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
 PT_LOAD, PT_DYNAMIC, PT_GNU_STACK, PT_GNU_RELRO = 1, 2, 0x6474e551, 0x6474e552
 
 
+real = {}
+
+
 def nid(name):
-    """Not the PS4's: any 11 characters will do."""
-    return base64.b64encode(hashlib.sha256(name.encode()).digest()[:8], b"+-").decode()[:11]
+    """Not the PS4's, unless --real has it: any 11 characters will do."""
+    return real.get(name) or base64.b64encode(hashlib.sha256(name.encode()).digest()[:8], b"+-").decode()[:11]
 
 
 def digits(value):
@@ -114,7 +120,10 @@ def main():
     parser.add_argument("--module", action="store_const", const=0xfe18, dest="kind")
     parser.add_argument("--import", action="append", default=[], dest="imports")
     parser.add_argument("--header", type=Path)
+    parser.add_argument("--real", type=Path)
     arguments = parser.parse_args()
+    if arguments.real:
+        real.update((name, code) for code, name in re.findall(r'X\("(.{11})#\w+", "(\w+)"', arguments.real.read_text("utf-8")))
     libraries = {}
     for item in arguments.imports:
         name, path = item.split("=", 1)

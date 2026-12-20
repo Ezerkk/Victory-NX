@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Starts a translated program with the system's functions around it: PS4 Core (by HayatoG), what is in src/, and the
+ * threads and the memory of this folder, which are the parts that depend on how the program was translated. */
+#ifndef VICTORY_BOOT_H
+#define VICTORY_BOOT_H
+#include "x64image.h"
+#include <stdbool.h>
+
+typedef struct {
+    const X64Image *image;
+    const void *bytes; /* image.bin, only read while loading */
+    const char *game;  /* folder with the program's own files, /app0 for it */
+    const char *user;  /* folder for what it writes */
+} Boot;
+
+/* Loads the program and says in the log which imports no one has. False: there is no memory for it. */
+bool boot_load(const Boot *boot);
+/* Starts the modules, in order, and then the program, in a thread of its own. Gives what the program returned. Whatever
+ * stops it goes to boot_stopped, from the thread where it happened. */
+uint64_t boot_run(void);
+/* The numbers of the program's threads, what each one waits for, and the last functions of the system it asked for */
+void boot_report(void);
+/* Writes the reason and the report, and calls boot_stopped */
+_Noreturn void boot_stop(const char *format, ...) __attribute__((format(printf, 1, 2)));
+/* A fault of the processor in a thread of the program */
+_Noreturn void boot_crash(const char *what);
+
+/* Ends the program's thread that calls, for a boot_stopped that wants to go on */
+_Noreturn void guest_thread_leave(uint64_t result);
+
+/* From who uses this: ends the program or the thread. `status`: the program's own, or -1 */
+_Noreturn void boot_stopped(int status);
+/* Memory of the system: addresses without memory behind them, zeros the first time each one is used, and giving it
+ * back, after which it is zeros again */
+void *host_reserve(size_t size);
+bool host_commit(void *start, size_t size);
+void host_forget(void *start, size_t size);
+
+/* Inside of this folder: what is behind a name, or NULL */
+typedef struct { const char *name; void (*function)(void); } GuestExport;
+#define GUEST_EXPORT(name, function) {name, (void (*)(void))(function)}
+extern const GuestExport guest_thread_exports[], guest_memory_exports[]; /* ended by a NULL name */
+void guest_thread_image(const X64Image *image, uint8_t *memory);
+/* Runs `work` in a new thread that has what the program's threads have, and waits for it */
+uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx));
+X64Ctx *guest_context(void); /* of the thread that calls, or NULL */
+void guest_thread_report(void (*describe)(const X64Ctx *ctx));
+void guest_memory_report(void);
+#endif

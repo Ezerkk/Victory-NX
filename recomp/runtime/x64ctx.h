@@ -60,6 +60,7 @@ struct X64Ctx {
     size_t function_count;
     X64Fpu fpu;
     uint64_t host_fp;               /* the host's floating point mode, kept by x64_enter */
+    uint32_t recent[16], recent_count; /* the last imports called (x64_call_import), to say where a program stopped */
 };
 
 /* Memory of the guest: any alignment, any type */
