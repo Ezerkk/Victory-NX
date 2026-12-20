@@ -27,7 +27,7 @@ Em desenvolvimento inicial. **Ainda não dá para jogar: falta a imagem e o som.
 - [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC e no console com um programa feito para isso
 - [x] Jogo no laço principal, no PC, sem imagem: 3.592 quadros entregues, a 30 por segundo
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
-- [x] Tradutor de shaders do PS4 para o Switch, testado no PC com shaders escritos para isso (falta o teste no console)
+- [x] Tradutor de shaders do PS4 para o Switch, testado no console com shaders escritos para isso; os 1.086 que o jogo mostrou no PC, em duas medições, traduzem e compilam
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
 
