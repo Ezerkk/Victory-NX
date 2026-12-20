@@ -5,7 +5,7 @@
 recomp.py INPUT.elf OUTPUT_FOLDER [--with MODULE.elf]... [--name NAME] [--split N]
 recomp.py INPUT.elf --check [--with MODULE.elf]...
 
-Writes functions.h, functions_NN.c with N functions each, table.c (the functions by address), image.c (the X64Image:
+Writes functions.h, functions_NN.c with up to N functions each, table.c (the functions by address), image.c (the X64Image:
 what depends on its address, imports and exports), image.inc (addresses by name) and image.bin (the bytes of the
 program). What comes out is derived from what went in: from a game, it cannot be published. With --check nothing is
 written: it only says what is in the program. --with links modules of the PS4 to a program of the PS4. --name goes
@@ -24,6 +24,7 @@ from functions import Image, Program
 
 NONE = (1 << 64) - 1
 MOST_PLACES = 60
+MOST_TEXT = 1 << 20  # of a C file: the compiler needs a lot of memory for the larger ones
 
 
 def c_string(text):
@@ -82,9 +83,12 @@ def write(folder, image, split, name=None):
     for old in folder.glob("functions_*.c"):
         old.unlink()
     (folder / header).write_text("".join(f"void {prefix}f_{a:x}(X64Ctx *ctx);\n" for a in everything), "utf-8")
-    for n in range(0, len(starts), split):
-        text = "\n\n".join(program.translate(a) for a in starts[n:n + split])
-        (folder / f"functions_{n // split:03}.c").write_text(include + text + "\n", "utf-8")
+    files, texts = 0, []
+    for start in starts:
+        texts.append(program.translate(start))
+        if len(texts) == split or sum(map(len, texts)) > MOST_TEXT or start == starts[-1]:
+            (folder / f"functions_{files:03}.c").write_text(include + "\n\n".join(texts) + "\n", "utf-8")
+            files, texts = files + 1, []
     rows = [f"{{{a:#x}, {prefix}f_{a:x}}}" for a in everything]
     (folder / "table.c").write_text(include + array("X64Function", f"{name}_functions", rows, static=False) +
                                     f"const size_t {name}_function_count = {len(everything)};\n", "utf-8")

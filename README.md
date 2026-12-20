@@ -19,9 +19,10 @@ Em desenvolvimento inicial. **Ainda não roda o jogo.**
 - [x] Velocidade do código traduzido, primeira parte: registradores em variáveis, leituras ordenadas e vetores (2,2 vezes mais rápido no console)
 - [x] Leitura do formato de executável do PS4 (relocações, imports, módulos e variáveis de thread), testada no PC e no console com um programa feito para isso
 - [x] Todas as instruções do executável do jogo têm tradução
-- [ ] As das duas bibliotecas que vêm com o jogo também (contas de 80 bits feitas e testadas no PC; falta conferir com elas)
+- [x] As das duas bibliotecas que vêm com o jogo também, menos 3 de uma função (contas de 80 bits iguais às do PC no console)
 - [ ] Jogo rodando no PC, como referência
-- [ ] Tradução do código do jogo
+- [x] Tradução do código do jogo para C
+- [ ] Esse código compilado para o Switch
 - [ ] Início do jogo no Switch
 - [ ] Vídeo do jogo com deko3d
 - [ ] Uma luta completa
@@ -64,6 +65,8 @@ bash tests/run.sh
 pip install -r recomp/requirements.txt
 bash tests/recomp/build.sh
 ```
+
+`recomp/compile.sh PASTA NOME` compila para o Switch o que o tradutor escreveu e diz o que ainda falta para ligar. Rodar de novo só compila o que mudou.
 
 Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando chama outra função ou termina ([recomp/registers.py](recomp/registers.py)).
 

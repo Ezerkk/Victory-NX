@@ -35,6 +35,9 @@ if [[ -x $A64 || -x $A64.exe ]]; then
         "$A64" -std=gnu11 -O2 -Wall -Wextra -Werror -march=armv8-a+crc+crypto -mtune=cortex-a57 -fPIE -D__SWITCH__ \
             -c "$s" -o "out/tests/$(basename "${s%.c}").a64.o"
     done
+    if [[ -f out/recomp/ps4/table.c ]]; then
+        bash recomp/compile.sh out/recomp/ps4 ps4 > out/tests/compile.txt 2>&1 || { cat out/tests/compile.txt; exit 1; }
+    fi
     echo "switch: compila"
 else
     echo "switch: devkitA64 nao encontrado, compilacao pulada"
