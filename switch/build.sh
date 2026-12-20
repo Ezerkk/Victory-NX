@@ -11,7 +11,9 @@ bash tests/recomp/build.sh & recomp=$! # the translated programs, and the answer
 bash tests/boot/build.sh # the one that uses the system
 wait "$recomp"
 bash tests/shaders/build.sh
-bash shaders/build.sh switch
+bash shaders/build.sh switch & translator=$!
+bash shaders/uam/build.sh switch
+wait "$translator"
 mkdir -p "$out/obj" "$out/romfs/shaders"
 # Compilers outside MSYS2 cannot use its /tmp.
 TMP=$(cygpath -m "$PWD/$out/obj" 2>/dev/null || echo "$PWD/$out/obj"); export TMP TEMP=$TMP TMPDIR=$TMP
@@ -50,7 +52,7 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
-    out/shaders/switch/libshaders.a -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
+    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
 version=$(git describe --always --dirty 2>/dev/null || echo dev)
 "$DKP/tools/bin/nacptool" --create "Victory-Nx" "Ezerkk" "$version" "$out/victory-nx.nacp"
 "$DKP/tools/bin/elf2nro" "$out/victory-nx.elf" "$out/victory-nx.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" \

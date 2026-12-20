@@ -1,10 +1,28 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Translates the shaders of shaders.s on the PC: FOLDER/NAME.glsl, for build.sh to compile */
+ * Translates the shaders of shaders.s on the PC: FOLDER/NAME.glsl, for build.sh to compile with devkitPro's uam, and
+ * FOLDER/NAME.ours, from the one inside this program */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include "test_shaders.h"
+
+static int compile(const char *folder, const char *name, const char *glsl, int stage) {
+    char messages[512], path[512];
+    size_t size;
+    void *module = shader_compile(glsl, stage, &size, messages, sizeof messages);
+    if (!module || size < 512 || size % 256 || memcmp(module, "DKSH", 4) || *messages) {
+        printf("%s: módulo de %zu bytes, %s\n", name, size, messages);
+        free(module);
+        return 1;
+    }
+    snprintf(path, sizeof path, "%s/%s.ours", folder, name);
+    FILE *file = fopen(path, "wb");
+    const int bad = !file || fwrite(module, 1, size, file) != size;
+    if (file) fclose(file);
+    free(module);
+    return bad;
+}
 
 int main(int count, char **arguments) {
     static const char *const expected[SHADERS][4] = {
@@ -30,7 +48,14 @@ int main(int count, char **arguments) {
         fclose(file);
         for (int j = 0; j < 4 && expected[i][j]; ++j)
             if (!strstr(glsl, expected[i][j])) { printf("%s: falta '%s'\n", test_shaders[i].name, expected[i][j]); bad = 1; }
+        bad |= compile(arguments[1], test_shaders[i].name, glsl, test_shaders[i].stage);
         free(glsl);
+    }
+    char messages[128];
+    size_t size = 1;
+    if (shader_compile("#version 430\nvoid main() { nothing(); }\n", SHADER_PIXEL, &size, messages, sizeof messages) || size || !strstr(messages, "nothing")) {
+        printf("o compilador aceitou um shader errado, ou não disse por quê: %s\n", messages);
+        bad = 1;
     }
     uint32_t sum = 0;
     for (int i = 0; i < 3 * NUMBERS; ++i) sum = sum * 31 + test_shader_answer(i / NUMBERS, in, i % NUMBERS);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The shaders of shaders.s, from the PS4's code to the Switch's: out/shaders/test/NAME.glsl and NAME.dksh. Needs clang
-# (its assembler knows the PS4's video card), devkitPro's uam and what shaders/build.sh needs.
+# (its assembler knows the PS4's video card), devkitPro's uam and what shaders/uam/build.sh needs.
 #
 # build.sh --check: is all that here?
 set -euo pipefail
@@ -10,10 +10,12 @@ DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 command -v clang >/dev/null || PATH=$PATH:$PWD/../ferramentas/msys64/clang64/bin
 if [[ ${1:-} == --check ]]; then
     command -v clang >/dev/null && clang -print-targets | grep -q amdgcn && [[ -x $DKP/tools/bin/uam || -x $DKP/tools/bin/uam.exe ]] &&
-        bash shaders/build.sh --check
+        bash shaders/uam/build.sh --check
     exit
 fi
-bash shaders/build.sh pc
+bash shaders/build.sh pc & translator=$!
+bash shaders/uam/build.sh pc
+wait "$translator"
 out=out/shaders/test
 mkdir -p "$out"
 TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$TMP TMPDIR=$TMP
@@ -22,8 +24,8 @@ llvm-objcopy -O binary -j .text "$out/shaders.o" "$out/shaders.bin"
 flags=(-std=gnu23 -O2 -Wall -Wextra -Werror -Ishaders)
 clang "${flags[@]}" --embed-dir="$out" -c tests/shaders/test_shaders.c -o "$out/test_shaders.o"
 clang "${flags[@]}" -c tests/shaders/pc.c -o "$out/pc.o"
-clang++ -static -o "$out/pc.exe" "$out/pc.o" "$out/test_shaders.o" out/shaders/pc/libshaders.a
-rm -f "$out"/*.glsl "$out"/*.dksh
+clang++ -static -o "$out/pc.exe" "$out/pc.o" "$out/test_shaders.o" out/shaders/pc/libshaders.a out/uam/pc/libuam.a
+rm -f "$out"/*.glsl "$out"/*.dksh "$out"/*.ours
 "$out/pc.exe" "$out"
 for shader in sums:comp steps:comp groups:comp corner:vert plain:frag picture:frag; do
     "$DKP/tools/bin/uam" -s "${shader#*:}" -o "$out/${shader%:*}.dksh" "$out/${shader%:*}.glsl"

@@ -25,6 +25,8 @@ O que já foi reaproveitado:
 | `shaders/translate.cpp` | Adaptado de `gow3_shader.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, com partes de `vk_pipeline_cache.cpp` do shadPS4 |
 | `shaders/support.cpp` | Adaptado de `switch_log.cpp`, `switch_fs_stubs.cpp` e `switch_boost_throw.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC |
 | `shaders/patches/control_flow.patch` | Correções do shadPS4, commit `620a7e1` |
+| `shaders/uam/uam.cpp` | Adaptado de `switch/uam/gow3_uam.cpp` do OlympusPort, de KaueSantosOFC |
+| `shaders/uam/build.sh` | Conforme os `meson.build` do UAM, de fincs, e `tools/uam_build/build_switch.py` do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
@@ -67,7 +69,7 @@ O tradutor de shaders é o recompilador do shadPS4, na versão que o OlympusPort
 
 Quem publicar um `.nro` compilado precisa levar junto os avisos dessas licenças.
 
-O [UAM](https://github.com/devkitPro/uam) (zlib, com partes do Mesa em MIT), de fincs, compila os shaders para a placa do Switch.
+O [UAM](https://github.com/devkitPro/uam) (zlib, com partes do Mesa em MIT), de fincs, compila os shaders para a placa do Switch. O que vai dentro do programa é o do OlympusPort, com as correções dele. Para montá-lo são usados flex, bison e [Mako](https://www.makotemplates.org/).
 
 Ferramentas usadas na análise: Ghidra (Apache-2.0). Os nomes das funções vêm da lista pública de NIDs do shadPS4.
 

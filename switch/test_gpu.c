@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * The shaders of tests/shaders, written for the PS4's video card, on the one of the console: the numbers that they compute
- * and every pixel that they draw. And the translator itself, running here. */
+ * and every pixel that they draw. First as devkitPro's uam made them on the PC, and then translated and compiled here. */
 #include "../tests/shaders/test_shaders.h"
 #include "../tests/check.h"
 #include <deko3d.h>
@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <switch.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
@@ -32,7 +33,8 @@ alignas(8) static const unsigned char plain_code[] = {
 alignas(8) static const unsigned char picture_code[] = {
 #embed "picture.dksh"
 };
-static const struct { const unsigned char *code; size_t size; } compiled[SHADERS] = {
+typedef struct { const void *code; size_t size; } Module;
+static const Module from_pc[SHADERS] = {
     {sums_code, sizeof sums_code}, {steps_code, sizeof steps_code}, {groups_code, sizeof groups_code},
     {corner_code, sizeof corner_code}, {plain_code, sizeof plain_code}, {picture_code, sizeof picture_code},
 };
@@ -42,12 +44,18 @@ static uint8_t *memory;
 static const uint32_t *in;
 static uint32_t *out;
 static char errors[SHADERS][256];
-static size_t sizes[SHADERS];
+static Module from_here[SHADERS];
+static double translating, compiling; /* milliseconds, the six */
 static void *translate(void *unused) {
     (void)unused;
     for (int i = 0; i < SHADERS; ++i) {
+        const u64 start = armGetSystemTick();
         char *glsl = test_shader_glsl(i, errors[i], sizeof errors[i]);
-        sizes[i] = glsl ? strlen(glsl) : 0;
+        const u64 middle = armGetSystemTick();
+        translating += (double)armTicksToNs(middle - start) / 1e6;
+        if (!glsl) continue;
+        from_here[i].code = shader_compile(glsl, test_shaders[i].stage, &from_here[i].size, errors[i], sizeof errors[i]);
+        compiling += (double)armTicksToNs(armGetSystemTick() - middle) / 1e6;
         free(glsl);
     }
     return NULL;
@@ -64,11 +72,12 @@ static int test_translator(void) {
     pthread_join(thread, NULL);
     pthread_attr_destroy(&attributes);
     for (int i = 0; i < SHADERS; ++i)
-        if (!sizes[i]) check_failed(test_shaders[i].name, 0, errors[i], 0, 1);
+        if (!from_here[i].code) check_failed(test_shaders[i].name, 0, errors[i], 0, 1);
     return 0;
 }
 
 /* ---- The video card ---- */
+static const char *origin; /* of the shaders, for the messages */
 enum { SIDE = 64, TEXELS = 16, BLOCK = 1 << 16, DRAWN = SIDE * SIDE * 4 };
 enum { IN = 0, OUT = 0x1000, CONSTANTS = 0x2000, CORNERS = 0x2100, IMAGE_AT = 0x2200, SAMPLER_AT = 0x2300, PICTURE = 0x3000, PIXELS = 0x4000 }; /* in data */
 static DkDevice device;
@@ -109,7 +118,7 @@ static void run(void) {
     dkCmdBufClear(commands);
 }
 
-static void start(void) {
+static void start(const Module *compiled) {
     const uint32_t shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
     DkDeviceMaker device_maker;
     dkDeviceMakerDefaults(&device_maker);
@@ -164,7 +173,11 @@ static int test_compute(void) {
         for (int i = 0; i < NUMBERS; ++i) {
             uint32_t got;
             memcpy(&got, bytes + OUT + 4 * i, 4);
-            if (got != test_shader_answer(which, in, i)) check_failed(test_shaders[which].name, i, "conta", got, test_shader_answer(which, in, i));
+            if (got != test_shader_answer(which, in, i)) {
+                char where[64];
+                snprintf(where, sizeof where, "conta, shader %s", origin);
+                check_failed(test_shaders[which].name, i, where, got, test_shader_answer(which, in, i));
+            }
         }
     }
     return 0;
@@ -240,7 +253,7 @@ static int test_draw(int which) {
             for (int i = 0; i < 4; ++i)
                 if (abs(got[i] - wanted[i]) > 1) {
                     char where[64];
-                    snprintf(where, sizeof where, "ponto %d,%d cor %d", x, y, i);
+                    snprintf(where, sizeof where, "ponto %d,%d cor %d, shader %s", x, y, i, origin);
                     check_failed(test_shaders[which].name, 0, where, got[i], wanted[i]);
                 }
         }
@@ -250,10 +263,15 @@ static int test_draw(int which) {
 int test_gpu(void) {
     _Static_assert(PIXELS + DRAWN <= BLOCK, "data");
     if (test_translator()) return 1;
-    start();
-    if (test_compute() || test_draw(4) || test_draw(5)) return 1;
-    stop();
+    for (int i = 0; i < 2; ++i) {
+        origin = i ? "daqui" : "do PC";
+        start(i ? from_here : from_pc);
+        if (test_compute() || test_draw(4) || test_draw(5)) return 1;
+        stop();
+    }
+    for (int i = 0; i < SHADERS; ++i) free((void *)from_here[i].code);
     free(memory);
-    test_note("%d traduzidos aqui; %d contas e %d pontos certos", SHADERS, 3 * NUMBERS, 2 * SIDE * SIDE);
+    test_note("%d feitos aqui: traduzir %.0f ms, compilar %.0f ms; %d contas e %d pontos certos", SHADERS, translating, compiling,
+              2 * 3 * NUMBERS, 2 * 2 * SIDE * SIDE);
     return 0;
 }
