@@ -1465,6 +1465,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         Trace(", janela %g%+g %g%+g %g%+g, corte %#x, lados %#x", double(vp.xoffset), double(vp.xscale), double(vp.yoffset), double(vp.yscale), double(vp.zoffset), double(vp.zscale), raw[0xa204], raw[0xa205]);
         if (raw[0xa200] & 1) Trace(", estêncil %#x (%s), conta %u, máscaras %#x", raw[0xa10b], HasStencil(regs, depth) ? "feito" : "sem lugar", uint32_t(regs.depth_control.stencil_ref_func), raw[0xa10c]);
         if (fed) Trace(" | usa o que foi calculado");
+        Trace(" | entradas %u:", uint32_t(regs.num_interp));
+        for (uint32_t i = 0; i < regs.num_interp && i < 32; ++i) Trace(" %x", raw[0xa191 + i]);
         traced += read;
         TraceEnd();
     }
@@ -1588,7 +1590,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     if (!whole.empty()) { // what was computed for the corners: groups of 4 times 4 numbers; the size of each group's first 3, its 4th, and how far the 2nd and 3rd are from a right angle
         unsigned told = 0;
         for (auto& [where, o] : outputs.all) {
-            if (o.used != frame || o.size < 64 || told == 48) continue;
+            if (o.used + 1 != frame || o.size < 64 || told == 48) continue; // frame already counts the next one
             const uint32_t bytes = uint32_t(std::min<uint64_t>(o.size, 1 << 16)) & ~63u;
             const Room room = Reserve(bytes);
             if (!room.cpu) break;
