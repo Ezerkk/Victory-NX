@@ -822,16 +822,31 @@ uint64_t Resources(const Ready& r) {
             const auto v = a.GetSharp(info);
             hash = Mix(hash, uint64_t(AmdGpu::GetNumberClass(v.GetNumberFmt())) | order(v.DstSelect()) << 4 | uint64_t(a.GetStepRate()) << 20);
         }
+    /* the rest as shadPS4's StageSpecialization: a translation is only good for the same kind of resources */
     for (const auto& b : info.buffers) {
         if (b.IsSpecial()) continue;
         const auto v = b.GetSharp(info);
+        if (!v) { hash = Mix(hash, 0x6e6f6e65); continue; }
         uint64_t x = uint64_t(v.GetStride()) | uint64_t(v.swizzle_enable) << 14;
         if (b.is_formatted) x |= uint64_t(v.GetDataFmt()) << 16 | uint64_t(v.GetNumberFmt()) << 22 | order(v.DstSelect()) << 26 | uint64_t(v.GetNumberConversion()) << 42;
+        if (v.swizzle_enable) x |= uint64_t(v.index_stride) << 48 | uint64_t(v.element_size) << 50;
         hash = Mix(hash, x);
     }
     for (const auto& i : info.images) {
         const auto image = i.GetSharp(info);
-        hash = Mix(hash, uint64_t(image.GetViewType(i.is_array)) | uint64_t(AmdGpu::IsInteger(image.GetNumberFmt())) << 8);
+        if (!image) { hash = Mix(hash, 0x6e6f6e65); continue; }
+        uint64_t x = uint64_t(image.GetViewType(i.is_array)) | uint64_t(AmdGpu::IsInteger(image.GetNumberFmt())) << 8 | uint64_t(i.is_written) << 9 | uint64_t(image.IsCube()) << 10
+                     | uint64_t(image.GetNumberConversion()) << 11 | uint64_t(i.NumBindings(info)) << 16;
+        x |= i.is_written ? order(image.DstSelect()) << 32 : uint64_t(image.GetNumberFmt() == AmdGpu::NumberFormat::Srgb) << 32;
+        hash = Mix(hash, x);
+    }
+    for (const auto& f : info.fmasks) {
+        const auto image = f.GetSharp(info);
+        hash = Mix(hash, uint64_t(image.width) | uint64_t(image.height) << 16);
+    }
+    for (const auto& s : info.samplers) {
+        const auto sampler = s.GetSharp(info);
+        hash = Mix(hash, uint64_t(sampler.force_unnormalized.Value()) | uint64_t(sampler.force_degamma.Value()) << 1);
     }
     return hash;
 }
@@ -1131,7 +1146,14 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             Trace(" | textura %ux%u, formato %u, linha %u, organização %u, tipo %u, %u níveis", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()),
                   image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
         } else Trace(" | sem textura");
-        if (t.sampler >= 0) sampler = SamplerFor(info.samplers[size_t(t.sampler)].GetSharp(info), kind == Kind::Shadow);
+        Trace(", número %u, cores %u%u%u%u", uint32_t(image.GetNumberFmt()), uint32_t(image.dst_sel_x), uint32_t(image.dst_sel_y), uint32_t(image.dst_sel_z), uint32_t(image.dst_sel_w));
+        if (t.sampler >= 0) {
+            const auto sharp = info.samplers[size_t(t.sampler)].GetSharp(info);
+            sampler = SamplerFor(sharp, kind == Kind::Shadow);
+            Trace(", amostra: bordas %u %u, filtros %u %u, níveis %u, viés %g, de %g a %g, aniso %u, em pixels %u, gama %u", uint32_t(sharp.clamp_x.Value()), uint32_t(sharp.clamp_y.Value()),
+                  uint32_t(sharp.xy_mag_filter.Value()), uint32_t(sharp.xy_min_filter.Value()), uint32_t(sharp.mip_filter.Value()), double(sharp.LodBias()), double(sharp.MinLod()),
+                  double(sharp.MaxLod()), uint32_t(sharp.max_aniso.Value()), uint32_t(sharp.force_unnormalized.Value()), uint32_t(sharp.force_degamma.Value()));
+        }
         if (t.unit < int(MostUnits)) dkCmdBufBindTexture(cmd, stage, uint32_t(t.unit), dkMakeTextureHandle(id, sampler));
     }
 }
