@@ -1202,6 +1202,8 @@ void BindInputs(const Ready& r, const Regs& regs, uint32_t vertices, uint32_t in
             const uint32_t location = a.semantic;
             if (location >= MostInputs || count == MostInputs) continue;
             const auto v = a.GetSharp(*r.stage.info);
+            Trace(" | ponto %u: %#llx, formato %u número %u cores %u%u%u%u, de %u", location, (unsigned long long)v.base_address, uint32_t(v.GetDataFmt()), uint32_t(v.GetNumberFmt()),
+                  uint32_t(v.dst_sel_x), uint32_t(v.dst_sel_y), uint32_t(v.dst_sel_z), uint32_t(v.dst_sel_w), uint32_t(v.GetStride()));
             if (!v.base_address || !InputFormat(v.GetDataFmt(), v.GetNumberFmt(), attributes[location])) { ++stats.bad_inputs; continue; }
             const auto rate = a.GetStepRate();
             const uint32_t divisor = rate == Rate::None ? 0 : rate == Rate::OverStepRate0 ? regs.vgt_instance_step_rate_0
@@ -1498,6 +1500,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
             const auto v = b.GetSharp(*r->stage.info);
             if (b.is_written) video_fill(v.base_address, v.GetSize());
             Trace(", %s %#llx (%u de %u)", b.is_written ? "grava" : "lê", (unsigned long long)v.base_address, uint32_t(v.num_records), uint32_t(v.GetStride()));
+            if (b.is_formatted) Trace(" formato %u número %u cores %u%u%u%u", uint32_t(v.GetDataFmt()), uint32_t(v.GetNumberFmt()), uint32_t(v.dst_sel_x), uint32_t(v.dst_sel_y), uint32_t(v.dst_sel_z), uint32_t(v.dst_sel_w));
         }
     Trace(", %zu texturas, %zu imagens", r->stage.textures.size(), r->stage.images.size());
     tracing = was;
