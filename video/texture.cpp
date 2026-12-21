@@ -294,10 +294,19 @@ bool Decode(const AmdGpu::Image& image, bool layered, uint32_t max_dim, Decoded&
             }
         }
     }
-    if (dfmt == DataFormat::Format4_4_4_4) { /* the first color is in the lowest bits, and deko3d has another order */
+    if (Widened(dfmt)) { /* the first color is in the lowest bits, and deko3d has other orders, or not these at all */
+        static const uint8_t sizes[4][4] = {{4, 4, 4, 4}, {5, 6, 5, 0}, {5, 5, 5, 1}, {1, 5, 5, 5}}; // of X, Y, Z and W
+        const uint8_t* bits = sizes[dfmt == DataFormat::Format4_4_4_4 ? 0 : dfmt == DataFormat::Format5_6_5 ? 1 : dfmt == DataFormat::Format1_5_5_5 ? 2 : 3];
         for (auto& level : out.data) {
             std::vector<uint8_t> wide(level.size() * 2);
-            for (size_t i = 0; i < level.size(); ++i) wide[2 * i] = uint8_t((level[i] & 15) * 17), wide[2 * i + 1] = uint8_t((level[i] >> 4) * 17);
+            for (size_t i = 0; i + 1 < level.size(); i += 2) {
+                uint32_t pixel = level[i] | level[i + 1] << 8;
+                for (int c = 0; c < 4; ++c) {
+                    const uint32_t most = (1u << bits[c]) - 1, value = pixel & most;
+                    wide[2 * i + c] = bits[c] ? uint8_t((value * 255 + most / 2) / most) : 255; // as the card makes it a number from 0 to 1
+                    pixel >>= bits[c];
+                }
+            }
             level = std::move(wide);
         }
         out.dfmt = DataFormat::Format8_8_8_8;

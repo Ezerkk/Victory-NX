@@ -29,6 +29,12 @@ struct Decoded {
 // False: an unknown organization, or memory that is not there.
 bool Decode(const AmdGpu::Image& image, bool layered, uint32_t max_dim, Decoded& out);
 
+// Pixels of 16 bits that Decode makes 8_8_8_8, with X, Y, Z and W in order (X in the lowest bits there)
+inline bool Widened(AmdGpu::DataFormat f) {
+    using DF = AmdGpu::DataFormat;
+    return f == DF::Format4_4_4_4 || f == DF::Format5_6_5 || f == DF::Format1_5_5_5 || f == DF::Format5_5_5_1;
+}
+
 // Rows of pixels to where the PS4 would have them. bits: of a pixel.
 bool Store(uint64_t address, AmdGpu::TileMode mode, uint32_t bits, uint32_t pitch, uint32_t height, uint32_t swizzle, uint32_t columns, uint32_t lines, const uint8_t* rows);
 

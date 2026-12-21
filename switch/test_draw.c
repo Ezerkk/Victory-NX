@@ -288,21 +288,24 @@ static void test_screen(void) {
             fail("tela: ponto %d = %08x, esperado ff0080ff", i, (unsigned)seen[i]);
 }
 
-/* The brightness as a game corrects it, from a texture of 8 bits and from one of 4, on a surface that goes back to the
+/* The brightness as a game corrects it, from a texture of 8 bits, from one of 4 and from one of 5 with 1 of alpha, on a surface that goes back to the
  * memory, in the tiles of the PS4 */
 int video_returns(uint64_t address) { return address >= (uintptr_t)memory && address < (uintptr_t)memory + TEST_MEMORY; }
 static void test_light(void) {
     static uint8_t back[sizeof pixels];
     const uint64_t to = (uintptr_t)memory + TEST_FREE, small = (uintptr_t)memory + TEST_FREE + 0x5000;
     const uint32_t surface[8] = {(uint32_t)(to >> 8), (uint32_t)(to >> 40) | 10 << 20, (SIDE - 1) | (SIDE - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, (SIDE - 1) << 13};
-    const uint32_t four_bits[8] = {(uint32_t)(small >> 8), (uint32_t)(small >> 40) | 19 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, 15 << 13};
-    for (int pass = 0; pass < 2; ++pass) {
+    uint32_t four_bits[8] = {(uint32_t)(small >> 8), (uint32_t)(small >> 40) | 19 << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 13 << 20 | 9u << 28, 15 << 13};
+    static const char *const names[] = {"brilho", "textura de 4 bits", "textura de 5 bits"};
+    for (int pass = 0; pass < 3; ++pass) {
         uint16_t colors[256];
         for (int i = 0; i < 256; ++i) {
             memset(memory + TEST_PICTURE + 4 * i, i, 4);
-            colors[i] = (uint16_t)((i & 15) | (i >> 4) << 4 | (15 - (i & 15)) << 8 | 15 << 12);
+            colors[i] = pass == 2 ? (uint16_t)((i & 15) * 2 | (i >> 4) * 2 << 5 | (15 - (i & 15)) * 2 << 10 | 1 << 15) /* 1_5_5_5: X in the lowest bits */
+                                  : (uint16_t)((i & 15) | (i >> 4) << 4 | (15 - (i & 15)) << 8 | 15 << 12);
         }
-        if (pass && !texture_store(four_bits, colors)) fail("textura de 4 bits: não coube");
+        if (pass == 2) four_bits[1] = (four_bits[1] & ~(63u << 20)) | 17 << 20;
+        if (pass && !texture_store(four_bits, colors)) fail("%s: não coube", names[pass]);
         begin(LIGHT, 0, RECTANGLES);
         r[0xa318] = surface[0];
         r[0xa31d] = 13;
@@ -316,8 +319,9 @@ static void test_light(void) {
             for (int x = 0; x < SIDE; ++x) {
                 const int i = (y & 15) * 16 + (x & 15);
                 const uint8_t c = (uint8_t)(sqrtf(2 * (float)i / 255) / 2 * 255 + 0.5f), a = (uint8_t)(sqrtf((float)i / 255) * 255 + 0.5f);
-                same(pass ? "textura de 4 bits" : "brilho", x, y, pass ? (const uint8_t[]){(uint8_t)((x & 15) * 17), (uint8_t)((y & 15) * 17), (uint8_t)((15 - (x & 15)) * 17), 255}
-                                                                       : (const uint8_t[]){c, c, c, a});
+                const int k = pass == 2 ? 2 * 255 : 17, d = pass == 2 ? 31 : 1; /* from 5 bits: as the card, the nearest of 255 * v / 31 */
+                same(names[pass], x, y, pass ? (const uint8_t[]){(uint8_t)(((x & 15) * k + d / 2) / d), (uint8_t)(((y & 15) * k + d / 2) / d), (uint8_t)(((15 - (x & 15)) * k + d / 2) / d), 255}
+                                             : (const uint8_t[]){c, c, c, a});
             }
         quiet = true; /* it tells the first time */
         for (int i = 0; i < 3; ++i) video_present(FIRST, SIDE, SIDE, 0);

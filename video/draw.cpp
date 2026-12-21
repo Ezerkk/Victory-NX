@@ -705,8 +705,9 @@ Texture* TextureFor(const AmdGpu::Image& image) {
         return &t;
     }
     Video::Decoded d;
-    const bool small = image.GetDataFmt() == AmdGpu::DataFormat::Format4_4_4_4; // Decode makes it larger
-    t.format = FormatOf(small ? AmdGpu::DataFormat::Format8_8_8_8 : image.GetDataFmt(), image.GetNumberFmt());
+    const bool small = Video::Widened(image.GetDataFmt()); // Decode makes it larger
+    t.format = small ? (image.GetNumberFmt() == AmdGpu::NumberFormat::Srgb ? DkImageFormat_RGBA8_Unorm_sRGB : DkImageFormat_RGBA8_Unorm) // as shadPS4, also for Uint
+                     : FormatOf(image.GetDataFmt(), image.GetNumberFmt());
     if (t.format == DkImageFormat_None || !Video::Decode(image, true, 2048, d)) {
         if (t.format == DkImageFormat_None || Readable(image.Address(), 256)) {
             t.bad = true; // and not only for now
@@ -1121,7 +1122,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 DkImageView view;
                 dkImageViewDefaults(&view, &own->image);
                 using CS = AmdGpu::CompSwizzle;
-                const bool small = image.GetDataFmt() == AmdGpu::DataFormat::Format4_4_4_4; // Decode already put the colors in order: DstSelect would change it again
+                const bool small = Video::Widened(image.GetDataFmt()); // Decode already put the colors in order: DstSelect would change it again
                 SetSwizzle(view, small ? AmdGpu::CompMapping{CS(image.dst_sel_x), CS(image.dst_sel_y), CS(image.dst_sel_z), CS(image.dst_sel_w)} : image.DstSelect());
                 view_type(view);
                 made = Describe(view);
