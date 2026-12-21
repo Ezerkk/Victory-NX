@@ -49,11 +49,11 @@ begin sums
     v_cmp_gt_i32 vcc, 0, v1
     v_cndmask_b32 v3, v2, v3, vcc
     v_add_i32 v2, vcc, v2, v3
-    # The larger of two doubles made of pairs of registers: the same pair, kept even when it is tiny (exponent 0), and
-    # two different ones
+    # The larger of two doubles made of pairs of registers: the same pair with the sign turned over (as games use it to
+    # turn over one float), kept even when it is tiny (exponent 0), and two different ones
     v_mov_b32 v4, v1
     v_and_b32 v5, 0x800fffff, v1
-    v_max_f64 v[6:7], v[4:5], v[4:5]
+    v_max_f64 v[6:7], -v[4:5], -v[4:5]
     v_xor_b32 v6, v6, v7
     v_add_i32 v2, vcc, v2, v6
     s_mov_b32 s9, 0x2545f491

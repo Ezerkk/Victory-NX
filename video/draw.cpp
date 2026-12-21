@@ -368,7 +368,7 @@ void TellInstructions(const Regs& regs) {
         list += " | "; list += magic_enum::enum_name(all[i].opcode); list += " em "; list += std::to_string(i);
         const auto operand = [&](const char* what, const Shader::Gcn::InstOperand& o) {
             char text[160];
-            snprintf(text, sizeof text, " %s %s %u%s%s%s%s", what, magic_enum::enum_name(o.field).data(), o.code,
+            snprintf(text, sizeof text, " %s %u %u%s%s%s%s", what, unsigned(o.field), o.code,
                      o.input_modifier.abs ? " abs" : "", o.input_modifier.neg ? " neg" : "", o.output_modifier.clamp ? " clamp" : "",
                      o.output_modifier.multiplier != 0.f ? " vezes" : "");
             list += text;

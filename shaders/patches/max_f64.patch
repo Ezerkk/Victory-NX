@@ -3,7 +3,7 @@ PS4's: in the game, the pixel shaders with it read the texture of the shine up t
 Switch, and the others did not.
 --- a/vector_alu.cpp
 +++ b/vector_alu.cpp
-@@ -1662,9 +1662,42 @@
+@@ -1662,9 +1662,41 @@
  }
  
  void Translator::V_MAX_F64(const GcnInst& inst) {
@@ -12,9 +12,8 @@ Switch, and the others did not.
 -    SetDst64(inst.dst[0], ir.FPMax(src0, src1));
 +    // Victory-Nx: the larger of two doubles with 32 bit integers, as the PS4 gives it (small ones kept, a NaN loses),
 +    // without the doubles of the Switch's video card.
-+    const auto plain = [](const InstOperand& o) {
-+        return !o.input_modifier.abs && !o.input_modifier.neg && o.field != OperandField::LiteralConst;
-+    };
++    // The 64 bit integer of GetSrc64 already turns the sign over (abs, neg), as the double would
++    const auto plain = [](const InstOperand& o) { return o.field != OperandField::LiteralConst; };
 +    if (!plain(inst.src[0]) || !plain(inst.src[1]) || inst.dst[0].output_modifier.clamp ||
 +        inst.dst[0].output_modifier.multiplier != 0.f) {
 +        const IR::F64 src0{GetSrc64<IR::F64>(inst.src[0])};
