@@ -690,11 +690,12 @@ struct Texture {
     bool bad = false;
 };
 std::unordered_map<uint64_t, Texture> textures;
-Texture white, flat_normal, gray; // a normal that points straight out, and a mid gray: for the trials of the photos
-uint32_t flat_id, gray_id;
-/* Photos asked by hand take turns: 0 as it is, 1 normal maps (BC5) flat, 2 the textures read after a drawn surface gray */
+Texture white, ramp, gray; // red growing to the right and green downwards, and a mid gray: for the trials of the photos
+uint32_t ramp_id, gray_id;
+/* Photos asked by hand take turns: 0 as it is; 1 and 2 the textures read after a drawn surface that are not the first of the
+   draw (on characters, what makes the shine) become the ramp, to see how many times it repeats, or gray */
 uint32_t hand_photos, trial;
-bool bc5_seen; // in the draw that is being made
+bool tell_program; // of the draw that is being made
 
 void Upload(Texture& t, const Video::Decoded& d) {
     DkImageView view;
@@ -1120,6 +1121,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
 void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t colors) {
     const uint32_t trying = tracing && !whole.empty() ? trial : 0;
     bool after_surface = false;
+    uint32_t regular = 0;
     const auto& info = *r.stage.info;
     for (size_t i = 0; i < r.stage.textures.size(); ++i) {
         const auto& t = r.stage.textures[i];
@@ -1174,10 +1176,10 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             id = made;
             Trace(" | textura %ux%u, formato %u, linha %u, organização %u, tipo %u, %u níveis", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()),
                   image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
-            const bool bc5 = image.GetDataFmt() == AmdGpu::DataFormat::FormatBc5;
-            bc5_seen |= bc5 && stage == DkStage_Fragment;
-            if (kind == Kind::Flat && trying == 1 && bc5 && flat_id) { id = flat_id; Trace(" (trocada por uma lisa)"); }
-            if (kind == Kind::Flat && trying == 2 && after_surface && gray_id) { id = gray_id; Trace(" (trocada por cinza)"); }
+            const bool shine = after_surface && regular++ > 0 && kind == Kind::Flat && stage == DkStage_Fragment;
+            tell_program |= shine;
+            if (shine && trying == 1 && ramp_id) { id = ramp_id; Trace(" (trocada pelo degradê)"); }
+            if (shine && trying == 2 && gray_id) { id = gray_id; Trace(" (trocada por cinza)"); }
         } else Trace(" | sem textura");
         Trace(", número %u, cores %u%u%u%u", uint32_t(image.GetNumberFmt()), uint32_t(image.dst_sel_x), uint32_t(image.dst_sel_y), uint32_t(image.dst_sel_z), uint32_t(image.dst_sel_w));
         if (t.sampler >= 0) {
@@ -1365,14 +1367,21 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     dkImageViewDefaults(&view, &white.image);
     Describe(view);
     const auto plain = [&](Texture& t, std::vector<uint8_t> color) -> uint32_t {
+        one.width = one.height = color.size() == 4 ? 1 : 256;
         one.data[0] = std::move(color);
-        if (!MakeImage(t.image, t.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 1, 1, 1, 1, 0)) return 0;
+        if (!MakeImage(t.image, t.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, one.width, one.height, 1, 1, 0)) return 0;
         Upload(t, one);
         DkImageView v;
         dkImageViewDefaults(&v, &t.image);
         return Describe(v);
     };
-    flat_id = plain(flat_normal, {128, 128, 255, 255});
+    std::vector<uint8_t> grow(256 * 256 * 4);
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) {
+            uint8_t* c = &grow[(y * 256 + x) * 4];
+            c[0] = uint8_t(x), c[1] = uint8_t(y), c[2] = (x % 64 < 2 || y % 64 < 2) ? 255 : 0, c[3] = 255; // and blue lines every quarter
+        }
+    ramp_id = plain(ramp, std::move(grow));
     gray_id = plain(gray, {128, 128, 128, 255});
     return 1;
 }
@@ -1480,7 +1489,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     BindBuffers(*vertex, regs, DkStage_Vertex, first_instance);
     if (pixel) BindBuffers(*pixel, regs, DkStage_Fragment, first_instance);
     Spent(VIDEO_BUFFERS);
-    bc5_seen = false;
+    tell_program = false;
     BindTextures(*vertex, DkStage_Vertex, color, count);
     if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count);
     Spent(VIDEO_TEXTURES);
@@ -1511,7 +1520,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         if (fed) Trace(" | usa o que foi calculado");
         Trace(" | entradas %u:", uint32_t(regs.num_interp));
         for (uint32_t i = 0; i < regs.num_interp && i < 32; ++i) Trace(" %x", raw[0xa191 + i]);
-        if (bc5_seen && !whole.empty()) TellInstructions(regs);
+        if (tell_program && !whole.empty()) TellInstructions(regs);
         traced += read;
         TraceEnd();
     }
@@ -1642,7 +1651,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     if (!whole.empty()) {
         FILE* file = fopen(whole.c_str(), "w");
         if (file) {
-            static const char* const trials[] = {"nada trocado", "os mapas de normais (BC5) trocados por uma textura lisa", "as texturas lidas depois de uma superfície trocadas por cinza"};
+            static const char* const trials[] = {"nada trocado", "as texturas do brilho trocadas pelo degradê", "as texturas do brilho trocadas por cinza"};
             fprintf(file, "experimento %u: %s\n", trial, trials[trial]);
             for (size_t i = 0; i < trace_count && i < trace.size(); ++i) fprintf(file, "desenho %s\n", trace[i].c_str());
             fclose(file);
@@ -1724,8 +1733,8 @@ extern "C" void video_stop(void) {
     serial = 1;
     waited = 0;
     free_descriptors.clear();
-    white = flat_normal = gray = {};
-    flat_id = gray_id = 0;
+    white = ramp = gray = {};
+    ramp_id = gray_id = 0;
     descriptor_count = sampler_count = code_used = slot = 0;
     stats = {};
     photo = nullptr;
