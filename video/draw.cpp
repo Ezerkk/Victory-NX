@@ -1741,6 +1741,8 @@ extern "C" void video_stop(void) {
     for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
     for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); if (s.clocks) dkMemBlockDestroy(s.clocks); s.clocks = nullptr; for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
     for (DkMemBlock block : {code_memory, table_memory, constant_memory}) dkMemBlockDestroy(block);
+    if (probe_memory) dkMemBlockDestroy(probe_memory);
+    probe_memory = nullptr;
     dkDeviceDestroy(device);
     chunks.clear();
     targets.clear();
@@ -1755,8 +1757,6 @@ extern "C" void video_stop(void) {
     waited = 0;
     free_descriptors.clear();
     white = {};
-    if (probe_memory) dkMemBlockDestroy(probe_memory);
-    probe_memory = nullptr;
     probed.clear();
     descriptor_count = sampler_count = code_used = slot = 0;
     stats = {};

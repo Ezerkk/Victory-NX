@@ -56,8 +56,8 @@ patched=$out/patched
 if [[ ! -f $patched/done || -n $(find shaders/patches -newer "$patched/done") ]]; then
     rm -rf "$patched"
     mkdir -p "$patched"
-    for name in control_flow_graph structured_control_flow; do
-        tr -d '\r' < "$gpu/shadps4/shader_recompiler/frontend/$name.cpp" > "$patched/$name.cpp"
+    for name in control_flow_graph structured_control_flow translate/vector_alu; do
+        tr -d '\r' < "$gpu/shadps4/shader_recompiler/frontend/$name.cpp" > "$patched/${name##*/}.cpp"
     done
     tr -d '\r' < "$shim/xbyak_interp.cpp" > "$patched/xbyak_interp.cpp"
     for change in shaders/patches/*.patch; do patch -s -p1 -d "$patched" < "$change"; done

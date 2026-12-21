@@ -28,6 +28,7 @@ O que já foi reaproveitado:
 | `video/draw.cpp`, `video/corners.h` | Adaptados de `gow3_render.cpp`, `gow3_render_dk.cpp` e `gow3_render_common.cpp` (`switch/gpulib/shim` do OlympusPort, de KaueSantosOFC), com as regras do shadPS4 |
 | `shaders/patches/control_flow.patch` | Correções do shadPS4, commit `620a7e1` |
 | `shaders/patches/user_data.patch` | Correção nossa em `switch/gpulib/shim/xbyak_interp.cpp` do OlympusPort, de KaueSantosOFC |
+| `shaders/patches/max_f64.patch` | Mudança nossa em `frontend/translate/vector_alu.cpp` do shadPS4 (V_MAX_F64 com inteiros de 32 bits) |
 | `shaders/uam/uam.cpp` | Adaptado de `switch/uam/gow3_uam.cpp` do OlympusPort, de KaueSantosOFC |
 | `shaders/uam/build.sh` | Conforme os `meson.build` do UAM, de fincs, e `tools/uam_build/build_switch.py` do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |

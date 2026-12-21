@@ -1,0 +1,51 @@
+Of Victory-Nx, to vector_alu.cpp of shadPS4 (GPL-2.0-or-later). V_MAX_F64 with 32 bit integers, the same answer as the
+PS4's: in the game, the pixel shaders with it read the texture of the shine up to hundreds of times repeated on the
+Switch, and the others did not.
+--- a/vector_alu.cpp
++++ b/vector_alu.cpp
+@@ -1662,9 +1662,42 @@
+ }
+ 
+ void Translator::V_MAX_F64(const GcnInst& inst) {
+-    const IR::F64 src0{GetSrc64<IR::F64>(inst.src[0])};
+-    const IR::F64 src1{GetSrc64<IR::F64>(inst.src[1])};
+-    SetDst64(inst.dst[0], ir.FPMax(src0, src1));
++    // Victory-Nx: the larger of two doubles with 32 bit integers, as the PS4 gives it (small ones kept, a NaN loses),
++    // without the doubles of the Switch's video card.
++    const auto plain = [](const InstOperand& o) {
++        return !o.input_modifier.abs && !o.input_modifier.neg && o.field != OperandField::LiteralConst;
++    };
++    if (!plain(inst.src[0]) || !plain(inst.src[1]) || inst.dst[0].output_modifier.clamp ||
++        inst.dst[0].output_modifier.multiplier != 0.f) {
++        const IR::F64 src0{GetSrc64<IR::F64>(inst.src[0])};
++        const IR::F64 src1{GetSrc64<IR::F64>(inst.src[1])};
++        SetDst64(inst.dst[0], ir.FPMax(src0, src1));
++        return;
++    }
++    const auto halves = [&](const InstOperand& o) {
++        const IR::Value both{ir.UnpackUint2x32(GetSrc64<IR::U64>(o))};
++        return std::pair{IR::U32{ir.CompositeExtract(both, 0)}, IR::U32{ir.CompositeExtract(both, 1)}};
++    };
++    const auto [lo0, hi0] = halves(inst.src[0]);
++    const auto [lo1, hi1] = halves(inst.src[1]);
++    const auto nan = [&](const IR::U32& lo, const IR::U32& hi) {
++        const IR::U32 high{ir.BitwiseAnd(hi, ir.Imm32(0x7fffffffu))};
++        return ir.LogicalOr(ir.IGreaterThan(high, ir.Imm32(0x7ff00000u), false),
++                            ir.LogicalAnd(ir.IEqual(high, ir.Imm32(0x7ff00000u)), ir.INotEqual(lo, ir.Imm32(0u))));
++    };
++    // Keys that keep the order of the doubles: negative ones turned over, positive ones above them
++    const auto key = [&](const IR::U32& lo, const IR::U32& hi) {
++        const IR::U1 negative{ir.ILessThan(hi, ir.Imm32(0u), true)};
++        return std::pair{IR::U32{ir.Select(negative, ir.BitwiseNot(lo), lo)},
++                         IR::U32{ir.Select(negative, ir.BitwiseNot(hi), ir.BitwiseOr(hi, ir.Imm32(0x80000000u)))}};
++    };
++    const auto [klo0, khi0] = key(lo0, hi0);
++    const auto [klo1, khi1] = key(lo1, hi1);
++    const IR::U1 first_larger{ir.LogicalOr(ir.IGreaterThan(khi0, khi1, false),
++                                           ir.LogicalAnd(ir.IEqual(khi0, khi1), ir.IGreaterThanEqual(klo0, klo1, false)))};
++    const IR::U1 first{ir.LogicalAnd(ir.LogicalNot(nan(lo0, hi0)), ir.LogicalOr(nan(lo1, hi1), first_larger))};
++    const IR::U32 lo{ir.Select(first, lo0, lo1)}, hi{ir.Select(first, hi0, hi1)};
++    SetDst64(inst.dst[0], ir.PackUint2x32(ir.CompositeConstruct(lo, hi)));
+ }
+ 
+ void Translator::V_MUL_LO_U32(const GcnInst& inst) {

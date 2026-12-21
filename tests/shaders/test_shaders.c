@@ -127,5 +127,11 @@ uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
     const uint32_t real = (uint32_t)(((float)middle * 0.5f + 2.0f) * 2.0f), high = (uint32_t)((uint64_t)n * 0x10001 >> 32);
     const uint64_t first = (uint64_t)real + high;
     const uint32_t sum = (uint32_t)first + mixed + (uint32_t)(first >> 32);
-    return sum + ((int32_t)n < 0 ? middle : sum);
+    const uint32_t other = n * 0x2545f491u, tiny = n ^ (n & 0x800fffffu); /* the same double: both halves back */
+    const uint64_t a = (uint64_t)((n & 0x8fffffffu) | 0x30000000u) << 32 | other, b = (uint64_t)((other & 0x8fffffffu) | 0x30000000u) << 32 | n;
+    double da, db;
+    memcpy(&da, &a, 8);
+    memcpy(&db, &b, 8);
+    const uint64_t larger = da >= db ? a : b;
+    return sum + ((int32_t)n < 0 ? middle : sum) + tiny + ((uint32_t)larger ^ (uint32_t)(larger >> 32));
 }

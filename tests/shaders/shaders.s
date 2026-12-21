@@ -49,6 +49,24 @@ begin sums
     v_cmp_gt_i32 vcc, 0, v1
     v_cndmask_b32 v3, v2, v3, vcc
     v_add_i32 v2, vcc, v2, v3
+    # The larger of two doubles made of pairs of registers: the same pair, kept even when it is tiny (exponent 0), and
+    # two different ones
+    v_mov_b32 v4, v1
+    v_and_b32 v5, 0x800fffff, v1
+    v_max_f64 v[6:7], v[4:5], v[4:5]
+    v_xor_b32 v6, v6, v7
+    v_add_i32 v2, vcc, v2, v6
+    s_mov_b32 s9, 0x2545f491
+    v_mul_lo_i32 v12, v1, s9
+    v_and_b32 v9, 0x8fffffff, v1
+    v_or_b32 v9, 0x30000000, v9
+    v_mov_b32 v8, v12
+    v_and_b32 v11, 0x8fffffff, v12
+    v_or_b32 v11, 0x30000000, v11
+    v_mov_b32 v10, v1
+    v_max_f64 v[12:13], v[8:9], v[10:11]
+    v_xor_b32 v12, v12, v13
+    v_add_i32 v2, vcc, v2, v12
     buffer_store_dword v2, v0, s[4:7], 0 idxen
 finish sums, 4, 1
 
