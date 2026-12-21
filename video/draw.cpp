@@ -29,6 +29,7 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "corners.h"
 #include "outputs.h"
+#include "probe.h"
 #include "texture.h"
 #include "translate.h"
 #include "video.h"
@@ -690,12 +691,13 @@ struct Texture {
     bool bad = false;
 };
 std::unordered_map<uint64_t, Texture> textures;
-Texture white, ramp, gray; // red growing to the right and green downwards, and a mid gray: for the trials of the photos
-uint32_t ramp_id, gray_id;
-/* Photos asked by hand take turns: 0 as it is; 1 and 2 the textures read after a drawn surface that are not the first of the
-   draw (on characters, what makes the shine) become the ramp, to see how many times it repeats, or gray */
-uint32_t hand_photos, trial;
+Texture white;
+/* In photos asked by hand, the draws with a texture read after a drawn surface that is not the first of the draw (on
+   characters, the one that makes the shine) note the values their pixel shader gets: Video::Probe */
 bool tell_program; // of the draw that is being made
+constexpr uint32_t ProbeDraws = 256, ProbeBinding = 15, ProbeWords = Video::ProbeWords;
+DkMemBlock probe_memory;
+std::vector<size_t> probed; // the numbers of the draws, in order
 
 void Upload(Texture& t, const Video::Decoded& d) {
     DkImageView view;
@@ -782,7 +784,9 @@ struct Ready {
     std::vector<Kind> kinds; // of each combined sampler, by its place in stage.textures
     uint64_t resources = 0;  // what there was in the descriptors when it was translated
     DkShader shader, corners; // corners: the third point of a rectangle gives the fourth
+    DkShader probe;           // the copy that notes what it gets: Video::Probe
     bool good = false, has_corners = false;
+    int probe_state = 0;      // 1 made, -1 it could not be
 };
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Ready>>> ready;
 
@@ -1119,7 +1123,6 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
     }
 }
 void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t colors) {
-    const uint32_t trying = tracing && !whole.empty() ? trial : 0;
     bool after_surface = false;
     uint32_t regular = 0;
     const auto& info = *r.stage.info;
@@ -1178,8 +1181,6 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                   image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
             const bool shine = after_surface && regular++ > 0 && kind == Kind::Flat && stage == DkStage_Fragment;
             tell_program |= shine;
-            if (shine && trying == 1 && ramp_id) { id = ramp_id; Trace(" (trocada pelo degradê)"); }
-            if (shine && trying == 2 && gray_id) { id = gray_id; Trace(" (trocada por cinza)"); }
         } else Trace(" | sem textura");
         Trace(", número %u, cores %u%u%u%u", uint32_t(image.GetNumberFmt()), uint32_t(image.dst_sel_x), uint32_t(image.dst_sel_y), uint32_t(image.dst_sel_z), uint32_t(image.dst_sel_w));
         if (t.sampler >= 0) {
@@ -1366,23 +1367,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     DkImageView view;
     dkImageViewDefaults(&view, &white.image);
     Describe(view);
-    const auto plain = [&](Texture& t, std::vector<uint8_t> color) -> uint32_t {
-        one.width = one.height = color.size() == 4 ? 1 : 256;
-        one.data[0] = std::move(color);
-        if (!MakeImage(t.image, t.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, one.width, one.height, 1, 1, 0)) return 0;
-        Upload(t, one);
-        DkImageView v;
-        dkImageViewDefaults(&v, &t.image);
-        return Describe(v);
-    };
-    std::vector<uint8_t> grow(256 * 256 * 4);
-    for (uint32_t y = 0; y < 256; ++y)
-        for (uint32_t x = 0; x < 256; ++x) {
-            uint8_t* c = &grow[(y * 256 + x) * 4];
-            c[0] = uint8_t(x), c[1] = uint8_t(y), c[2] = (x % 64 < 2 || y % 64 < 2) ? 255 : 0, c[3] = 255; // and blue lines every quarter
-        }
-    ramp_id = plain(ramp, std::move(grow));
-    gray_id = plain(gray, {128, 128, 128, 255});
+    probe_memory = Block(ProbeDraws * ProbeWords * 4, Shared);
     return 1;
 }
 
@@ -1492,6 +1477,18 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     tell_program = false;
     BindTextures(*vertex, DkStage_Vertex, color, count);
     if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count);
+    if (pixel && tell_program && tracing && !whole.empty()) {
+        if (!pixel->probe_state) {
+            const std::string copy = pixel->stage.buffers.size() < ProbeBinding ? Video::Probe(pixel->stage.glsl, ProbeBinding) : std::string();
+            pixel->probe_state = !copy.empty() && Module(copy, SHADER_PIXEL, pixel->probe) ? 1 : -1;
+        }
+        if (pixel->probe_state == 1 && probe_memory && probed.size() < ProbeDraws) {
+            shaders[shader_count - 1] = &pixel->probe;
+            dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, shader_count);
+            dkCmdBufBindStorageBuffer(cmd, DkStage_Fragment, ProbeBinding, dkMemBlockGetGpuAddr(probe_memory) + probed.size() * ProbeWords * 4, ProbeWords * 4);
+            probed.push_back(trace_count + 1);
+        } else Trace(" | sem medida");
+    }
     Spent(VIDEO_TEXTURES);
     BindInputs(*vertex, regs, vertices + first_vertex, instances + first_instance);
     Spent(VIDEO_INPUTS);
@@ -1613,7 +1610,8 @@ static uint32_t* photo;
 extern "C" void video_photo(uint32_t* pixels, const char* all) {
     photo = pixels; trace.clear(); trace_count = 0; tracing = false; whole = all ? all : "";
     told_programs.clear();
-    if (all) trial = hand_photos++ % 3;
+    probed.clear();
+    if (all && probe_memory) memset(dkMemBlockGetCpuAddr(probe_memory), 0, ProbeDraws * ProbeWords * 4);
 }
 /* The image, what each surface has, and what was asked in the frame */
 static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
@@ -1651,9 +1649,32 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     if (!whole.empty()) {
         FILE* file = fopen(whole.c_str(), "w");
         if (file) {
-            static const char* const trials[] = {"nada trocado", "as texturas do brilho trocadas pelo degradê", "as texturas do brilho trocadas por cinza"};
-            fprintf(file, "experimento %u: %s\n", trial, trials[trial]);
             for (size_t i = 0; i < trace_count && i < trace.size(); ++i) fprintf(file, "desenho %s\n", trace[i].c_str());
+            if (!probed.empty()) { // what the pixel shaders got: of each input and texture coordinate, the smallest and the largest
+                End();
+                dkQueueWaitIdle(queue);
+                Begin();
+                const uint32_t* words = static_cast<const uint32_t*>(dkMemBlockGetCpuAddr(probe_memory));
+                for (size_t d = 0; d < probed.size(); ++d, words += Video::ProbeWords) {
+                    fprintf(file, "medida do desenho %zu:", probed[d]);
+                    const auto range = [&](uint32_t i, const char* name) {
+                        if (!words[2 * i]) return false;
+                        fprintf(file, " %s %.4g a %.4g", name, -double(Video::ProbeValue(words[2 * i + 1])), double(Video::ProbeValue(words[2 * i])));
+                        return true;
+                    };
+                    for (uint32_t l = 0; l < Video::ProbeInputs; ++l)
+                        if (words[2 * Video::ProbeInput(l, 0)]) {
+                            fprintf(file, " | entrada %u:", l);
+                            for (uint32_t c = 0; c < 4; ++c) range(Video::ProbeInput(l, c), (const char*[]){"x", "y", "z", "w"}[c]);
+                        }
+                    for (uint32_t u = 0; u < Video::ProbeUnits; ++u)
+                        if (words[2 * Video::ProbeTexture(u, 0)]) {
+                            fprintf(file, " | textura %u:", u);
+                            range(Video::ProbeTexture(u, 0), "s"), range(Video::ProbeTexture(u, 1), "t");
+                        }
+                    fputc('\n', file);
+                }
+            }
             fclose(file);
         }
         tell("todos os %zu desenhos do quadro: %s", trace_count, file ? whole.c_str() : "não consegui salvar");
@@ -1733,8 +1754,10 @@ extern "C" void video_stop(void) {
     serial = 1;
     waited = 0;
     free_descriptors.clear();
-    white = ramp = gray = {};
-    ramp_id = gray_id = 0;
+    white = {};
+    if (probe_memory) dkMemBlockDestroy(probe_memory);
+    probe_memory = nullptr;
+    probed.clear();
     descriptor_count = sampler_count = code_used = slot = 0;
     stats = {};
     photo = nullptr;

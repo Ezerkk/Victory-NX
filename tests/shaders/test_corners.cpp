@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include "corners.h"
+#include "probe.h"
 #include "shaders.h"
 extern "C" {
 void test_shaders_start(void* memory, const uint32_t** in, uint32_t** out);
@@ -39,4 +41,22 @@ int main() {
     Compile(Video::Corners({}), SHADER_GEOMETRY, "quarta ponta, só a posição");
     Compile(Video::Corners({0, 1}), SHADER_GEOMETRY, "quarta ponta");
     std::puts("retângulos: ok");
+    /* The copy of a pixel shader that notes its inputs and texture coordinates */
+    for (const int pixel : {4, 5, 6}) {
+        char error[512] = "";
+        char* glsl = shader_translate(test_shader_draw(pixel), SHADER_PIXEL, error, sizeof error);
+        if (!glsl) { std::printf("não traduziu: %s\n", error); return 1; }
+        const std::string probe = Video::Probe(glsl, 15);
+        if (probe.empty() || probe.find(pixel == 4 ? "probe_note(0u, fs_in_attr0.x)" : "probe_note(4u, fs_in_attr1.x)") == std::string::npos ||
+            (pixel != 4 && probe.find("probe_texture0(tex0, ") == std::string::npos)) { std::printf("medida mal feita (%d):\n%s", pixel, probe.c_str()); return 1; }
+        Compile(probe, SHADER_PIXEL, "com medida");
+        std::free(glsl);
+    }
+    for (const float f : {0.f, 1.5f, -2.25f, 1e30f, -1e-30f}) {
+        uint32_t bits, key;
+        std::memcpy(&bits, &f, 4);
+        key = bits & 0x80000000u ? ~bits : bits | 0x80000000u;
+        if (Video::ProbeValue(key) != f) { std::printf("valor da medida errado: %g\n", double(f)); return 1; }
+    }
+    std::puts("medidas: ok");
 }
