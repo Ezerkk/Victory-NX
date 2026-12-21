@@ -353,13 +353,33 @@ void TellInstructions(const Regs& regs) {
     if (!told_programs.insert(at).second) { Trace(" | instruções: as de %#llx", (unsigned long long)at); return; }
     const auto params = AmdGpu::GetParams(regs.ps_program);
     std::map<std::string_view, uint32_t> count;
+    std::vector<Shader::Gcn::GcnInst> all;
     try {
         Shader::Gcn::GcnCodeSlice slice(params.code.data(), params.code.data() + params.code.size());
         Shader::Gcn::GcnDecodeContext decoder;
-        while (!slice.atEnd()) ++count[magic_enum::enum_name(decoder.decodeInstruction(slice).opcode)];
+        while (!slice.atEnd()) all.push_back(decoder.decodeInstruction(slice));
     } catch (...) { Trace(" | instruções de %#llx: não li", (unsigned long long)at); return; }
+    for (const auto& inst : all) ++count[magic_enum::enum_name(inst.opcode)];
     std::string list;
     for (const auto& [name, n] : count) { list += ' '; list += name; list += ' '; list += std::to_string(n); }
+    // The operands of the instructions of 64 bit floats, and the names of the two before and after
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].inst_class != Shader::Gcn::InstClass::VectorFpArith64) continue;
+        list += " | "; list += magic_enum::enum_name(all[i].opcode); list += " em "; list += std::to_string(i);
+        const auto operand = [&](const char* what, const Shader::Gcn::InstOperand& o) {
+            char text[160];
+            snprintf(text, sizeof text, " %s %s %u%s%s%s%s", what, magic_enum::enum_name(o.field).data(), o.code,
+                     o.input_modifier.abs ? " abs" : "", o.input_modifier.neg ? " neg" : "", o.output_modifier.clamp ? " clamp" : "",
+                     o.output_modifier.multiplier != 0.f ? " vezes" : "");
+            list += text;
+        };
+        for (uint32_t k = 0; k < all[i].src_count && k < 3; ++k) operand("de", all[i].src[k]);
+        operand("para", all[i].dst[0]);
+        list += " (perto:";
+        for (size_t k = i < 2 ? 0 : i - 2; k < all.size() && k <= i + 2; ++k)
+            if (k != i) { list += ' '; list += magic_enum::enum_name(all[k].opcode); }
+        list += ')';
+    }
     Trace(" | instruções de %#llx:", (unsigned long long)at);
     for (size_t i = 0; i < list.size(); i += 150) Trace("%s", list.substr(i, 150).c_str());
 }
