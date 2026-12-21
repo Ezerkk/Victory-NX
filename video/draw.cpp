@@ -18,10 +18,14 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <deko3d.h>
+#include <magic_enum/magic_enum.hpp>
+#include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "corners.h"
 #include "outputs.h"
@@ -339,6 +343,24 @@ void TraceEnd() {
     if (at >= trace.size()) trace.resize(at + 1);
     trace[at] = std::to_string(++trace_count) + ":" + traced;
     traced.clear();
+}
+
+/* The names of the instructions of a pixel shader, and how many of each: once in each photo */
+std::set<uint64_t> told_programs;
+void TellInstructions(const Regs& regs) {
+    const uint64_t at = uint64_t(uintptr_t(regs.ps_program.Address<const uint32_t*>()));
+    if (!told_programs.insert(at).second) { Trace(" | instruções: as de %#llx", (unsigned long long)at); return; }
+    const auto params = AmdGpu::GetParams(regs.ps_program);
+    std::map<std::string_view, uint32_t> count;
+    try {
+        Shader::Gcn::GcnCodeSlice slice(params.code.data(), params.code.data() + params.code.size());
+        Shader::Gcn::GcnDecodeContext decoder;
+        while (!slice.atEnd()) ++count[magic_enum::enum_name(decoder.decodeInstruction(slice).opcode)];
+    } catch (...) { Trace(" | instruções de %#llx: não li", (unsigned long long)at); return; }
+    std::string list;
+    for (const auto& [name, n] : count) { list += ' '; list += name; list += ' '; list += std::to_string(n); }
+    Trace(" | instruções de %#llx:", (unsigned long long)at);
+    for (size_t i = 0; i < list.size(); i += 150) Trace("%s", list.substr(i, 150).c_str());
 }
 
 /* Who reads what was drawn waits for it; only once for each group of draws */
@@ -668,7 +690,11 @@ struct Texture {
     bool bad = false;
 };
 std::unordered_map<uint64_t, Texture> textures;
-Texture white;
+Texture white, flat_normal, gray; // a normal that points straight out, and a mid gray: for the trials of the photos
+uint32_t flat_id, gray_id;
+/* Photos asked by hand take turns: 0 as it is, 1 normal maps (BC5) flat, 2 the textures read after a drawn surface gray */
+uint32_t hand_photos, trial;
+bool bc5_seen; // in the draw that is being made
 
 void Upload(Texture& t, const Video::Decoded& d) {
     DkImageView view;
@@ -1092,6 +1118,8 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
     }
 }
 void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t colors) {
+    const uint32_t trying = tracing && !whole.empty() ? trial : 0;
+    bool after_surface = false;
     const auto& info = *r.stage.info;
     for (size_t i = 0; i < r.stage.textures.size(); ++i) {
         const auto& t = r.stage.textures[i];
@@ -1130,6 +1158,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 made = Describe(view);
             }
             id = made;
+            after_surface = true;
             Trace(" | lê a superfície %#llx, %ux%u", (unsigned long long)image.Address(), uint32_t(image.width) + 1, uint32_t(image.height) + 1);
         } else if (Texture* own = TextureFor(image); own && (kind == Kind::Volume) == (own->type == DkImageType_3D) && (kind != Kind::Cube || own->slices >= 6)) {
             auto& made = own->descriptors[look];
@@ -1145,6 +1174,10 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             id = made;
             Trace(" | textura %ux%u, formato %u, linha %u, organização %u, tipo %u, %u níveis", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()),
                   image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
+            const bool bc5 = image.GetDataFmt() == AmdGpu::DataFormat::FormatBc5;
+            bc5_seen |= bc5 && stage == DkStage_Fragment;
+            if (kind == Kind::Flat && trying == 1 && bc5 && flat_id) { id = flat_id; Trace(" (trocada por uma lisa)"); }
+            if (kind == Kind::Flat && trying == 2 && after_surface && gray_id) { id = gray_id; Trace(" (trocada por cinza)"); }
         } else Trace(" | sem textura");
         Trace(", número %u, cores %u%u%u%u", uint32_t(image.GetNumberFmt()), uint32_t(image.dst_sel_x), uint32_t(image.dst_sel_y), uint32_t(image.dst_sel_z), uint32_t(image.dst_sel_w));
         if (t.sampler >= 0) {
@@ -1331,6 +1364,16 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     DkImageView view;
     dkImageViewDefaults(&view, &white.image);
     Describe(view);
+    const auto plain = [&](Texture& t, std::vector<uint8_t> color) -> uint32_t {
+        one.data[0] = std::move(color);
+        if (!MakeImage(t.image, t.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 1, 1, 1, 1, 0)) return 0;
+        Upload(t, one);
+        DkImageView v;
+        dkImageViewDefaults(&v, &t.image);
+        return Describe(v);
+    };
+    flat_id = plain(flat_normal, {128, 128, 255, 255});
+    gray_id = plain(gray, {128, 128, 128, 255});
     return 1;
 }
 
@@ -1437,6 +1480,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     BindBuffers(*vertex, regs, DkStage_Vertex, first_instance);
     if (pixel) BindBuffers(*pixel, regs, DkStage_Fragment, first_instance);
     Spent(VIDEO_BUFFERS);
+    bc5_seen = false;
     BindTextures(*vertex, DkStage_Vertex, color, count);
     if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count);
     Spent(VIDEO_TEXTURES);
@@ -1467,6 +1511,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         if (fed) Trace(" | usa o que foi calculado");
         Trace(" | entradas %u:", uint32_t(regs.num_interp));
         for (uint32_t i = 0; i < regs.num_interp && i < 32; ++i) Trace(" %x", raw[0xa191 + i]);
+        if (bc5_seen && !whole.empty()) TellInstructions(regs);
         traced += read;
         TraceEnd();
     }
@@ -1556,7 +1601,11 @@ template <typename F> static bool Look(const DkImage& image, uint32_t width, uin
     return true;
 }
 static uint32_t* photo;
-extern "C" void video_photo(uint32_t* pixels, const char* all) { photo = pixels; trace.clear(); trace_count = 0; tracing = false; whole = all ? all : ""; }
+extern "C" void video_photo(uint32_t* pixels, const char* all) {
+    photo = pixels; trace.clear(); trace_count = 0; tracing = false; whole = all ? all : "";
+    told_programs.clear();
+    if (all) trial = hand_photos++ % 3;
+}
 /* The image, what each surface has, and what was asked in the frame */
 static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
     static const auto tell = [](const char* format, auto... values) { char text[1800]; snprintf(text, sizeof text, format, values...); if (say) say(text); };
@@ -1587,47 +1636,14 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
                  (unsigned long long)t.draws, unsigned(sum[0] / count), unsigned(sum[1] / count), unsigned(sum[2] / count), unsigned(sum[3] / count), unsigned(lit * 100 / count));
         });
     }
-    if (!whole.empty()) { // what was computed for the corners: groups of 4 times 4 numbers; the size of each group's first 3, its 4th, and how far the 2nd and 3rd are from a right angle
-        unsigned told = 0;
-        for (auto& [where, o] : outputs.all) {
-            if (o.used + 1 != frame || o.size < 64 || told == 48) continue; // frame already counts the next one
-            const uint32_t bytes = uint32_t(std::min<uint64_t>(o.size, 1 << 16)) & ~63u;
-            const Room room = Reserve(bytes);
-            if (!room.cpu) break;
-            const DkGpuAddr from = o.At();
-            Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-            dkCmdBufCopyBuffer(cmd, from, room.gpu, bytes);
-            End();
-            dkQueueWaitIdle(queue);
-            std::vector<float> f(bytes / 4);
-            memcpy(f.data(), room.cpu, bytes);
-            Begin();
-            float low[4], high[4], wl[4], wh[4], skew = 0;
-            uint32_t odd = 0;
-            for (int k = 0; k < 4; ++k) low[k] = wl[k] = 1e30f, high[k] = wh[k] = -1e30f;
-            for (size_t v = 0; v + 16 <= f.size(); v += 16) {
-                for (int k = 0; k < 4; ++k) {
-                    const float* x = &f[v + 4 * k];
-                    const float size = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
-                    if (!std::isfinite(size) || !std::isfinite(x[3])) { ++odd; continue; }
-                    low[k] = std::min(low[k], size), high[k] = std::max(high[k], size), wl[k] = std::min(wl[k], x[3]), wh[k] = std::max(wh[k], x[3]);
-                }
-                const float* n = &f[v + 4];
-                const float* t = &f[v + 8];
-                const float nn = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), tt = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-                if (nn > 0 && tt > 0) skew = std::max(skew, std::fabs(n[0] * t[0] + n[1] * t[1] + n[2] * t[2]) / (nn * tt));
-            }
-            tell("contas em %#llx (%llu bytes, %u pontos): tamanhos %.3g-%.3g, %.3g-%.3g, %.3g-%.3g, %.3g-%.3g; quartos %.3g-%.3g, %.3g-%.3g, %.3g-%.3g, %.3g-%.3g; 2 e 3 fora do ângulo reto até %.3f; %u estranhos",
-                 (unsigned long long)where, (unsigned long long)o.size, bytes / 64, low[0], high[0], low[1], high[1], low[2], high[2], low[3], high[3], wl[0], wh[0], wl[1], wh[1], wl[2], wh[2], wl[3], wh[3], skew, odd);
-            ++told;
-        }
-    }
     const size_t last = trace_count > FirstLines ? trace_count - FirstLines : 0, kept = std::min(last, LastLines);
     for (size_t i = 0; i < std::min(trace_count, FirstLines); ++i) tell("desenho %s", trace[i].c_str());
     for (size_t i = last - kept; i < last; ++i) tell("desenho %s", trace[whole.empty() ? FirstLines + i % LastLines : FirstLines + i].c_str());
     if (!whole.empty()) {
         FILE* file = fopen(whole.c_str(), "w");
         if (file) {
+            static const char* const trials[] = {"nada trocado", "os mapas de normais (BC5) trocados por uma textura lisa", "as texturas lidas depois de uma superfície trocadas por cinza"};
+            fprintf(file, "experimento %u: %s\n", trial, trials[trial]);
             for (size_t i = 0; i < trace_count && i < trace.size(); ++i) fprintf(file, "desenho %s\n", trace[i].c_str());
             fclose(file);
         }
@@ -1708,7 +1724,8 @@ extern "C" void video_stop(void) {
     serial = 1;
     waited = 0;
     free_descriptors.clear();
-    white = {};
+    white = flat_normal = gray = {};
+    flat_id = gray_id = 0;
     descriptor_count = sampler_count = code_used = slot = 0;
     stats = {};
     photo = nullptr;
