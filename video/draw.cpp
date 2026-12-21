@@ -1585,6 +1585,41 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
                  (unsigned long long)t.draws, unsigned(sum[0] / count), unsigned(sum[1] / count), unsigned(sum[2] / count), unsigned(sum[3] / count), unsigned(lit * 100 / count));
         });
     }
+    if (!whole.empty()) { // what was computed for the corners: groups of 4 times 4 numbers; the size of each group's first 3, its 4th, and how far the 2nd and 3rd are from a right angle
+        unsigned told = 0;
+        for (auto& [where, o] : outputs.all) {
+            if (o.used != frame || o.size < 64 || told == 48) continue;
+            const uint32_t bytes = uint32_t(std::min<uint64_t>(o.size, 1 << 16)) & ~63u;
+            const Room room = Reserve(bytes);
+            if (!room.cpu) break;
+            const DkGpuAddr from = o.At();
+            Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+            dkCmdBufCopyBuffer(cmd, from, room.gpu, bytes);
+            End();
+            dkQueueWaitIdle(queue);
+            std::vector<float> f(bytes / 4);
+            memcpy(f.data(), room.cpu, bytes);
+            Begin();
+            float low[4], high[4], wl[4], wh[4], skew = 0;
+            uint32_t odd = 0;
+            for (int k = 0; k < 4; ++k) low[k] = wl[k] = 1e30f, high[k] = wh[k] = -1e30f;
+            for (size_t v = 0; v + 16 <= f.size(); v += 16) {
+                for (int k = 0; k < 4; ++k) {
+                    const float* x = &f[v + 4 * k];
+                    const float size = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+                    if (!std::isfinite(size) || !std::isfinite(x[3])) { ++odd; continue; }
+                    low[k] = std::min(low[k], size), high[k] = std::max(high[k], size), wl[k] = std::min(wl[k], x[3]), wh[k] = std::max(wh[k], x[3]);
+                }
+                const float* n = &f[v + 4];
+                const float* t = &f[v + 8];
+                const float nn = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), tt = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                if (nn > 0 && tt > 0) skew = std::max(skew, std::fabs(n[0] * t[0] + n[1] * t[1] + n[2] * t[2]) / (nn * tt));
+            }
+            tell("contas em %#llx (%llu bytes, %u pontos): tamanhos %.3g-%.3g, %.3g-%.3g, %.3g-%.3g, %.3g-%.3g; quartos %.3g-%.3g, %.3g-%.3g, %.3g-%.3g, %.3g-%.3g; 2 e 3 fora do ângulo reto até %.3f; %u estranhos",
+                 (unsigned long long)where, (unsigned long long)o.size, bytes / 64, low[0], high[0], low[1], high[1], low[2], high[2], low[3], high[3], wl[0], wh[0], wl[1], wh[1], wl[2], wh[2], wl[3], wh[3], skew, odd);
+            ++told;
+        }
+    }
     const size_t last = trace_count > FirstLines ? trace_count - FirstLines : 0, kept = std::min(last, LastLines);
     for (size_t i = 0; i < std::min(trace_count, FirstLines); ++i) tell("desenho %s", trace[i].c_str());
     for (size_t i = last - kept; i < last; ++i) tell("desenho %s", trace[whole.empty() ? FirstLines + i % LastLines : FirstLines + i].c_str());
