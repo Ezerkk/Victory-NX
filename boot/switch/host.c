@@ -3,6 +3,7 @@
  * the ones in the same places of a PS4 gamepad, as in switch/source/hle_pad.c of OlympusPort, by KaueSantosOFC. */
 #include "../boot.h"
 #include "../../switch/demand.h"
+#include <stdlib.h>
 #include <switch.h>
 
 void *host_reserve(size_t size) { return demand_reserve(size); }
@@ -37,6 +38,63 @@ uint64_t host_thread(int priority) {
 uint64_t host_thread_time(uint64_t thread) {
     u64 ticks = 0;
     return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, (Handle)thread, TickCountInfo_Total)) ? armTicksToNs(ticks) : 0;
+}
+
+/* The sound goes in small parts, some of them waiting in line. They have to be whole pages: the system takes them. The
+ * line follows switch/source/hle_audio.c of OlympusPort, by KaueSantosOFC. */
+enum { SOUND_PARTS = 4, SOUND_FRAMES = 256 };
+static Mutex sound_lock;
+static bool sound_open;
+static u8 *sound_memory;
+static AudioOutBuffer sound_parts[SOUND_PARTS];
+static bool sound_waiting[SOUND_PARTS];
+bool host_sound_start(void) {
+    mutexLock(&sound_lock);
+    if (!sound_open && R_SUCCEEDED(audoutInitialize())) {
+        sound_memory = aligned_alloc(0x1000, SOUND_PARTS * 0x1000);
+        sound_open = sound_memory && R_SUCCEEDED(audoutStartAudioOut());
+        memset(sound_waiting, 0, sizeof sound_waiting);
+        if (!sound_open) {
+            audoutExit();
+            free(sound_memory);
+        }
+    }
+    const bool result = sound_open;
+    mutexUnlock(&sound_lock);
+    return result;
+}
+void host_sound_play(const int16_t *samples, uint32_t frames) {
+    mutexLock(&sound_lock);
+    int part = 0;
+    /* If nothing ends in a while the console may be asleep: what came is thrown away, so that no one waits for ever */
+    for (int tries = 0; sound_open && tries < 2; ++tries) {
+        AudioOutBuffer *ended = NULL;
+        u32 count = 0;
+        while (R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&ended, &count)) && count && ended) sound_waiting[ended - sound_parts] = false;
+        for (part = 0; part < SOUND_PARTS && sound_waiting[part]; ++part) {}
+        if (part < SOUND_PARTS || tries) break;
+        if (R_SUCCEEDED(audoutWaitPlayFinish(&ended, &count, 100000000)) && count && ended) sound_waiting[ended - sound_parts] = false;
+    }
+    if (sound_open && part < SOUND_PARTS && frames <= SOUND_FRAMES) {
+        u8 *memory = sound_memory + part * 0x1000;
+        memcpy(memory, samples, frames * 2 * sizeof *samples);
+        sound_parts[part] = (AudioOutBuffer){.buffer = memory, .buffer_size = 0x1000, .data_size = frames * 2 * sizeof *samples};
+        sound_waiting[part] = R_SUCCEEDED(audoutAppendAudioOutBuffer(&sound_parts[part]));
+        if (!sound_waiting[part]) svcSleepThread(5000000);
+    }
+    const bool open = sound_open;
+    mutexUnlock(&sound_lock);
+    if (!open) svcSleepThread(5000000); /* it was closed while the program goes on */
+}
+void host_sound_stop(void) {
+    mutexLock(&sound_lock);
+    if (sound_open) {
+        audoutStopAudioOut();
+        audoutExit(); /* before its memory goes away */
+        free(sound_memory);
+    }
+    sound_open = false;
+    mutexUnlock(&sound_lock);
 }
 
 static uint8_t stick(s32 value) { /* a little off the middle is the middle */

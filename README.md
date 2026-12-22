@@ -25,6 +25,7 @@ Em desenvolvimento inicial. **Ainda não dá para jogar: falta a imagem e o som.
 - [x] Esse código compilado para o Switch
 - [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC e no console com um programa feito para isso
 - [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC e no console com um programa feito para isso
+- [ ] Som: as saídas do programa são misturadas em estéreo e tocadas no Switch. Testado no PC (contas e ritmo); no console ainda não
 - [x] Jogo no laço principal, no PC, sem imagem: 3.592 quadros entregues, a 30 por segundo
 - [ ] Desenhos: escritos, com um teste de pontos (texturas, misturas, profundidade, recortes). Falta rodar no console
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
@@ -116,7 +117,7 @@ bash boot/build.sh PASTA NOME    # gera PASTA/NOME.exe e PASTA/NOME.nro
 PASTA/NOME.exe PASTA/image.bin PASTA_DO_PROGRAMA PASTA_DO_USUARIO 60
 ```
 
-O último número é o tempo máximo, em segundos. No PC não há imagem: a placa de vídeo percorre os comandos sem desenhar (quem desenha, [video/](video), é só do Switch). Também não há som: a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta. No PC, `BOTOES=XXDXS` aperta um botão por segundo (X, O, Q, T, U, D, L, R; S é OPTIONS; `1` é `XXXS`), e `MEDIR=PASTA` conta o que o programa pede da placa de vídeo e guarda os shaders dele nessa pasta, que também não pode ser publicada. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
+O último número é o tempo máximo, em segundos. No PC não há imagem: a placa de vídeo percorre os comandos sem desenhar (quem desenha, [video/](video), é só do Switch). Também não há som (quem toca é só o Switch): a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta. No PC, `BOTOES=XXDXS` aperta um botão por segundo (X, O, Q, T, U, D, L, R; S é OPTIONS; `1` é `XXXS`), e `MEDIR=PASTA` conta o que o programa pede da placa de vídeo e guarda os shaders dele nessa pasta, que também não pode ser publicada. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
 
 No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
 

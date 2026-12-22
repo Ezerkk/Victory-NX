@@ -51,6 +51,10 @@ uint64_t host_thread_time(uint64_t number) {
     return !good ? 0 : (((uint64_t)system.dwHighDateTime << 32 | system.dwLowDateTime) + ((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime)) * 100;
 }
 
+bool host_sound_start(void) { return false; }
+void host_sound_play(const int16_t *samples, uint32_t frames) { (void)samples; (void)frames; }
+void host_sound_stop(void) {}
+
 /* Nobody plays here. BOTOES says what to press, one for each second, and again from the start: X, O, Q and T are the
  * four on the right, U, D, L and R the directions, S is OPTIONS and any other one is nothing. BOTOES=1 is XXXS. */
 void host_pad(HostPad *pad) {

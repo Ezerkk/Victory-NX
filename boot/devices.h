@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * What the parts that stand for the PS4's devices ask of each other: event queues (events.c), the screen (video.c), the
  * video card (gpu.c, and gnm.c, where the program talks to it), the gamepad (pad.c), the sound (audio.c) and the films
- * (movie.c). Nothing is drawn or heard yet, but all of it takes the time it takes on the PS4. */
+ * (movie.c). All of it takes the time it takes on the PS4, also where nothing is drawn or heard. */
 #ifndef VICTORY_DEVICES_H
 #define VICTORY_DEVICES_H
 #include "boot.h"

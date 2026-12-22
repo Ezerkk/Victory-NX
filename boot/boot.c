@@ -129,6 +129,7 @@ void boot_progress(void) {
     printf("--- aos %llu s, %zu MiB usados\n", (unsigned long long)((now_ns() - start_time) / 1000000000), host_used() >> 20);
     video_report();
     gpu_report();
+    audio_report();
 }
 void boot_report(void) {
     if (!image) return;

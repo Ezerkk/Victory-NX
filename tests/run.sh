@@ -36,6 +36,8 @@ PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/demand.exe tests/test_demand.c sw
 PATH=$cc_path timeout 60 ./out/tests/demand.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/sync.exe tests/test_sync.c boot/sync.c -pthread
 PATH=$cc_path timeout 60 ./out/tests/sync.exe
+PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/mix.exe tests/test_mix.c boot/mix.c -lm
+PATH=$cc_path timeout 60 ./out/tests/mix.exe
 wait "$boot" || { cat out/tests/boot.txt; exit 1; }
 tail -1 out/tests/boot.txt
 wait "$shaders" || { cat out/tests/shaders.txt; exit 1; }

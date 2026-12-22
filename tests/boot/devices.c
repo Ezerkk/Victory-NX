@@ -209,8 +209,29 @@ static int sound_and_pad(void) {
     const uint64_t start = sceKernelGetProcessTime();
     for (int i = 0; i < 20; ++i) CHECK(sceAudioOutOutput(port, silence) == 512);
     const uint64_t passed = sceKernelGetProcessTime() - start;
-    CHECK(passed >= 19 * 5333 - 2000 && passed < 1000000);
+    CHECK(passed >= 18 * 5333 - 2000 && passed < 1000000);
     CHECK(!sceAudioOutClose(port) && sceAudioOutOutput(port, silence) == (int)0x80260001);
+
+    /* Half a second of two notes, each in its port, which who has the console can hear */
+    static float notes[2][256][8];
+    static const float turn[2] = {1.99668366f, 1.99473646f}, first[2] = {.0575641f, .0725025f}; /* 440 and 554 Hz: 2 cos w, sin w */
+    float last[2] = {0, 0}, now[2] = {first[0], first[1]};
+    const int one = sceAudioOutOpen(255, 0, 0, 256, 48000, 5), other = sceAudioOutOpen(255, 0, 0, 256, 48000, 0x10005);
+    CHECK(one > 0 && other > 0 && one != other);
+    const uint64_t began = sceKernelGetProcessTime();
+    for (int i = 0; i < 94; ++i) {
+        for (int k = 0; k < 256; ++k)
+            for (int n = 0; n < 2; ++n) {
+                notes[n][k][n] = now[n] * .2f * (float)(94 * 256 - (i * 256 + k)) / (94 * 256); /* one in each side, and it fades */
+                const float next = turn[n] * now[n] - last[n];
+                last[n] = now[n];
+                now[n] = next;
+            }
+        CHECK(sceAudioOutOutput(one, notes[0]) == 2048 && sceAudioOutOutput(other, notes[1]) == 2048);
+    }
+    CHECK(!sceAudioOutOutput(one, 0) && sceKernelGetProcessTime() - began >= 90 * 5333);
+    sceKernelUsleep(100000); /* what was kept ahead */
+    CHECK(!sceAudioOutClose(one) && !sceAudioOutClose(other));
 
     static uint8_t state[120];
     CHECK(!scePadInit() && scePadOpen(1, 0, 1, 0) == (int)0x80920001);

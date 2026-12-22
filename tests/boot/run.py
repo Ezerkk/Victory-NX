@@ -10,7 +10,7 @@ from pathlib import Path
 exe, image, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3])
 # What the program is asked to do, how it has to end and what the report has to say
 CASES = [(None, 0, ["o programa terminou: 0", "primeiro quadro entregue à tela: 1920x1080", "tela: 12 quadros entregues",
-                    "13 quadros,", "1 desenhos", " 0 comandos desconhecidos", "filmes: 1",
+                    "13 quadros,", "1 desenhos", " 0 comandos desconhecidos", "filmes: 1", "som: porta 0, 94 envios (ninguém toca), o mais alto 0.", "som: porta 1, 94 envios",
                     "arquivo: /app0/dados.bin\n", "memória usada de verdade: ", "medida: 13 quadros, 1 desenhos", "medida: shaders ps: 1, 64 bytes", "medida: shaders vs: 1, 64 bytes",
                     "medida: traduções de shaders: 2, com erro: 0, ",
                     "medida: tipos de primitiva: 1\n  4: 1 desenhos", ": 1280x720, formato 10, número 0, ordem 0, amostras 1, organização 14: 1",

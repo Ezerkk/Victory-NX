@@ -244,6 +244,7 @@ int main(void) {
         framebufferEnd(&screen);
     }
     save_output();
+    host_sound_stop();
     if (image) drawing_window(NULL);
     else framebufferClose(&screen);
     if (!application) svcExitProcess(); /* the program's threads are still there: the loader cannot take it out of memory */

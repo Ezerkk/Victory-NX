@@ -21,7 +21,8 @@ O que já foi reaproveitado:
 | `boot/gpu.c` | Ideia de percorrer os comandos sem desenhar conforme `switch/source/hle_gnm.c` do OlympusPort, de KaueSantosOFC; pacotes conforme `src/video_core/amdgpu` do shadPS4 |
 | `boot/census.c` | Registradores e cabeçalho dos shaders conforme `src/video_core/amdgpu` do shadPS4 |
 | `boot/pad.c`, `boot/audio.c` | Comportamento e códigos de erro conforme `port/src/runtime_pad.c` e `runtime_audio.c` do ps4_core, de HayatoG |
-| `boot/switch/host.c` | Botões conforme `switch/source/hle_pad.c` do OlympusPort, de KaueSantosOFC |
+| `boot/switch/host.c` | Botões conforme `switch/source/hle_pad.c` e fila do som conforme `switch/source/hle_audio.c` do OlympusPort, de KaueSantosOFC |
+| `boot/mix.c` | Como 8 canais viram 2 conforme `switch/source/hle_audio.c` do OlympusPort, de KaueSantosOFC |
 | `shaders/translate.cpp` | Adaptado de `gow3_shader.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, com partes de `vk_pipeline_cache.cpp` do shadPS4 |
 | `shaders/support.cpp` | Adaptado de `switch_log.cpp`, `switch_fs_stubs.cpp` e `switch_boost_throw.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC |
 | `video/texture.cpp` | Adaptado de `switch/gpulib/shim/gow3_texture.cpp` do OlympusPort, de KaueSantosOFC, que segue `tiling.comp` e `image_info.cpp` do shadPS4 |
