@@ -110,7 +110,7 @@ void drawing_report(void) {
     }
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {
-        static const char *const kinds[VIDEO_KINDS] = {"desenhos em tela cheia", "desenhos menores", "contas", "cópias e tela"};
+        static const char *const kinds[VIDEO_KINDS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
         double total = 0;
         printf("desenho: ms da placa por quadro:");
         for (int i = 0; i < VIDEO_KINDS; ++i) {

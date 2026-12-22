@@ -22,8 +22,9 @@ typedef struct {
 } VideoDraw;
 /* Where the time of who draws goes, between one step and the next */
 enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS, VIDEO_TEXTURES, VIDEO_INPUTS, VIDEO_DISPATCH, VIDEO_SUBMIT, VIDEO_ACQUIRE, VIDEO_WAIT, VIDEO_PARTS };
-/* And of the video card: what was being done between two of its clocks */
-enum { VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_KINDS };
+/* And of the video card: what was being done between two of its clocks. Shadow: only depth; scene: color and depth;
+ * large and small: only color, by the size of the surface */
+enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_KINDS };
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers; /* ns of the video card, in the frames it measured */

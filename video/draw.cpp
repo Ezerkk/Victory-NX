@@ -1512,13 +1512,14 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     Spent(VIDEO_TEXTURES);
     BindInputs(*vertex, regs, vertices + first_vertex, instances + first_instance);
     Spent(VIDEO_INPUTS);
+    const int kind = !count ? VIDEO_SHADOW : depth ? VIDEO_SCENE : width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL;
     if (draw->index_size) {
         dkCmdBufSetPrimitiveRestart(cmd, regs.enable_primitive_restart, draw->index_size == 4 ? ~0u : 0xffffu);
         dkCmdBufBindIdxBuffer(cmd, draw->index_size == 4 ? DkIdxFormat_Uint32 : DkIdxFormat_Uint16, index_at);
-        Doing(width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL);
+        Doing(kind);
         dkCmdBufDrawIndexed(cmd, primitive, draw->count, instances, 0, int32_t(first_vertex), first_instance);
     } else {
-        Doing(width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL);
+        Doing(kind);
         dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
     }
     ++stats.drawn;
