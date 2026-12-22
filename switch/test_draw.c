@@ -199,22 +199,46 @@ static void test_stencil(void) {
     }
     EACH("estêncil", x < SIDE / 2 ? blue : green);
 }
-/* What was drawn is the texture of another draw, which only sees 48x40 of it */
+/* What was drawn is the texture of another draw, which only sees a part of it */
+static void read_surface(int width, int height) {
+    begin(PICTURE, FOURTH, TRIANGLES);
+    const uint32_t words[5] = {FIFTH >> 8, 10 << 20, (uint32_t)(width - 1) | (uint32_t)(height - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (SIDE - 1) << 13};
+    memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+    r[TEST_PIXEL_DATA + 10] = 0;
+    r[0xa095] = (uint32_t)width | (uint32_t)height << 16;
+    r[0xa292] = 2;
+    picture_corners(4, 4);
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2.0f * (float)width / SIDE, -2.0f * (float)height / SIDE, -1, 1}, 16);
+    draw(3);
+    look(FOURTH);
+}
+static void paint_surface(const float *color) {
+    begin(PLAIN, FIFTH, STRIP);
+    corners(4, whole, color);
+    draw(4);
+    video_present(FIFTH, SIDE, SIDE, 0);
+}
+static uint64_t copies(void) { VideoStats stats; video_stats(&stats); return stats.cuts; }
 static void test_surface(void) {
     static uint8_t source[sizeof pixels];
     picture_on(FIFTH);
     memcpy(source, pixels, sizeof pixels);
-    begin(PICTURE, FOURTH, TRIANGLES);
-    const uint32_t words[5] = {FIFTH >> 8, 10 << 20, 47 | 39 << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (SIDE - 1) << 13};
-    memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
-    r[TEST_PIXEL_DATA + 10] = 0;
-    r[0xa095] = 48 | 40 << 16;
-    r[0xa292] = 2;
-    picture_corners(4, 4);
-    memcpy(memory + TEST_CONSTANTS, (const float[]){2 * 48.0f / SIDE, -2 * 40.0f / SIDE, -1, 1}, 16);
-    draw(3);
-    look(FOURTH);
+    read_surface(48, 40);
     EACH("ler o que foi desenhado", x < 48 && y < 40 ? source + 4 * (y * SIDE + x) : nothing);
+    /* From now on it has that size, and reading it again copies nothing */
+    const uint64_t before = copies();
+    paint_surface(green_color);
+    read_surface(48, 40);
+    EACH("ler de novo o que foi desenhado", x < 48 && y < 40 ? green : nothing);
+    if (copies() != before) fail("ler de novo o que foi desenhado: ainda copia");
+    /* Until someone wants all of it */
+    read_surface(SIDE, SIDE);
+    paint_surface(red_color);
+    read_surface(SIDE, SIDE);
+    EACH("ler tudo o que foi desenhado", red);
+    paint_surface(green_color);
+    read_surface(48, 40);
+    EACH("ler uma parte depois de tudo", x < 48 && y < 40 ? green : red);
 }
 /* A surface is clear when its table says so, and the program only fills the table */
 static void test_clear(void) {

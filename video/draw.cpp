@@ -545,6 +545,8 @@ struct Target {
     DkImage image;
     Place place;
     uint32_t width = 0, height = 0;
+    uint32_t whole_width = 0, whole_height = 0; // as the program asked: the image may be smaller (Cut)
+    bool keep = false;                          // it has to have all of it
     DkImageFormat format = DkImageFormat_None;
     Shape shape = FourBytes;
     uint64_t draws = 0;
@@ -552,7 +554,7 @@ struct Target {
     uint64_t returned = 0;              // the last draw that went back
     AmdGpu::TileMode mode{};
     uint32_t seen[2] = {};              // two of the pixels that went back, for the photo
-    uint64_t last = 0, copied = ~0ull; // the last draw on it, and the one that the cut has
+    uint64_t last = 0, copied = ~0ull; // the last draw that wrote on it, and the one that the cut has
     uint64_t bytes = 0, sum = 0, checked = 0; // in the program's memory, to notice that something else is there now
     std::unordered_map<uint64_t, uint32_t> descriptors; // by format and order of the colors
     /* Surfaces are larger than what is seen, up to the next tile, and who reads them wants only that */
@@ -591,10 +593,10 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
     const bool was_depth = IsDepth(t.format), same = !depth || t.format == format || t.format == DkImageFormat_ZF32_X24S8; // a stencil that is not used does no harm
-    if (t.place.chunk && t.width >= width && t.height >= height && was_depth == depth && same && t.shape == shape) return &t;
+    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape) return &t;
     if (t.place.chunk) Forget(t);
-    t.width = width;
-    t.height = height;
+    t.width = t.whole_width = width;
+    t.height = t.whole_height = height;
     t.format = format;
     t.shape = shape;
     if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
@@ -616,31 +618,58 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     else dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
     return &t;
 }
-Target& Cut(Target& t, uint32_t width, uint32_t height) {
-    if ((width == t.width && height == t.height) || width > t.width || height > t.height) return t;
+/* The same content in another image, which has the smaller of both sizes of it */
+bool CopyTo(Target& to, Target& from) {
+    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.width, to.height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) return false;
+    DkImageView source, destination;
+    dkImageViewDefaults(&source, &from.image);
+    dkImageViewDefaults(&destination, &to.image);
+    const DkImageRect all = {0, 0, 0, std::min(from.width, to.width), std::min(from.height, to.height), 1};
+    WaitDraws(from.last);
+    Doing(VIDEO_COPY);
+    dkCmdBufCopyImage(cmd, &source, &all, &destination, &all, 0);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+    ++stats.cuts;
+    return true;
+}
+void Become(Target& t, Target& other) { // the image of the other one, which ends
+    slots[slot].dead.push_back(t.place); // it may still be bound: it lasts until the end of the frame
+    for (const auto& d : t.descriptors) slots[slot].dead_descriptors.push_back(d.second);
+    t.image = other.image;
+    t.place = std::exchange(other.place, {});
+    t.width = other.width;
+    t.height = other.height;
+    t.descriptors = std::exchange(other.descriptors, {});
+}
+/* The surface with the size that who reads it wants. When what is left over is only what completes the tiles, the surface
+ * has that size from then on, and there is nothing to copy the next times. bound: this draw is made on it. */
+Target& Cut(Target& t, uint32_t width, uint32_t height, bool bound) {
+    const bool smaller = t.width != t.whole_width || t.height != t.whole_height;
+    if (smaller && !bound && (width > t.width || height > t.height)) { // someone wants all of it: no more of this
+        Target whole;
+        whole.width = t.whole_width;
+        whole.height = t.whole_height;
+        whole.format = t.format;
+        if (CopyTo(whole, t)) Become(t, whole), t.keep = true;
+    }
+    const bool same = width == t.width && height == t.height;
+    if ((same && !(bound && smaller)) || width > t.width || height > t.height) return t;
     if (t.cut && (t.cut->width != width || t.cut->height != height)) { Forget(*t.cut); t.cut.reset(); }
     if (!t.cut) {
-        auto cut = std::make_unique<Target>();
-        cut->width = width;
-        cut->height = height;
-        cut->format = t.format;
-        if (!MakeImage(cut->image, cut->place, DkImageType_2D, t.format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) return t;
-        t.cut = std::move(cut);
+        t.cut = std::make_unique<Target>();
+        t.cut->width = width;
+        t.cut->height = height;
+        t.cut->format = t.format;
         t.copied = ~0ull;
     }
     if (t.copied != t.last) {
-        DkImageView from, to;
-        dkImageViewDefaults(&from, &t.image);
-        dkImageViewDefaults(&to, &t.cut->image);
-        const DkImageRect all = {0, 0, 0, width, height, 1};
-        WaitDraws(t.last);
-        Doing(VIDEO_COPY);
-        dkCmdBufCopyImage(cmd, &from, &all, &to, &all, 0);
-        Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+        if (!CopyTo(*t.cut, t)) { t.cut.reset(); return t; }
         t.copied = t.last;
-        ++stats.cuts;
     }
-    return *t.cut;
+    if (bound || smaller || t.keep || t.returns || t.width - width >= 128 || t.height - height >= 64) return *t.cut;
+    Become(t, *t.cut);
+    t.cut.reset();
+    return t;
 }
 /* The program measures how bright the image is in a small surface, and its processor reads it: nothing there means darkness,
  * and the light grows without an end. SpartanPort and OlympusPort, by KaueSantosOFC, found the same in their games. */
@@ -1142,7 +1171,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
         dkCmdBufBindUniformBuffer(cmd, stage, 1, first, 256);
     }
 }
-void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t colors) {
+void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t colors, const Target* depth) {
     bool after_surface = false;
     uint32_t regular = 0;
     const auto& info = *r.stage.info;
@@ -1158,7 +1187,9 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             if (kind == Kind::Cube) view.layerCount = 6;
         };
         auto found = targets.find(image.Address());
-        if (found != targets.end() && found->second.place.chunk && found->second.checked != frame) {
+        bool bound = found != targets.end() && depth == &found->second; // this draw is made on it
+        for (uint32_t c = 0; c < colors && found != targets.end(); ++c) bound |= color[c] == &found->second;
+        if (found != targets.end() && found->second.place.chunk && found->second.checked != frame && !bound) {
             Target& t = found->second;
             t.checked = frame;
             if (t.last != serial && Readable(image.Address(), t.bytes) && Sample(image.Address(), t.bytes, Few) != t.sum) {
@@ -1169,9 +1200,9 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             }
         }
         if (found != targets.end() && found->second.place.chunk && (kind == Kind::Flat || kind == Kind::Array || kind == Kind::Shadow)) { // something that was drawn
-            for (uint32_t c = 0; c < colors; ++c) if (color[c] == &found->second) ++stats.feedback;
+            stats.feedback += bound;
             WaitDraws(found->second.last);
-            Target& target = Cut(found->second, uint32_t(image.width) + 1, uint32_t(image.height) + 1);
+            Target& target = Cut(found->second, uint32_t(image.width) + 1, uint32_t(image.height) + 1, bound);
             auto& made = target.descriptors[look];
             if (!made) {
                 DkImageView view;
@@ -1317,6 +1348,7 @@ bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* dept
             const DkScissor all = {0, 0, depth->width, depth->height};
             dkCmdBufSetScissors(cmd, 0, &all, 1);
             dkCmdBufClearDepthStencil(cmd, by_table || by_draw, regs.depth_clear, stencil ? 0xff : 0, uint8_t(regs.stencil_clear));
+            depth->last = serial;
             ++stats.clears;
         }
         only = (by_draw || stencil) && !regs.color_target_mask.raw;
@@ -1429,7 +1461,11 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         bound[i] = &views[i];
         t->last = serial;
     }
-    if (depth) { dkImageViewDefaults(&depth_view, &depth->image); depth->last = serial; }
+    if (depth) {
+        dkImageViewDefaults(&depth_view, &depth->image);
+        const auto& dc = regs.depth_control;
+        if ((dc.depth_enable && dc.depth_write_enable) || dc.stencil_enable) depth->last = serial;
+    }
     dkCmdBufBindRenderTargets(cmd, bound, count, depth ? &depth_view : nullptr);
     Spent(VIDEO_SETUP);
     if (!Clears(regs, count, color, depth)) return;
@@ -1495,8 +1531,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (pixel) BindBuffers(*pixel, regs, DkStage_Fragment, first_instance);
     Spent(VIDEO_BUFFERS);
     tell_program = false;
-    BindTextures(*vertex, DkStage_Vertex, color, count);
-    if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count);
+    BindTextures(*vertex, DkStage_Vertex, color, count, depth);
+    if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count, depth);
     if (pixel && tell_program && tracing && !whole.empty()) {
         if (!pixel->probe_state) {
             const std::string copy = pixel->stage.buffers.size() < ProbeBinding ? Video::Probe(pixel->stage.glsl, ProbeBinding) : std::string();
@@ -1584,7 +1620,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     DkShader const* const shader = &r->shader;
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
     BindBuffers(*r, regs, DkStage_Compute, 0);
-    BindTextures(*r, DkStage_Compute, nullptr, 0);
+    BindTextures(*r, DkStage_Compute, nullptr, 0, nullptr);
     Doing(VIDEO_COMPUTE);
     dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
     ++stats.computed;
