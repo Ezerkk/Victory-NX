@@ -36,6 +36,7 @@ typedef struct {
 int video_returns(uint64_t address);
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));
+void video_compress(int on); /* before video_start: the surfaces compressed by the video card. Off if not said */
 void video_window(void *window); /* a NWindow, where video_present shows. NULL: nowhere, as at the start */
 /* registers: the SHADER_REGISTERS of shaders.h */
 void video_draw(const uint32_t *registers, const VideoDraw *draw);

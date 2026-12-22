@@ -449,6 +449,9 @@ bool MakeImage(DkImage& image, Place& place, DkImageType type, DkImageFormat for
     return true;
 }
 
+/* For what is drawn on: compression of the video card itself, if it was asked for (only in tests, until it is known to be right) */
+uint32_t surface_flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
+
 /* Enough to notice that the program wrote something else in the same place: a few of the words */
 uint64_t Sample(uint64_t address, uint64_t span, uint32_t points) {
     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(uintptr_t(address));
@@ -599,7 +602,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     t.height = t.whole_height = height;
     t.format = format;
     t.shape = shape;
-    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
+    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, surface_flags)) {
         Say("sem memória para uma superfície de %ux%u", width, height);
         return nullptr;
     }
@@ -620,7 +623,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
 }
 /* The same content in another image, which has the smaller of both sizes of it */
 bool CopyTo(Target& to, Target& from) {
-    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.width, to.height, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) return false;
+    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.width, to.height, 1, 1, surface_flags)) return false;
     DkImageView source, destination;
     dkImageViewDefaults(&source, &from.image);
     dkImageViewDefaults(&destination, &to.image);
@@ -1385,6 +1388,10 @@ extern "C" void video_window(void* window) {
     }
 }
 
+extern "C" void video_compress(int on) {
+    surface_flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | (on ? DkImageFlags_HwCompression : 0);
+}
+
 extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     say = log;
     folder = shaders ? shaders : "";
@@ -1409,6 +1416,11 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     DkQueueMaker queue_maker;
     dkQueueMakerDefaults(&queue_maker, device);
     queue_maker.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute;
+    /* deko3d writes each computation, about 1 KiB, in memory of the queue. When it is full, who submits waits for the video
+     * card to get there: with the usual 64 KiB, a frame with a hundred of them stopped the processor until it was half drawn. */
+    queue_maker.commandMemorySize = 2 << 20;
+    queue_maker.flushThreshold = 256 << 10;
+    queue_maker.maxConcurrentComputeJobs = 1024;
     queue = dkQueueCreate(&queue_maker);
     Begin();
     Video::Decoded one; // the descriptor 0: where there is no texture

@@ -23,14 +23,16 @@ static const uint32_t WHITE = RGB(235, 235, 245), GRAY = RGB(150, 155, 175), GRE
                       RED = RGB(255, 100, 100), YELLOW = RGB(255, 210, 90), ORANGE = RGB(255, 150, 60);
 
 /* The lines of the screen, kept to be written to the file too */
-static struct { char text[1000]; uint32_t color; } lines[PAGE_ROWS];
+enum { LINES = 64 }; /* the page has less, so what a good test says is only in the file */
+static struct { char text[1000]; uint32_t color; bool only_file; } lines[LINES];
 static int line_count;
 static void __attribute__((format(printf, 2, 3))) add(uint32_t color, const char *format, ...) {
-    if (line_count == PAGE_ROWS) return;
+    if (line_count == LINES) return;
     va_list arguments;
     va_start(arguments, format);
     vsnprintf(lines[line_count].text, sizeof lines[0].text, format, arguments);
     va_end(arguments);
+    lines[line_count].only_file = false;
     lines[line_count++].color = color;
 }
 
@@ -154,7 +156,10 @@ static bool add_tests(bool stuck) {
         int state = atomic_load(&tests[i].state);
         bool frozen = stuck && state == RUNNING;
         add(frozen ? RED : colors[state], "  %-8s %s", frozen ? "TRAVOU" : words[state], tests[i].name);
-        if (state >= PASSED && tests[i].message[0]) add(state == FAILED ? RED : GRAY, "    %s", tests[i].message);
+        if (state >= PASSED && tests[i].message[0]) {
+            add(state == FAILED ? RED : GRAY, "    %s", tests[i].message);
+            lines[line_count - 1].only_file = state == PASSED;
+        }
         passed += state == PASSED;
         done += state >= PASSED;
     }
@@ -167,7 +172,7 @@ static bool add_tests(bool stuck) {
 static void show(const uint16_t *font) {
     Page page = {graphics_page(), font};
     page_clear(&page);
-    for (int i = 0; i < line_count; ++i) page_text(&page, 2, i + 1, lines[i].color, lines[i].text);
+    for (int i = 0, row = 1; i < line_count; ++i) if (!lines[i].only_file) page_text(&page, 2, row++, lines[i].color, lines[i].text);
     graphics_update_page();
 }
 
