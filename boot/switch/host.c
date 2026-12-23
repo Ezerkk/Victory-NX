@@ -3,6 +3,7 @@
  * the ones in the same places of a PS4 gamepad, as in switch/source/hle_pad.c of OlympusPort, by KaueSantosOFC. */
 #include "../boot.h"
 #include "../../switch/demand.h"
+#include "profile.h"
 #include <stdlib.h>
 #include <switch.h>
 
@@ -23,7 +24,7 @@ size_t host_used(void) { return demand_stats().committed; }
 /* Without this, all the threads stay in one core. Who is ready goes to any free core that its mask allows. Up to 0x3a a
  * thread passes ahead of the others, which take turns: that is only for the ones that sleep most of the time (sound and
  * files, which the PS4 also puts first) and for this folder's own. */
-uint64_t host_thread(int priority) {
+uint64_t host_thread(int priority, const char *name) {
     static uint32_t count;
     u64 cores = 0;
     svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
@@ -33,6 +34,7 @@ uint64_t host_thread(int priority) {
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, (u32)cores);
     }
     svcSetThreadPriority(CUR_THREAD_HANDLE, priority <= 500 ? 0x3a : 0x3b);
+    profile_thread(threadGetCurHandle(), name);
     return threadGetCurHandle();
 }
 uint64_t host_thread_time(uint64_t thread) {

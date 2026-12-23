@@ -28,6 +28,7 @@
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "corners.h"
+#include "indices.h"
 #include "outputs.h"
 #include "probe.h"
 #include "texture.h"
@@ -194,6 +195,7 @@ void Measured(Slot& s) { // after the video card is done with it
     ++stats.card_frames;
 }
 std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ring already
+std::unordered_map<uint64_t, uint32_t> highest; // of the indices that this frame looked at already
 
 void GiveBack(const Slot::Back& back);
 void Begin() {
@@ -214,6 +216,7 @@ void Begin() {
     s.extra.clear();
     ring_used = 0;
     shared.clear();
+    highest.clear();
     dkCmdBufClear(cmd);
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
     Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
@@ -1527,13 +1530,13 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     DkGpuAddr index_at = 0;
     if (draw->index_size) {
         if (index_bytes > RingBytes / 4 || !Readable(draw->indices, index_bytes)) { ++stats.skipped; return; }
-        uint32_t most = 0;
-        const void* from = reinterpret_cast<const void*>(uintptr_t(draw->indices));
         const bool strip = regs.enable_primitive_restart;
-        const auto look = [&](const auto* index, uint32_t end) { for (uint32_t i = 0; i < draw->count; ++i) if (!strip || index[i] != end) most = std::max<uint32_t>(most, index[i]); };
-        if (draw->index_size == 4) look(static_cast<const uint32_t*>(from), ~0u);
-        else look(static_cast<const uint16_t*>(from), 0xffff);
-        vertices = std::min(most, 0xffffffu) + 1;
+        const auto [known, is_new] = highest.try_emplace(Mix(Mix(Mix(2, draw->indices), index_bytes), draw->index_size | uint32_t(strip) << 8));
+        if (is_new) {
+            const void* from = reinterpret_cast<const void*>(uintptr_t(draw->indices));
+            known->second = draw->index_size == 4 ? Video::Highest(static_cast<const uint32_t*>(from), draw->count, strip) : Video::Highest(static_cast<const uint16_t*>(from), draw->count, strip);
+        }
+        vertices = std::min(known->second, 0xffffffu) + 1;
         index_at = PushShared(draw->indices, index_bytes);
     }
     Spent(VIDEO_INDICES);
@@ -1751,7 +1754,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     tracing = false;
 }
 /* Something was written in the program's memory in the middle of the frame: what is in the ring may be old */
-extern "C" void video_written(void) { shared.clear(); }
+extern "C" void video_written(void) { shared.clear(); highest.clear(); }
 
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;

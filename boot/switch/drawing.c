@@ -14,6 +14,7 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static enum { NEVER, WORKS, FAILS } state;
 static bool something;
+static _Atomic uint64_t frames;
 static void say(const char *text) { printf("desenho: %s\n", text); }
 static bool enter(void) { /* with the lock, if it is true */
     pthread_mutex_lock(&lock);
@@ -67,6 +68,7 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
         something = true;
         puts("desenho: primeiro quadro com imagem");
     }
+    atomic_fetch_add(&frames, 1);
     if (last) atomic_store(&photo_step, 4);
     pthread_mutex_unlock(&lock);
 }
@@ -77,6 +79,7 @@ void drawing_written(void) {
     pthread_mutex_unlock(&lock);
 }
 bool drawing_something(void) { return something; }
+uint64_t drawing_frames(void) { return atomic_load(&frames); }
 bool drawing_window(void *window) {
     for (int i = 0; pthread_mutex_trylock(&lock); ++i) { /* who has it may have stopped for ever */
         if (i == 300) return false;

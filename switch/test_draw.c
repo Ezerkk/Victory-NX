@@ -407,17 +407,19 @@ static double card_time(const VideoStats *from, const VideoStats *to) {
     const uint64_t frames = to->card_frames - from->card_frames;
     return frames ? (double)all / 1e6 / (double)frames : 0;
 }
-/* The depth is the texture of another draw, as the shadows of a game: 0.21 on the left and 0.24 on the right */
+/* The depth is the texture of another draw, as the shadows of a game: 0.21 on the left and 0.24 on the right.
+ * In all the colors and with alpha 1: deko3d gives that for a depth, whatever is asked, and games ask for the same colors. */
 static void read_depth(const char *what, uint32_t depth, uint32_t width, uint32_t pitch, uint32_t height) {
     begin(PICTURE, FOURTH, TRIANGLES);
-    const uint32_t words[5] = {depth >> 8, 4 << 20 | 7u << 26, (width - 1) | (height - 1) << 14, 4 | 1 << 9 | 14 << 20 | 9u << 28, (pitch - 1) << 13};
+    const uint32_t words[5] = {depth >> 8, 4 << 20 | 7u << 26, (width - 1) | (height - 1) << 14, 4 | 4 << 3 | 4 << 6 | 1 << 9 | 14 << 20 | 9u << 28, (pitch - 1) << 13};
     memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
     r[TEST_PIXEL_DATA + 10] = 0;
     picture_corners(4, 4);
     memcpy(memory + TEST_CONSTANTS, (const float[]){2, -2, -1, 1}, 16);
     draw(3);
     look(FOURTH);
-    EACH(what, (const uint8_t[]){x < SIDE / 2 ? 54 : 61, 0, 0, 255});
+    const uint8_t wanted[2][4] = {{54, 54, 54, 255}, {61, 61, 61, 255}};
+    EACH(what, wanted[x >= SIDE / 2]);
 }
 static void measure(void) {
     enum { WIDE = 1280, HIGH = 768, BYTES = WIDE * HIGH * 4, PICTURE_AT = 0x8000000, DEPTH_AT = 0x9000000, SHADOW_AT = 0xa000000 };

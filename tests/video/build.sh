@@ -13,3 +13,5 @@ clang++ -static -o "$out/textures.exe" "$out/test_textures.o" out/shaders/pc/lib
 timeout 60 "$out/textures.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_outputs.cpp -o "$out/outputs.exe"
 timeout 60 "$out/outputs.exe"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_indices.cpp -o "$out/indices.exe"
+timeout 60 "$out/indices.exe"

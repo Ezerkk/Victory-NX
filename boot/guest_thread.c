@@ -93,7 +93,7 @@ static void *run(void *argument) {
     Thread *t = argument;
     while (!__atomic_load_n(&t->ready, __ATOMIC_ACQUIRE)) sched_yield();
     current = t;
-    t->host_number = host_thread(t->attributes.priority);
+    t->host_number = host_thread(t->attributes.priority, t->name);
     x64_enter(&t->ctx);
     if (!setjmp(t->leave)) t->result = t->work ? t->work(&t->ctx, t->work_argument) : x64_call(&t->ctx, t->entry, 1, &t->argument);
     if (!setjmp(t->leave)) run_destructors(t); /* one of them may end the thread too */

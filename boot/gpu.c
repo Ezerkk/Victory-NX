@@ -322,7 +322,7 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
 
 static void *run_queue(void *argument) {
     Queue *const q = current = argument;
-    host_thread(0);
+    host_thread(0, "placa de vídeo");
     pthread_mutex_lock(&lock);
     for (;;) {
         while (!q->count && !devices_stopping) pthread_cond_wait(&work_arrived, &lock);

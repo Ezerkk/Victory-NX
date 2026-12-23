@@ -1,0 +1,200 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Where the processor's time goes while a program runs. 200 times a second the busiest threads stop for an instant, and
+ * where each one was is counted: the function, if it is of the translated program, or 16 bytes of the code around it. It
+ * also says how many of those were waiting in a memory barrier (recomp/order.py). Only numbers leave from here. */
+#include "profile.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <switch.h>
+
+enum { THREADS = 128, CHOSEN = 4, PLACES = 1 << 15, WRITTEN = 400 };
+#define OWN 0x80000000u
+typedef struct {
+    Handle handle;
+    char name[32];
+    u64 chosen_ticks, told_ticks;
+    uint32_t seen, waiting, translated, barriers;
+} Watched;
+typedef struct { uint32_t key, count, barriers; } Place; /* key: OWN and the offset / 16, or 1 + the number of the function */
+extern char _start[];
+static Mutex lock; /* who has it stops nobody */
+static Watched threads[THREADS];
+static int thread_count, chosen[CHOSEN], chosen_count;
+static Place places[PLACES], heavy[PLACES];
+static uint32_t lost;
+static X64Function *functions; /* in the order of their code */
+static size_t function_count;
+static uintptr_t code_end;
+
+static u64 ticks_of(Handle handle) {
+    u64 ticks = 0;
+    return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, TickCountInfo_Total)) ? ticks : 0;
+}
+void profile_thread(uint32_t handle, const char *name) {
+    mutexLock(&lock);
+    if (thread_count < THREADS) {
+        Watched *w = &threads[thread_count++];
+        *w = (Watched){.handle = handle};
+        snprintf(w->name, sizeof w->name, "%s", name);
+        w->chosen_ticks = w->told_ticks = ticks_of(handle);
+    }
+    mutexUnlock(&lock);
+}
+
+static void add(Place *table, uint32_t key, uint32_t count, uint32_t barriers) {
+    uint32_t at = key * 2654435761u >> 17;
+    for (int i = 0; i < 64; ++i, at = (at + 1) % PLACES) {
+        if (table[at].key && table[at].key != key) continue;
+        table[at].key = key;
+        table[at].count += count;
+        table[at].barriers += barriers;
+        return;
+    }
+    lost += count;
+}
+static bool is_barrier(uint32_t code) { return (code & 0xfffff0ff) == 0xd50330bf || (code & 0x3ffffc00) == 0x08dffc00; } /* DMB, or LDAR */
+static void note(Watched *w, u64 pc) { /* with the lock */
+    if (pc < (uintptr_t)_start + 4 || pc >= code_end || pc & 3) { ++w->waiting; return; }
+    const uint32_t *const at = (const uint32_t *)pc;
+    if ((at[-1] & 0xffe0001f) == 0xd4000001) { ++w->waiting; return; } /* after an SVC: in the system */
+    ++w->seen;
+    const bool barrier = is_barrier(at[0]);
+    w->barriers += barrier;
+    size_t low = 0, high = function_count;
+    while (low < high) {
+        const size_t middle = (low + high) / 2;
+        if ((uintptr_t)functions[middle].run <= pc) low = middle + 1; else high = middle;
+    }
+    if (low && low < function_count) {
+        ++w->translated;
+        add(places, (uint32_t)low, 1, barrier);
+    } else add(places, OWN | (uint32_t)((pc - (uintptr_t)_start) >> 4), 1, barrier);
+}
+static void choose(void) { /* with the lock: the ones that worked most since the last time */
+    u64 most[CHOSEN] = {0};
+    chosen_count = 0;
+    for (int i = 0; i < thread_count; ++i) {
+        const u64 now = ticks_of(threads[i].handle), spent = now > threads[i].chosen_ticks ? now - threads[i].chosen_ticks : 0;
+        threads[i].chosen_ticks = now;
+        if (spent < armNsToTicks(5000000)) continue;
+        int at = chosen_count < CHOSEN ? chosen_count++ : CHOSEN;
+        for (; at && most[at - 1] < spent; --at) if (at < CHOSEN) most[at] = most[at - 1], chosen[at] = chosen[at - 1];
+        if (at < CHOSEN) most[at] = spent, chosen[at] = i;
+    }
+}
+static void *sample(void *unused) {
+    (void)unused;
+    u64 cores = 0;
+    svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    if (cores) svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, (u32)cores);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2c);
+    static ThreadContext contexts[CHOSEN];
+    for (unsigned turn = 0;; ++turn) {
+        svcSleepThread(4900000);
+        mutexLock(&lock);
+        if (turn % 50 == 0) choose();
+        const int count = chosen_count;
+        Handle handles[CHOSEN];
+        for (int i = 0; i < count; ++i) handles[i] = threads[chosen[i]].handle;
+        mutexUnlock(&lock);
+        bool good[CHOSEN];
+        for (int i = 0; i < count; ++i) { /* between the two, nothing that another thread may have locked */
+            if (R_FAILED(svcSetThreadActivity(handles[i], ThreadActivity_Paused))) { good[i] = false; continue; }
+            good[i] = R_SUCCEEDED(svcGetThreadContext3(&contexts[i], handles[i]));
+            svcSetThreadActivity(handles[i], ThreadActivity_Runnable);
+        }
+        mutexLock(&lock);
+        for (int i = 0; i < count; ++i) if (good[i]) note(&threads[chosen[i]], contexts[i].pc.x);
+        mutexUnlock(&lock);
+    }
+    return NULL;
+}
+
+static int by_code(const void *a, const void *b) {
+    const uintptr_t x = (uintptr_t)((const X64Function *)a)->run, y = (uintptr_t)((const X64Function *)b)->run;
+    return (x > y) - (x < y);
+}
+void profile_start(const X64Image *image) {
+    u32 setting = 0;
+    const ApmPerformanceMode mode = appletGetPerformanceMode();
+    if (R_SUCCEEDED(apmGetPerformanceConfiguration(mode, &setting))) printf("console: modo %s, configuração %#x\n", mode == ApmPerformanceMode_Boost ? "na TV" : "portátil", setting);
+    if (!envIsSyscallHinted(0x32) || !envIsSyscallHinted(0x33)) { puts("processador: este atalho não deixa medir"); return; }
+    MemoryInfo code;
+    u32 page;
+    if (R_FAILED(svcQueryMemory(&code, &page, (u64)_start))) return;
+    code_end = code.addr + code.size;
+    function_count = *image->function_count;
+    functions = malloc(function_count * sizeof *functions);
+    if (!functions) return;
+    memcpy(functions, image->functions, function_count * sizeof *functions);
+    qsort(functions, function_count, sizeof *functions, by_code);
+    pthread_t thread;
+    if (!pthread_create(&thread, NULL, sample, NULL)) pthread_detach(thread);
+}
+
+static int by_count(const void *a, const void *b) {
+    const uint32_t x = ((const Place *)a)->count, y = ((const Place *)b)->count;
+    return (x < y) - (x > y);
+}
+static void save(const char *name) {
+    static Place order[PLACES];
+    memcpy(order, heavy, sizeof order);
+    qsort(order, PLACES, sizeof *order, by_count);
+    unsigned long long all = 0, barriers = 0, translated = 0;
+    for (int i = 0; i < PLACES; ++i) {
+        all += order[i].count, barriers += order[i].barriers;
+        if (!(order[i].key & OWN)) translated += order[i].count;
+    }
+    FILE *file = fopen(name, "w");
+    if (!file) return;
+    fprintf(file, "%llu amostras, %llu no programa traduzido, %llu em barreiras, %u sem lugar\n", all, translated, barriers, lost);
+    for (int i = 0; i < WRITTEN && order[i].count; ++i) {
+        const Place *p = &order[i];
+        if (p->key & OWN) fprintf(file, "nosso %#x %u %u\n", (p->key & ~OWN) << 4, p->count, p->barriers);
+        else fprintf(file, "traduzido %#llx %u %u\n", (unsigned long long)functions[p->key - 1].rva, p->count, p->barriers);
+    }
+    fclose(file);
+}
+void profile_report(uint64_t frames, const char *file) {
+    static u64 before, frames_before;
+    static Watched copy[THREADS];
+    static Place now_places[PLACES];
+    if (!functions) return;
+    const u64 now = armGetSystemTick(), passed = now - before, new_frames = frames - frames_before;
+    const bool first = !before;
+    before = now;
+    frames_before = frames;
+    mutexLock(&lock);
+    const int count = thread_count;
+    for (int i = 0; i < count; ++i) {
+        Watched *w = &threads[i];
+        copy[i] = *w;
+        const u64 ticks = ticks_of(w->handle);
+        copy[i].told_ticks = ticks > w->told_ticks ? ticks - w->told_ticks : 0;
+        w->told_ticks = ticks;
+        w->seen = w->waiting = w->translated = w->barriers = 0;
+    }
+    memcpy(now_places, places, sizeof places);
+    memset(places, 0, sizeof places);
+    mutexUnlock(&lock);
+    if (first || !new_frames) return;
+    const double each = 1e-6 * (double)armTicksToNs(1000000) / 1e6 / (double)new_frames; /* ms by frame of a tick */
+    u64 total = 0;
+    for (int i = 0; i < count; ++i) total += copy[i].told_ticks;
+    printf("processador: %.2f núcleos ocupados; ms por quadro (de %.1f):", (double)total / (double)passed, (double)passed * each);
+    for (int shown = 0; shown < 8; ++shown) {
+        int most = 0;
+        for (int i = 1; i < count; ++i) if (copy[i].told_ticks > copy[most].told_ticks) most = i;
+        Watched *w = &copy[most];
+        if ((double)w->told_ticks * each < 0.5) break;
+        printf("%s %s #%d %.1f", shown ? ";" : "", w->name, most, (double)w->told_ticks * each);
+        if (w->seen > 50) printf(" (traduzido %u%%, barreiras %u%%)", w->translated * 100 / w->seen, w->barriers * 100 / w->seen);
+        w->told_ticks = 0;
+    }
+    printf("\n");
+    const double rate = (double)new_frames * 1e9 / (double)armTicksToNs(passed);
+    if (rate < 4 || rate > 24) return;
+    for (int i = 0; i < PLACES; ++i) if (now_places[i].key) add(heavy, now_places[i].key, now_places[i].count, now_places[i].barriers);
+    save(file);
+}

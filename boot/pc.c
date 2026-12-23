@@ -42,7 +42,7 @@ size_t host_used(void) { /* Windows knows which pages were written */
         }
     return used;
 }
-uint64_t host_thread(int priority) { (void)priority; return GetCurrentThreadId(); }
+uint64_t host_thread(int priority, const char *name) { (void)priority; (void)name; return GetCurrentThreadId(); }
 uint64_t host_thread_time(uint64_t number) {
     FILETIME start, end, system, user;
     HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)number);

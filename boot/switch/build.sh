@@ -28,8 +28,9 @@ for source in switch/{demand,demand_switch,page}.c switch/demand_entry.S; do com
 for pid in "${pids[@]}"; do wait "$pid"; done
 for source in "$folder"/*.c recomp/runtime/*.c; do objects+=("$folder/obj/$(basename "${source%.c}").o"); done
 printf '%s\n' "${objects[@]}" > "$out/objects.txt" # a game has too many for one command line
+# libdeko3d does not check how the API is used, thousands of times in a frame: switch/build.sh has the one that does.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -Wl,--gc-sections "${arch[@]}" "@$out/objects.txt" \
-    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" -ldeko3dd -lnx -lstdc++ -lm -o "$out/$name.elf"
+    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" -ldeko3d -lnx -lstdc++ -lm -o "$out/$name.elf"
 cp "$folder/image.bin" "$out/romfs/image.bin"
 "$DKP/tools/bin/nacptool" --create "Victory-Nx: $name" "Ezerkk" "$version" "$out/$name.nacp"
 "$DKP/tools/bin/elf2nro" "$out/$name.elf" "$folder/$name.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" --nacp="$out/$name.nacp" --romfsdir="$out/romfs"

@@ -40,7 +40,7 @@ void host_forget(void *start, size_t size);
 size_t host_used(void); /* bytes that something wrote, in parts of 2 MiB */
 /* For the thread that calls, when it starts: where it may run, and what it can pass ahead of. `priority` is of the PS4,
  * from 256, the first, to 767, or 0 for the threads of this folder. Gives a number for host_thread_time. */
-uint64_t host_thread(int priority);
+uint64_t host_thread(int priority, const char *name);
 uint64_t host_thread_time(uint64_t thread); /* nanoseconds in a processor */
 /* What is pressed now, with the PS4's numbers. `sticks`: left x and y, right x and y, 128 in the middle, 0 left or up */
 enum { PAD_L3 = 2, PAD_R3 = 4, PAD_OPTIONS = 8, PAD_UP = 0x10, PAD_RIGHT = 0x20, PAD_DOWN = 0x40, PAD_LEFT = 0x80, PAD_L2 = 0x100, PAD_R2 = 0x200,

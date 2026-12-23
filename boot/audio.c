@@ -41,7 +41,7 @@ static void take(float *sum) {
 }
 static void *play(void *unused) {
     (void)unused;
-    host_thread(0);
+    host_thread(0, "som");
     const bool sound = host_sound_start();
     __atomic_store_n(&heard, sound, __ATOMIC_RELAXED);
     if (!sound) printf("som: aqui ninguém toca, só o tempo é contado\n");

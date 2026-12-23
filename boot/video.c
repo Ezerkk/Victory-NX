@@ -40,7 +40,7 @@ static uint64_t refreshes, first_flip, last_flip;
 /* Once for each refresh of the screen: the oldest frame of the queue becomes the one on the screen */
 static void *refresh(void *unused) {
     (void)unused;
-    host_thread(0);
+    host_thread(0, "tela");
     for (uint64_t next = now_ns(); !devices_stopping;) {
         next += REFRESH;
         const uint64_t now = now_ns();

@@ -12,6 +12,7 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
 bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
 void drawing_report(void);
+uint64_t drawing_frames(void);      /* how many were shown */
 void drawing_written(void);         /* the program's memory changed in the middle of a frame */
 void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720; and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
