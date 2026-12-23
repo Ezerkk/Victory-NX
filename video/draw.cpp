@@ -94,16 +94,18 @@ DkMemBlock Block(uint32_t size, uint32_t flags) {
 }
 constexpr uint32_t Shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 
-/* Images live in large blocks; the larger ones alone. The same for what is computed, in other blocks. */
+/* Images live in large blocks; the larger ones alone. The same for what is computed and for what is drawn on, in other
+ * blocks: surfaces are compressed by the video card, and their memory never becomes a texture, that is not. */
+enum class Use { Textures, Surfaces, Computed };
 struct Chunk {
     DkMemBlock block;
     uint32_t size;
     std::map<uint32_t, uint32_t> free; // where: how many bytes
-    bool images;
+    Use use;
 };
 std::vector<std::unique_ptr<Chunk>> chunks;
 struct Place { Chunk* chunk = nullptr; uint32_t at = 0, size = 0; };
-Place Take(uint32_t size, uint32_t alignment, bool images = true) {
+Place Take(uint32_t size, uint32_t alignment, Use use) {
     size = (size + 0xfff) & ~0xfffu;
     const auto from = [&](Chunk& chunk) -> Place {
         for (auto it = chunk.free.begin(); it != chunk.free.end(); ++it) {
@@ -116,12 +118,12 @@ Place Take(uint32_t size, uint32_t alignment, bool images = true) {
         }
         return {};
     };
-    for (auto& chunk : chunks) if (chunk->images == images) if (const Place place = from(*chunk); place.chunk) return place;
+    for (auto& chunk : chunks) if (chunk->use == use) if (const Place place = from(*chunk); place.chunk) return place;
     const uint32_t bytes = std::max(size, ImageBlock);
-    const DkMemBlock block = Block(bytes, DkMemBlockFlags_GpuCached | (images ? DkMemBlockFlags_Image : 0));
+    const DkMemBlock block = Block(bytes, DkMemBlockFlags_GpuCached | (use != Use::Computed ? DkMemBlockFlags_Image : 0));
     if (!block) return {};
     stats.image_bytes += bytes;
-    chunks.push_back(std::make_unique<Chunk>(Chunk{block, bytes, {{0u, bytes}}, images}));
+    chunks.push_back(std::make_unique<Chunk>(Chunk{block, bytes, {{0u, bytes}}, use}));
     return from(*chunks.back());
 }
 void Give(const Place& place) {
@@ -443,14 +445,14 @@ bool MakeImage(DkImage& image, Place& place, DkImageType type, DkImageFormat for
         maker.tileSize = DkTileSize_OneGob;
     }
     dkImageLayoutInitialize(&layout, &maker);
-    place = Take(uint32_t(dkImageLayoutGetSize(&layout)), dkImageLayoutGetAlignment(&layout));
+    place = Take(uint32_t(dkImageLayoutGetSize(&layout)), dkImageLayoutGetAlignment(&layout), flags & DkImageFlags_HwCompression ? Use::Surfaces : Use::Textures);
     if (!place.chunk) return false;
     dkImageInitialize(&image, &layout, place.chunk->block, place.at);
     return true;
 }
 
-/* For what is drawn on: compression of the video card itself, if it was asked for (only in tests, until it is known to be right) */
-uint32_t surface_flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
+/* For what is drawn on. With the compression of the video card, 24 layers of depth on 4096x4096 took 37 ms instead of 181 */
+constexpr uint32_t SurfaceFlags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression;
 
 /* Enough to notice that the program wrote something else in the same place: a few of the words */
 uint64_t Sample(uint64_t address, uint64_t span, uint32_t points) {
@@ -523,7 +525,7 @@ DkGpuAddr Computed(uint64_t address, uint32_t size) {
     if (it != outputs.all.end()) {
         if (it->second.batch == batch) WaitComputed();
     } else {
-        const Place place = Take(size + Slack, 256, false);
+        const Place place = Take(size + Slack, 256, Use::Computed);
         if (!place.chunk) return 0;
         const DkGpuAddr before = Readable(address, size) ? Newest(address, size) : 0;
         outputs.Over(address, size, Drop);
@@ -602,7 +604,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     t.height = t.whole_height = height;
     t.format = format;
     t.shape = shape;
-    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, surface_flags)) {
+    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, SurfaceFlags)) {
         Say("sem memória para uma superfície de %ux%u", width, height);
         return nullptr;
     }
@@ -623,7 +625,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
 }
 /* The same content in another image, which has the smaller of both sizes of it */
 bool CopyTo(Target& to, Target& from) {
-    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.width, to.height, 1, 1, surface_flags)) return false;
+    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.width, to.height, 1, 1, SurfaceFlags)) return false;
     DkImageView source, destination;
     dkImageViewDefaults(&source, &from.image);
     dkImageViewDefaults(&destination, &to.image);
@@ -1388,10 +1390,6 @@ extern "C" void video_window(void* window) {
     }
 }
 
-extern "C" void video_compress(int on) {
-    surface_flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | (on ? DkImageFlags_HwCompression : 0);
-}
-
 extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     say = log;
     folder = shaders ? shaders : "";
@@ -1761,6 +1759,9 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && !IsDepth(found->second.format);
     AskBack();
     if (swapchain) {
+        /* The video card starts now: after the image of the screen is asked for, it waits until the screen no longer shows it */
+        dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
+        dkQueueFlush(queue);
         Spent(VIDEO_SUBMIT);
         const int at = dkQueueAcquireImage(queue, swapchain);
         Spent(VIDEO_ACQUIRE);

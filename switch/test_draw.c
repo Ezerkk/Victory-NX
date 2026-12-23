@@ -22,10 +22,9 @@ static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
 static char problem[160], said[160], problems[900];
 static jmp_buf failed;
-static double milliseconds[3];
-static unsigned compiled[3];
-static double measured[2][2];      /* ms of the video card by frame, of a scene and of a shadow, without and with compression */
-static char compression[200];      /* what was wrong with it */
+static double milliseconds[2];
+static unsigned compiled[2];
+static double measured[2]; /* ms of the video card by frame, of a scene and of a shadow */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
     va_list arguments;
@@ -399,6 +398,7 @@ static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t si
     const float x = (float)side_x / 2, y = (float)side_y / 2, values[6] = {x, x, -y, y, 0, 0.9f - 0.03f * (float)(layer % 24)};
     memcpy(r + 0xa10f, values, sizeof values);
     if (!layer) r[0xa000] = 1, real(0xa00b, 1); /* a clear one to start with */
+    if (layer == 23) r[0xa095] = side_x / 2 | side_y << 16, r[0xa292] = 2; /* the nearest only on the left half */
     draw(4);
 }
 static double card_time(const VideoStats *from, const VideoStats *to) {
@@ -407,7 +407,19 @@ static double card_time(const VideoStats *from, const VideoStats *to) {
     const uint64_t frames = to->card_frames - from->card_frames;
     return frames ? (double)all / 1e6 / (double)frames : 0;
 }
-static void measure(int compressed) {
+/* The depth is the texture of another draw, as the shadows of a game: 0.21 on the left and 0.24 on the right */
+static void read_depth(const char *what, uint32_t depth, uint32_t width, uint32_t pitch, uint32_t height) {
+    begin(PICTURE, FOURTH, TRIANGLES);
+    const uint32_t words[5] = {depth >> 8, 4 << 20 | 7u << 26, (width - 1) | (height - 1) << 14, 4 | 1 << 9 | 14 << 20 | 9u << 28, (pitch - 1) << 13};
+    memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+    r[TEST_PIXEL_DATA + 10] = 0;
+    picture_corners(4, 4);
+    memcpy(memory + TEST_CONSTANTS, (const float[]){2, -2, -1, 1}, 16);
+    draw(3);
+    look(FOURTH);
+    EACH(what, (const uint8_t[]){x < SIDE / 2 ? 54 : 61, 0, 0, 255});
+}
+static void measure(void) {
     enum { WIDE = 1280, HIGH = 768, BYTES = WIDE * HIGH * 4, PICTURE_AT = 0x8000000, DEPTH_AT = 0x9000000, SHADOW_AT = 0xa000000 };
     for (int kind = 0; kind < 2; ++kind) {
         VideoStats start, end;
@@ -421,7 +433,9 @@ static void measure(int compressed) {
             video_present(PICTURE_AT, WIDE, 720, 0);
         }
         video_stats(&end);
-        measured[compressed][kind] = card_time(&start, &end);
+        measured[kind] = card_time(&start, &end);
+        if (kind) read_depth("ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
+        else read_depth("ler a profundidade da cena", DEPTH_AT, WIDE, WIDE, 720); /* a part of it: copied */
     }
     uint32_t *seen = malloc(BYTES);
     const size_t size = seen ? video_read(PICTURE_AT, seen, BYTES) : 0;
@@ -444,38 +458,28 @@ static void *run(void *unused) {
         if (strstr(file->d_name, ".dksh")) remove(path);
     }
     if (files) closedir(files);
-    for (volatile int pass = 0; pass < 3; ++pass) { /* the second one finds the shaders in the card; the third one has compression */
-        const bool extra = pass == 2;
-        if (extra && *problems) break;
-        video_compress(extra);
+    for (volatile int pass = 0; pass < 2; ++pass) { /* the second one finds the shaders in the card */
         const u64 start = armGetSystemTick();
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (!setjmp(failed)) { tests[i](); continue; }
-            if (extra) { if (!*compression) snprintf(compression, sizeof compression, "%s", problem); *said = 0; continue; }
             const size_t size = strlen(problems);
             if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s", size ? " | " : "", problem);
             *said = 0;
         }
-        if (setjmp(failed)) {
-            if (extra && !*compression) snprintf(compression, sizeof compression, "%s", problem);
-            if (extra) *problem = 0;
-            video_stop();
-            break;
-        }
+        if (setjmp(failed)) { video_stop(); break; }
         milliseconds[pass] = (double)armTicksToNs(armGetSystemTick() - start) / 1e6;
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
-        if (pass) measure(extra);
+        if (pass) measure();
         video_stats(&stats);
         if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || stats.refused || *said)
             fail("shaders %u, texturas %u, entradas %u e desenhos %llu que falharam; %s", stats.bad_shaders, stats.bad_textures, stats.bad_inputs,
                  (unsigned long long)stats.skipped, said);
         video_stop();
     }
-    video_compress(0);
-    if (!*problems && !*compression && *problem) snprintf(problems, sizeof problems, "%s", problem);
+    if (!*problems && *problem) snprintf(problems, sizeof problems, "%s", problem);
     return NULL;
 }
 int test_draw(void) {
@@ -494,7 +498,7 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("11 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; compressão da placa: %s%s, cena %.2f ms (sem: %.2f), sombra %.2f ms (sem: %.2f)", compiled[0],
-              milliseconds[0], milliseconds[1], *compression ? "ERRADA: " : "certa", compression, measured[1][0], measured[0][0], measured[1][1], measured[0][1]);
+    test_note("11 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms, sombra %.2f ms", compiled[0],
+              milliseconds[0], milliseconds[1], measured[0], measured[1]);
     return 0;
 }
