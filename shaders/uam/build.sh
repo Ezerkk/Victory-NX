@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # UAM, which makes modules for deko3d from GLSL, to be linked to the program: out/uam/pc/libuam.a and
-# out/uam/switch/libuam.a. Only what changed. From OlympusPort's third_party/uam, with the corrections that it has there.
+# out/uam/switch/libuam.a. Only what changed. From OlympusPort's third_party/uam, with the corrections that it has there and
+# the ones of shaders/uam/patches, in copies.
 #
 # build.sh pc|switch
 # build.sh --check      is all that here? Besides OlympusPort: flex, bison and Python's mako
@@ -39,6 +40,15 @@ if [[ ! -f $made/done || shaders/uam/build.sh -nt $made/done ]]; then
     touch "$made/done"
 fi
 
+patched=$made/patched
+if [[ ! -f $patched/done || -n $(find shaders/uam/patches -newer "$patched/done") ]]; then
+    rm -rf "$patched"
+    mkdir -p "$patched"
+    for name in from_tgsi peephole; do tr -d '\r' < "$mesa/codegen/nv50_ir_$name.cpp" > "$patched/nv50_ir_$name.cpp"; done
+    for change in shaders/uam/patches/*.patch; do patch -s -p1 -d "$patched" < "$change"; done
+    touch "$patched/done"
+fi
+
 flags=(-O2 -DNDEBUG '-DPACKAGE_STRING="uam"' -DDESKTOP -D_USE_MATH_DEFINES -ffunction-sections -fdata-sections
        -fno-strict-aliasing -include shaders/uam/messages.h -I"$made" -I"$made/glsl" -I"$mesa" -I"$mesa/glsl" -I"$mesa/glsl/glcpp" -I"$uam/source")
 if [[ $where == pc ]]; then
@@ -60,6 +70,7 @@ while IFS= read -r recipe; do
 done < <(find "$uam/source" "$mesa" -name meson.build | sort)
 objects=() built=0
 for source in "${sources[@]}"; do
+    [[ ! -f $patched/${source##*/} ]] || source=$patched/${source##*/}
     object=$out/$(basename "$source").o
     objects+=("$object")
     [[ $object -nt $source && $object -nt shaders/uam/messages.h && $object -nt shaders/shaders.h ]] && continue

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h> /* all of them before the names change */
+#include "../shaders.h" /* ZERO_WINS */
 #ifdef __cplusplus
 extern "C"
 #else

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// How a vertex shader finds a position, when it only adds and multiplies inputs, constants and numbers
+// How a vertex shader finds a position, when it only does simple arithmetic with inputs, constants and numbers
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -7,7 +7,7 @@
 
 namespace Shaders {
 struct Term {
-    enum Kind : uint8_t { Number, Input, Constant, Add, Multiply, MultiplyAdd } kind;
+    enum Kind : uint8_t { Number, Input, Constant, Add, Multiply, MultiplyAdd, Max } kind;
     uint32_t a = 0, b = 0, c = 0; /* terms before it; or the location and the part of an input; or a buffer and which number in it */
     float number = 0;
 };
@@ -27,6 +27,7 @@ struct Position {
             case Term::Constant: if (!constant(t.a, t.b, value[i])) return false; break;
             case Term::Add: value[i] = value[t.a] + value[t.b]; break;
             case Term::Multiply: value[i] = value[t.a] * value[t.b]; break;
+            case Term::Max: value[i] = std::fmax(value[t.a], value[t.b]); break;
             case Term::MultiplyAdd: value[i] = std::fma(value[t.a], value[t.b], value[t.c]); break;
             }
         }

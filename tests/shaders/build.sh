@@ -6,10 +6,9 @@
 # build.sh --check: is all that here?
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
-DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 command -v clang >/dev/null || PATH=$PATH:$PWD/../ferramentas/msys64/clang64/bin
 if [[ ${1:-} == --check ]]; then
-    command -v clang >/dev/null && clang -print-targets | grep -q amdgcn && [[ -x $DKP/tools/bin/uam || -x $DKP/tools/bin/uam.exe ]] &&
+    command -v clang >/dev/null && clang -print-targets | grep -q amdgcn &&
         bash shaders/uam/build.sh --check
     exit
 fi
@@ -33,9 +32,6 @@ clang++ -static -o "$out/position.exe" "$out/test_position.o" "$out/test_shaders
 timeout 60 "$out/position.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ishaders tests/shaders/test_constants.cpp -o "$out/constants.exe"
 timeout 60 "$out/constants.exe"
-rm -f "$out"/*.glsl "$out"/*.dksh "$out"/*.ours
+rm -f "$out"/*.glsl "$out"/*.dksh
 "$out/pc.exe" "$out"
-for shader in sums:comp steps:comp groups:comp corner:vert plain:frag picture:frag light:frag half:comp; do
-    "$DKP/tools/bin/uam" -s "${shader#*:}" -o "$out/${shader%:*}.dksh" "$out/${shader%:*}.glsl"
-done
 echo "shaders: $(ls "$out"/*.dksh | wc -l) traduzidos do PS4 para o Switch"

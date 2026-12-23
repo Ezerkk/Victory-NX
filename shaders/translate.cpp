@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "spirv_glsl.hpp"
@@ -248,6 +249,33 @@ void AdaptForUam(Shaders::Stage& stage) {
     }
 }
 
+/* The older product of the PS4 (V_MUL_LEGACY_F32), where zero wins, comes from shadPS4 as two comparisons, a choice and a
+ * product. The Switch's video card does it with one instruction, and ZERO_WINS asks for it. */
+void AskForZeroWins(Shader::IR::Program& program) {
+    using namespace Shader::IR;
+    const auto is_zero = [](const Value& value) { return value.IsImmediate() && value.Type() == Type::F32 && std::bit_cast<u32>(value.F32()) == 0; };
+    const auto compared = [&](const Value& value, Value& with) { // with zero
+        const Inst* const inst = value.TryInst();
+        if (!inst || inst->GetOpcode() != Opcode::FPOrdEqual32 || !is_zero(inst->Arg(1))) return false;
+        with = inst->Arg(0);
+        return true;
+    };
+    bool any = false;
+    for (Block* block : program.blocks)
+        for (auto it = block->begin(); it != block->end(); ++it) {
+            if (it->GetOpcode() != Opcode::SelectF32 || !is_zero(it->Arg(1))) continue;
+            const Inst *const either = it->Arg(0).TryInst(), *const product = it->Arg(2).TryInst();
+            Value a, b;
+            if (!either || either->GetOpcode() != Opcode::LogicalOr || !compared(either->Arg(0), a) || !compared(either->Arg(1), b)) continue;
+            if (!product || product->GetOpcode() != Opcode::FPMul32) continue;
+            const Value x = product->Arg(0), y = product->Arg(1);
+            if (!(a == x && b == y) && !(a == y && b == x)) continue;
+            it->ReplaceUsesWithAndRemove(Value{&*block->PrependNewInst(it, Opcode::FPFma32, {x, y, Value{std::bit_cast<f32>(ZERO_WINS)}})});
+            any = true;
+        }
+    if (any) Shader::Optimization::DeadCodeEliminationPass(program);
+}
+
 /* The number of the term for this value, made when there is none, or -1 */
 struct Terms {
     std::vector<Shaders::Term>& all;
@@ -281,6 +309,7 @@ struct Terms {
             break;
         case Opcode::CompositeExtractF32x4: if (inst->Arg(1).IsImmediate()) made = Part(inst->Arg(0), inst->Arg(1).U32()); break;
         case Opcode::FPAdd32: if (of(2)) made = add({.kind = Term::Add, .a = u32(a), .b = u32(b)}); break;
+        case Opcode::FPMax32: if (of(2)) made = add({.kind = Term::Max, .a = u32(a), .b = u32(b)}); break;
         case Opcode::FPMul32: if (of(2)) made = add({.kind = Term::Multiply, .a = u32(a), .b = u32(b)}); break;
         case Opcode::FPFma32: if (of(3)) made = add({.kind = Term::MultiplyAdd, .a = u32(a), .b = u32(b), .c = u32(c)}); break;
         default: break;
@@ -327,7 +356,8 @@ Stage Translate(const AmdGpu::Regs& regs, HwStage hw) {
     stage.info = std::make_unique<Shader::Info>(hw, stage.runtime.sw_stage, params);
     Shader::Pools pools;
     Shader::Backend::Bindings bindings{};
-    const auto program = Shader::TranslateProgram(params.code, pools, *stage.info, stage.runtime, TegraProfile());
+    auto program = Shader::TranslateProgram(params.code, pools, *stage.info, stage.runtime, TegraProfile());
+    AskForZeroWins(program);
     if (hw == HwStage::Vertex) stage.position = PositionOf(program);
     stage.glsl = ToGlsl(Shader::Backend::SPIRV::EmitSPIRV(TegraProfile(), stage.runtime, program, bindings), stage);
     AdaptForUam(stage);

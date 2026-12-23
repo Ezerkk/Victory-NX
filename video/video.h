@@ -34,11 +34,15 @@ typedef struct {
     uint8_t textures, kind, how, compare; /* how: the bits above; compare: the PS4's number, or 8 without a depth */
     float ms, pixels, draws, corners;     /* pixels in millions, corners in thousands: the ones that were asked */
 } VideoHeavy;
+/* Why a rectangle that puts a depth everywhere is drawn and not a clear: what it is made of, the settings around it, the
+ * stencil, a vertex shader that is not simple, memory that could not be read, or where its corners are */
+enum { VIDEO_FILL_SHAPE, VIDEO_FILL_STATE, VIDEO_FILL_STENCIL, VIDEO_FILL_SHADER, VIDEO_FILL_MEMORY, VIDEO_FILL_PLACE, VIDEO_FILL_PROBLEMS };
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
     uint64_t kept_used, kept_bytes, kept_changed, pieces; /* bytes read from the copies that stay, how much they take, and how many changed; pieces of frames sent before their end */
     uint64_t fills, filled, slow_fills; /* depths cleared by the draw of a rectangle, that became clears; their pixels; and the ones that did not */
-    unsigned fill_problem, moved;       /* why the last one did not: see Filled. moved: draws that ask for their depth to be moved, what is not done */
+    uint64_t fill_problems[VIDEO_FILL_PROBLEMS]; /* why they did not */
+    unsigned moved;                     /* draws that ask for their depth to be moved, what is not done */
     unsigned heavy_turn;                /* how many times these were measured, each one in a few frames */
     VideoHeavy heaviest[VIDEO_HEAVIEST];
     uint64_t compared, repeated;        /* of those, the ones that were looked at, and the ones that the frame before had */

@@ -122,7 +122,14 @@ uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
         for (uint32_t v = n & 0xffff; v > 1; ++steps) v = v & 1 ? v * 3 + 1 : v >> 1;
         return steps;
     }
-    if (which == 2) return in[i / GROUP * GROUP + GROUP - 1 - i % GROUP] - n;
+    if (which == 2) {
+        const float twice = (float)(n & 7) * 2, more = twice + 3, less = 0 - (float)(n & 7); /* zero wins */
+        uint32_t bits[3];
+        memcpy(bits, &twice, 4);
+        memcpy(bits + 1, &more, 4);
+        memcpy(bits + 2, &less, 4);
+        return in[i / GROUP * GROUP + GROUP - 1 - i % GROUP] - n + bits[0] + bits[1] + bits[2] + (n & 7 ? 0x7f800000 : 0);
+    }
     const uint32_t middle = n >> 4 & 511, mixed = turn(n * n ^ 0x5bd1e995);
     const uint32_t real = (uint32_t)(((float)middle * 0.5f + 2.0f) * 2.0f), high = (uint32_t)((uint64_t)n * 0x10001 >> 32);
     const uint64_t first = (uint64_t)real + high;

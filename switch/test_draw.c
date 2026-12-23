@@ -485,6 +485,7 @@ static void test_fill(void) {
         corners(4, step == 2 ? left : whole, red_color);
         if (step > 2) r[0xa090] = SIDE / 2 | 1u << 31;
         draw(4);
+        video_written(); /* the same corners change in the middle of the frame */
         in_front(PLAIN, SEEN, HIDES, STRIP, 0.5f);
         r[0xa090] = 0;
         r[0xa200] = 1 << 1 | 1 << 4; /* what is seen does not hide the next one */
@@ -495,7 +496,7 @@ static void test_fill(void) {
     }
     video_stats(&after);
     if (after.fills - before.fills != 4 || after.slow_fills - before.slow_fills != 1)
-        fail("limpezas: %llu de uma vez e %llu desenhadas, esperadas 4 e 1; a última por %u", (unsigned long long)(after.fills - before.fills), (unsigned long long)(after.slow_fills - before.slow_fills), after.fill_problem);
+        fail("limpezas: %llu de uma vez e %llu desenhadas, esperadas 4 e 1", (unsigned long long)(after.fills - before.fills), (unsigned long long)(after.slow_fills - before.slow_fills));
 }
 
 /* How long the video card takes with surfaces as large as the ones of a game: 24 layers with depth, each one nearer, on what

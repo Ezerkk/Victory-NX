@@ -1,0 +1,31 @@
+Of Victory-Nx, to UAM (its Mesa, MIT). One instruction for the product where zero wins, the older one of the PS4: with it the
+pixel shaders of the game have 23% less instructions, and no comparisons and jumps for it.
+--- a/nv50_ir_from_tgsi.cpp
++++ b/nv50_ir_from_tgsi.cpp
+@@ -3304,6 +3304,14 @@
+       FOR_EACH_DST_ENABLED_CHANNEL(0, c, tgsi) {
+          src0 = fetchSrc(0, c);
+          src1 = fetchSrc(1, c);
++         // Victory-Nx: the product where zero wins, that shaders/translate.cpp asks for
++         if (op == OP_FMA && dstTy == TYPE_F32 && tgsi.getSrc(2).getFile() == TGSI_FILE_IMMEDIATE &&
++             tgsi.getSrc(2).getValueU32(c, info) == ZERO_WINS) {
++            geni = mkOp2(OP_MUL, TYPE_F32, dst0[c], src0, src1);
++            geni->dnz = 1;
++            geni->precise = insn->Instruction.Precise;
++            continue;
++         }
+          src2 = fetchSrc(2, c);
+          geni = mkOp3(op, dstTy, dst0[c], src0, src1, src2);
+          if (dstTy == TYPE_F32)
+--- a/nv50_ir_peephole.cpp
++++ b/nv50_ir_peephole.cpp
+@@ -1867,7 +1867,8 @@
+       return false;
+ 
+    if (src->getInsn()->saturate || src->getInsn()->postFactor ||
+-       src->getInsn()->dnz || src->getInsn()->precise)
++       // Victory-Nx: the sum with that product also has it, in the Switch's card
++       (src->getInsn()->dnz && prog->getTarget()->getChipset() < NVISA_GM107_CHIPSET) || src->getInsn()->precise)
+       return false;
+ 
+    if (toOp == OP_SAD) {

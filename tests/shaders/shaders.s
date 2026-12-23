@@ -97,7 +97,9 @@ steps_out:
     buffer_store_dword v2, v0, s[4:7], 0 idxen
 finish steps, 4, 2
 
-# groups: each thread leaves its number in the memory of the group, and takes the one that the thread 63 - i left
+# groups: each thread leaves its number in the memory of the group, and takes the one that the thread 63 - i left. And the
+# product where zero wins, with a number from 0 to 7: by infinity or not a number when it is zero, and by 2; and with a
+# sum; and by less than nothing, when the zero has no sign
 begin groups
     s_mov_b32 m0, -1
     s_lshl_b32 s8, s8, 6
@@ -113,6 +115,25 @@ begin groups
     ds_read_b32 v5, v4
     s_waitcnt 0
     v_sub_i32 v5, vcc, v5, v2
+    v_and_b32 v6, 7, v2
+    v_cvt_f32_u32 v6, v6
+    v_mov_b32 v7, 0x7f800000
+    v_mov_b32 v8, 0x7fc00000
+    v_mov_b32 v9, 2.0
+    v_cmp_eq_f32 vcc, 0, v6
+    v_cndmask_b32 v10, v9, v7, vcc
+    v_cndmask_b32 v11, v9, v8, vcc
+    v_cndmask_b32 v12, v7, v9, vcc
+    v_sub_f32 v13, 1.0, v10
+    v_mul_legacy_f32 v10, v10, v6
+    v_mul_legacy_f32 v11, v11, v6
+    v_mul_legacy_f32 v12, v12, v6
+    v_mul_legacy_f32 v13, v13, v6
+    v_add_f32 v11, 3.0, v11
+    v_add_i32 v5, vcc, v5, v10
+    v_add_i32 v5, vcc, v5, v11
+    v_add_i32 v5, vcc, v5, v12
+    v_add_i32 v5, vcc, v5, v13
     buffer_store_dword v5, v1, s[4:7], 0 idxen
 finish groups, 4, 3
 
@@ -122,7 +143,9 @@ begin corner
     s_swappc_b64 s[0:1], s[0:1]
     s_buffer_load_dwordx4 s[8:11], s[4:7], 0
     s_waitcnt 0
-    v_mul_f32 v0, s8, v4
+    # The larger of a number and itself: games have it, and it changes nothing
+    v_max_f32 v0, v4, v4
+    v_mul_f32 v0, s8, v0
     v_mul_f32 v1, s9, v5
     v_add_f32 v0, s10, v0
     v_add_f32 v1, s11, v1

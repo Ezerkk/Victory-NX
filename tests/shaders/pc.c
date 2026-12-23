@@ -1,12 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Translates the shaders of shaders.s on the PC: FOLDER/NAME.glsl, for build.sh to compile with devkitPro's uam, and
- * FOLDER/NAME.ours, from the one inside this program */
+ * Translates and compiles the shaders of shaders.s on the PC: FOLDER/NAME.glsl and FOLDER/NAME.dksh */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include "test_shaders.h"
 
+/* How many products and sums of a compute module are the ones where zero wins */
+static int zero_wins(const uint8_t *module, size_t size) {
+    int count = 0;
+    for (size_t at = 256; at + 32 <= size; at += 32)
+        for (int i = 1; i < 4; ++i) { /* the first one of each four says when the others may start */
+            uint64_t code;
+            memcpy(&code, module + at + 8 * i, 8);
+            count += (code >> 51 == 0x5c68 >> 3 && (code >> 44 & 3) == 2) || (code >> 55 == 0x5980 >> 7 && (code >> 53 & 3) == 2) || (code >> 55 == 0x3280 >> 7 && (code >> 53 & 3) == 2);
+        }
+    return count;
+}
 static int compile(const char *folder, const char *name, const char *glsl, int stage) {
     char messages[512], path[512];
     size_t size;
@@ -16,7 +26,8 @@ static int compile(const char *folder, const char *name, const char *glsl, int s
         free(module);
         return 1;
     }
-    snprintf(path, sizeof path, "%s/%s.ours", folder, name);
+    if (!strcmp(name, "groups") && zero_wins(module, size) != 4) { printf("%s: %d contas em que zero vence, esperadas 4\n", name, zero_wins(module, size)); return 1; }
+    snprintf(path, sizeof path, "%s/%s.dksh", folder, name);
     FILE *file = fopen(path, "wb");
     const int bad = !file || fwrite(module, 1, size, file) != size;
     if (file) fclose(file);
@@ -26,7 +37,7 @@ static int compile(const char *folder, const char *name, const char *glsl, int s
 
 int main(int count, char **arguments) {
     static const char *const expected[SHADERS][4] = {
-        {"local_size_x = 64", "buffer", "binding = 1"}, {"local_size_x = 64", "if (", "for (;;)"}, {"shared uint", "barrier();"},
+        {"local_size_x = 64", "buffer", "binding = 1"}, {"local_size_x = 64", "if (", "for (;;)"}, {"shared uint", "barrier();", "fma("},
         {"gl_Position", "binding = 2, std140", "layout(location = 1) in", "layout(location = 1) out"},
         {"layout(location = 0) in", "layout(location = 0) out"}, {"texture(tex0", "\n    {\n        discard;\n    }\n", "layout(location = 1) in"},
         {"log2(", "exp2(", "sqrt(", "binding = 2, std140"}, {"local_size_x = 64", "buffer"},

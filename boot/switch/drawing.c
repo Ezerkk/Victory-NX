@@ -145,8 +145,9 @@ void drawing_report(void) {
         for (int i = 0; i <= VIDEO_SMALL; ++i) printf("%s %s %.2f", i ? "," : "", kinds[i], (double)(s.shaded[i] - before.shaded[i]) / 1e6 / (double)measured);
         printf("; %.1f desenhos por quadro sem o shader das cores, que ninguém gravava\n", frames ? (double)(s.unshaded - before.unshaded) / (double)frames : 0);
     }
-    printf("desenho: %llu limpezas de profundidade por retângulo feitas de uma vez (+%llu), %.1f milhões de pontos (+%.1f); %llu desenhadas (+%llu), a última por %u; %u desenhos com desvio de profundidade, que não é feito\n", SINCE(fills), (double)s.filled / 1e6,
-           (double)(s.filled - before.filled) / 1e6, SINCE(slow_fills), s.fill_problem, s.moved);
+    printf("desenho: %llu limpezas de profundidade por retângulo feitas de uma vez (+%llu), %.1f milhões de pontos (+%.1f); %llu desenhadas (+%llu): %llu pela forma, %llu pelos ajustes, %llu pelo estêncil, %llu pelo shader, %llu pela memória, %llu pelo lugar; %u desenhos com desvio de profundidade, que não é feito\n", SINCE(fills), (double)s.filled / 1e6,
+           (double)(s.filled - before.filled) / 1e6, SINCE(slow_fills), (unsigned long long)s.fill_problems[VIDEO_FILL_SHAPE], (unsigned long long)s.fill_problems[VIDEO_FILL_STATE], (unsigned long long)s.fill_problems[VIDEO_FILL_STENCIL],
+           (unsigned long long)s.fill_problems[VIDEO_FILL_SHADER], (unsigned long long)s.fill_problems[VIDEO_FILL_MEMORY], (unsigned long long)s.fill_problems[VIDEO_FILL_PLACE], s.moved);
     if (s.heavy_turn != before.heavy_turn)
         for (int i = 0; i < VIDEO_HEAVIEST && s.heaviest[i].ms >= .1f; ++i) {
             const VideoHeavy *const h = &s.heaviest[i];

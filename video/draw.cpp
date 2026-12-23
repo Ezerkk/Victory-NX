@@ -1564,32 +1564,31 @@ int fills_asked = 1; // by video_fills
  * clear: 4096x4096 pixels take the video card more than a millisecond, and a clear almost nothing. After one it also knows
  * at once which corners are behind the others. In doubt, false, and it is drawn. The scissors are already set. */
 bool Filled(const Regs& regs, const VideoDraw& draw, const Ready& vertex, const Target* depth, const DkScissor& area, uint32_t first_vertex, int kind) {
-    enum Problem { SHAPE = 1, STATE, STENCIL, SHADER, MEMORY, PLACE };
     const auto& dc = regs.depth_control;
     if (!depth || !dc.depth_enable || !dc.depth_write_enable || dc.depth_func != AmdGpu::CompareFunc::Always || draw.count > 6) return false;
-    const auto no = [](Problem why) { ++stats.slow_fills; stats.fill_problem = why; return false; };
+    const auto no = [](int why) { ++stats.slow_fills; ++stats.fill_problems[why]; return false; };
     using P = AmdGpu::PrimitiveType;
     const bool rectangle = regs.primitive_type == P::RectList, strip = regs.primitive_type == P::TriangleStrip;
     const uint32_t count = rectangle ? 3 : 4;
-    if (!fills_asked || (!rectangle && !strip && regs.primitive_type != P::QuadList && regs.primitive_type != P::TriangleFan) || draw.count != count || draw.index_size || draw.instances > 1) return no(SHAPE);
+    if (!fills_asked || (!rectangle && !strip && regs.primitive_type != P::QuadList && regs.primitive_type != P::TriangleFan) || draw.count != count || draw.index_size || draw.instances > 1) return no(VIDEO_FILL_SHAPE);
     const auto& pc = regs.polygon_control;
     const uint32_t clip = reinterpret_cast<const uint32_t*>(&regs)[0xa204], sides = reinterpret_cast<const uint32_t*>(&regs)[0xa205];
-    if (dc.depth_bounds_enable || regs.clipper_control.clip_disable || clip & (0x3f | 1 << 22) || (!rectangle && (pc.cull_front || pc.cull_back)) || sides >> 3 & 3 || sides & 0x3800 || !area.width || !area.height) return no(STATE);
+    if (dc.depth_bounds_enable || regs.clipper_control.clip_disable || clip & (0x3f | 1 << 22) || (!rectangle && (pc.cull_front || pc.cull_back)) || sides >> 3 & 3 || sides & 0x3800 || !area.width || !area.height) return no(VIDEO_FILL_STATE);
     uint8_t mask = 0, value = 0;
     if (HasStencil(regs, depth) && dc.stencil_enable) { // as in SetState
         const auto& sc = regs.stencil_control;
         using SF = AmdGpu::StencilFunc;
-        if (dc.stencil_ref_func != AmdGpu::CompareFunc::Always) return no(STENCIL);
+        if (dc.stencil_ref_func != AmdGpu::CompareFunc::Always) return no(VIDEO_FILL_STENCIL);
         if (dc.backface_enable && (dc.stencil_bf_func != dc.stencil_ref_func || sc.stencil_fail_back != sc.stencil_fail_front || sc.stencil_zpass_back != sc.stencil_zpass_front ||
-                                   sc.stencil_zfail_back != sc.stencil_zfail_front || memcmp(&regs.stencil_ref_back, &regs.stencil_ref_front, sizeof regs.stencil_ref_front))) return no(STENCIL);
+                                   sc.stencil_zfail_back != sc.stencil_zfail_front || memcmp(&regs.stencil_ref_back, &regs.stencil_ref_front, sizeof regs.stencil_ref_front))) return no(VIDEO_FILL_STENCIL);
         const auto& m = regs.stencil_ref_front;
         const DkStencilOp op = StencilOpOf(sc.stencil_zpass_front);
-        if (op != DkStencilOp_Keep && op != DkStencilOp_Zero && op != DkStencilOp_Replace) return no(STENCIL);
+        if (op != DkStencilOp_Keep && op != DkStencilOp_Zero && op != DkStencilOp_Replace) return no(VIDEO_FILL_STENCIL);
         if (op != DkStencilOp_Keep && !regs.depth_render_control.stencil_clear_enable) mask = uint8_t(m.stencil_write_mask);
         const bool own = sc.stencil_fail_front == SF::ReplaceOp || sc.stencil_zpass_front == SF::ReplaceOp || sc.stencil_zfail_front == SF::ReplaceOp;
         if (op == DkStencilOp_Replace) value = uint8_t(own ? m.stencil_op_val : m.stencil_test_val);
     }
-    if (vertex.stage.position.terms.empty() || !vertex.fetch) return no(SHADER);
+    if (vertex.stage.position.terms.empty() || !vertex.fetch) return no(VIDEO_FILL_SHADER);
     const auto& info = *vertex.stage.info;
     const auto read = [](uint64_t address, float& to) {
         bool computed = false;
@@ -1625,20 +1624,26 @@ bool Filled(const Regs& regs, const VideoDraw& draw, const Ready& vertex, const 
             return false;
         };
         float p[4];
-        if (!vertex.stage.position.Find(p, input, constant)) return no(MEMORY);
+        if (!vertex.stage.position.Find(p, input, constant)) return no(VIDEO_FILL_MEMORY);
         const float first = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW ? -p[3] : 0;
-        if (rectangle ? p[3] != 1 : !(p[3] > 0)) return no(PLACE);
-        if (!(p[2] >= first) || !(p[2] <= p[3])) return no(PLACE);
+        if (rectangle ? p[3] != 1 : !(p[3] > 0)) return no(VIDEO_FILL_PLACE);
+        if (!(p[2] >= first) || !(p[2] <= p[3])) return no(VIDEO_FILL_PLACE);
         corners[i] = {xo + xs * p[0] / p[3], yo + ys * p[1] / p[3], zo + zs * p[2] / p[3]};
     }
     if (strip) std::swap(corners[2], corners[3]);
     if (rectangle) {
         const Video::Corner three[3] = {corners[0], corners[1], corners[2]};
-        if (!Video::Fourth(three, corners)) return no(PLACE);
+        if (!Video::Fourth(three, corners)) return no(VIDEO_FILL_PLACE);
     }
     const float left = float(area.x), top = float(area.y), right = left + float(area.width), bottom = top + float(area.height);
     const bool seen = xo - std::abs(xs) <= left + .25f && xo + std::abs(xs) >= right - .25f && yo - std::abs(ys) <= top + .25f && yo + std::abs(ys) >= bottom - .25f; // nothing is drawn out of it
-    if (!seen || !Video::Fills(corners, left, top, right, bottom)) return no(PLACE);
+    if (!seen || !Video::Fills(corners, left, top, right, bottom)) {
+        static int told;
+        if (fills_asked && told++ < 3)
+            Say("retângulo de profundidade desenhado: cantos %g %g, %g %g, %g %g, %g %g, profundidades %g %g %g %g, em %g %g a %g %g", double(corners[0].x), double(corners[0].y), double(corners[1].x), double(corners[1].y), double(corners[2].x),
+                double(corners[2].y), double(corners[3].x), double(corners[3].y), double(corners[0].z), double(corners[1].z), double(corners[2].z), double(corners[3].z), double(left), double(top), double(right), double(bottom));
+        return no(VIDEO_FILL_PLACE);
+    }
     Doing(kind);
     dkCmdBufClearDepthStencil(cmd, true, corners[0].z, mask, value);
     slots[slot].apart = true;

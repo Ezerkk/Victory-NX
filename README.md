@@ -33,6 +33,7 @@ Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já m
 - [x] Vídeo do jogo com deko3d: menus e lutas (os filmes ainda não)
 - [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
 - [ ] Profundidade limpa de uma vez, em vez de com um retângulo: escrito, falta rodar no console
+- [ ] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias: escrito, falta rodar no console
 - [ ] Uma luta completa
 
 ## Como vai funcionar
