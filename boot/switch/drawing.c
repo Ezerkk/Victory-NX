@@ -112,13 +112,14 @@ void drawing_report(void) {
            s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.returned, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
            s.replaced, (unsigned long long)(s.image_bytes >> 20));
     static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela tela", "espera pela placa"};
-    static const char *const kinds[VIDEO_KINDS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
+    static const char *const kinds[VIDEO_WORKS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
     const uint64_t frames = s.presented - before.presented;
     if (frames) {
         printf("desenho: ms por quadro:");
         for (int i = 0; i < VIDEO_PARTS; ++i) printf("%s %s %.1f", i ? "," : "", parts[i], (double)armTicksToNs(s.time[i] - before.time[i]) / 1e6 / (double)frames);
         printf("; %.1f MiB copiados por quadro", (double)(s.copied - before.copied) / 1048576 / (double)frames);
         if (s.compared != before.compared) printf(", %.0f%% iguais aos do quadro anterior", 100 * (double)(s.repeated - before.repeated) / (double)(s.compared - before.compared));
+        printf("; %.1f MiB por quadro das cópias que ficam na placa, que são %.1f MiB (%llu mudaram)", (double)(s.kept_used - before.kept_used) / 1048576 / (double)frames, (double)s.kept_bytes / 1048576, (unsigned long long)(s.kept_changed - before.kept_changed));
         printf("\ndesenho: por quadro: %.1f barreiras completas, %.1f parciais, %.1f trocas de superfície; em blocos:", (double)(s.full_barriers - before.full_barriers) / (double)frames,
                (double)(s.barriers - before.barriers) / (double)frames, (double)(s.binds - before.binds) / (double)frames);
         for (int i = 0; i <= VIDEO_SMALL; ++i) {
@@ -131,13 +132,15 @@ void drawing_report(void) {
     if (measured) {
         double total = 0;
         printf("desenho: ms da placa por quadro:");
-        for (int i = 0; i < VIDEO_KINDS; ++i) {
+        for (int i = 0; i < VIDEO_WORKS; ++i) {
             const double ms = (double)(s.card[i] - before.card[i]) / 1e6 / (double)measured;
             total += ms;
             printf("%s %s %.1f", i ? "," : "", kinds[i], ms);
         }
         printf("; total %.1f; %.2f milhões de pixels e %.0f mil pontos calculados por quadro\n", total, (double)(s.fragments - before.fragments) / 1e6 / (double)measured,
                (double)(s.vertices - before.vertices) / 1e3 / (double)measured);
+        printf("desenho: placa parada, ms por quadro: %.1f sem ter o que fazer, %.1f à espera da tela; %.1f pedaços por quadro mandados antes do fim\n", (double)(s.card[VIDEO_IDLE] - before.card[VIDEO_IDLE]) / 1e6 / (double)measured,
+               (double)(s.card[VIDEO_SCREEN] - before.card[VIDEO_SCREEN]) / 1e6 / (double)measured, frames ? (double)(s.pieces - before.pieces) / (double)frames : 0);
         printf("desenho: milhões de pixels por quadro:");
         for (int i = 0; i <= VIDEO_SMALL; ++i) printf("%s %s %.2f", i ? "," : "", kinds[i], (double)(s.shaded[i] - before.shaded[i]) / 1e6 / (double)measured);
         printf("; %.1f desenhos por quadro sem o shader das cores, que ninguém gravava\n", frames ? (double)(s.unshaded - before.unshaded) / (double)frames : 0);

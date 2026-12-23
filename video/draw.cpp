@@ -4,8 +4,8 @@
 // gow3_render_common.cpp), where the rules of shadPS4 (vk_rasterizer.cpp, vk_pipeline_cache.cpp) come from.
 //
 // The memory of the program may be anywhere and come and go, so the video card never reads it: what a draw needs is copied
-// to a ring, and what stays (textures) to images. What it computes stays in its own memory, and who asks for that place
-// later reads it there.
+// to a ring, or to a place where it stays while the program does not change it, and textures to images. What it computes
+// stays in its own memory, and who asks for that place later reads it there.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -31,6 +31,7 @@
 #include "corners.h"
 #include "glsl.h"
 #include "indices.h"
+#include "kept.h"
 #include "outputs.h"
 #include "probe.h"
 #include "texture.h"
@@ -101,8 +102,9 @@ DkMemBlock Block(uint32_t size, uint32_t flags) {
 constexpr uint32_t Shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 
 /* Images live in large blocks; the larger ones alone. The same for what is computed and for what is drawn on, in other
- * blocks: surfaces are compressed by the video card, and their memory never becomes a texture, that is not. */
-enum class Use { Textures, Surfaces, Computed };
+ * blocks: surfaces are compressed by the video card, and their memory never becomes a texture, that is not. What is kept
+ * for the video card is written by the processor. */
+enum class Use { Textures, Surfaces, Computed, Kept };
 struct Chunk {
     DkMemBlock block;
     uint32_t size;
@@ -126,7 +128,7 @@ Place Take(uint32_t size, uint32_t alignment, Use use) {
     };
     for (auto& chunk : chunks) if (chunk->use == use) if (const Place place = from(*chunk); place.chunk) return place;
     const uint32_t bytes = std::max(size, ImageBlock);
-    const DkMemBlock block = Block(bytes, DkMemBlockFlags_GpuCached | (use != Use::Computed ? DkMemBlockFlags_Image : 0));
+    const DkMemBlock block = Block(bytes, use == Use::Kept ? Shared : DkMemBlockFlags_GpuCached | (use != Use::Computed ? DkMemBlockFlags_Image : 0));
     if (!block) return {};
     stats.image_bytes += bytes;
     chunks.push_back(std::make_unique<Chunk>(Chunk{block, bytes, {{0u, bytes}}, use}));
@@ -209,6 +211,40 @@ void Clock(int kind) { // the work since the last one was of this kind
     dkCmdBufReportCounter(cmd, DkCounter_FragmentShaderInvocations, dkMemBlockGetGpuAddr(s.clocks) + 16 * (Clocks + 4 + s.kinds.size()));
     s.kinds.push_back(uint8_t(kind));
 }
+/* The video card starts with a frame before all of it is asked, when it has little else to do. What is asked goes to it in
+ * pieces, and each one writes its mark at the end. */
+constexpr uint32_t Marks = 256, LeastPiece = 64; // LeastPiece: draws
+DkMemBlock mark_memory;
+uint64_t sent, finished; // pieces
+uint32_t asked;          // draws since the last piece
+int pieces_asked = -1;   // by video_pieces
+uint64_t volatile& Mark(uint64_t piece) { return static_cast<uint64_t*>(dkMemBlockGetCpuAddr(mark_memory))[2 * (piece % Marks) + 1]; }
+void Send(DkFence* fence = nullptr) {
+    Mark(sent) = 0;
+    dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(mark_memory) + 16 * (sent % Marks));
+    if (fence) dkCmdBufSignalFence(cmd, fence, true);
+    dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
+    dkQueueFlush(queue);
+    ++sent;
+    asked = 0;
+}
+/* The processor wrote for the video card since it began: it may have a part of that from before */
+void Afresh() { Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache); }
+void Between() { // two draws
+    ++asked;
+    if (!pieces_asked || (pieces_asked < 0 && (asked < LeastPiece || asked % 8))) return;
+    while (finished < sent && Mark(finished)) ++finished;
+    if (pieces_asked < 0 && sent - finished > 1) return; // it has enough
+    const bool was = tiles;
+    Tiled(false);
+    Clock(segment);
+    Send();
+    Afresh();
+    Clock(VIDEO_IDLE);
+    Tiled(was);
+    ++stats.pieces;
+    Spent(VIDEO_SUBMIT);
+}
 void Doing(int kind) {
     if (kind == segment) return;
     Tiled(false); // its end is still of the one before
@@ -221,11 +257,14 @@ void Counters(const Slot& s, uint32_t at) {
     dkCmdBufReportCounter(cmd, DkCounter_FragmentShaderInvocations, dkMemBlockGetGpuAddr(s.clocks) + 16 * (Clocks + at));
     dkCmdBufReportCounter(cmd, DkCounter_VertexShaderInvocations, dkMemBlockGetGpuAddr(s.clocks) + 16 * (Clocks + at + 1));
 }
+uint64_t last_clock; // of the frame before
 void Measured(Slot& s) { // after the video card is done with it
     if (!s.clocks || s.kinds.size() < 2) return;
     const uint64_t* c = static_cast<const uint64_t*>(dkMemBlockGetCpuAddr(s.clocks));
     uint64_t took[VIDEO_KINDS] = {};
     const uint64_t* pixels = c + 2 * (Clocks + 4);
+    if (last_clock && c[1] > last_clock) took[VIDEO_IDLE] = dkTimestampToNs(c[1] - last_clock);
+    last_clock = c[2 * s.kinds.size() - 1];
     for (size_t i = 1; i < s.kinds.size(); ++i) {
         took[s.kinds[i]] += dkTimestampToNs(c[2 * i + 1] - c[2 * i - 1]);
         stats.shaded[s.kinds[i]] += pixels[2 * i] - pixels[2 * i - 2];
@@ -264,7 +303,8 @@ void Begin() {
     highest.clear();
     dkCmdBufClear(cmd);
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
-    Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+    Afresh();
+    asked = 0;
     dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory), Descriptors);
     dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
     segment = VIDEO_COPY;
@@ -285,9 +325,7 @@ void End() {
     Clock(segment);
     Counters(s, 2);
     s.draws = stats.draws - s.draws;
-    dkCmdBufSignalFence(cmd, &s.fence, true);
-    dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
-    dkQueueFlush(queue);
+    Send(&s.fence);
     s.used = true;
     slot = (slot + 1) % Slots;
 }
@@ -321,11 +359,49 @@ DkGpuAddr Push(const void* data, uint32_t size) {
     return room.gpu;
 }
 uint64_t Sample(uint64_t address, uint64_t span, uint32_t points);
+/* What has been the same for a while in the program's memory has a copy that stays */
+struct Same {
+    Video::Steady steady;
+    Place place;
+    uint64_t used = 0;
+    uint32_t highest = 0, highest_of = 0; // of the indices; highest_of: which kind of them, or 0 if nobody looked
+};
+std::unordered_map<uint64_t, Same> kept;
+constexpr uint32_t LeastKept = 1024;
+constexpr uint64_t MostKept = 96 << 20;
+void Release(Same& k) {
+    if (!k.place.chunk) return;
+    stats.kept_bytes -= k.place.size;
+    slots[slot].dead.push_back(std::exchange(k.place, {}));
+    k.highest_of = 0;
+}
+DkGpuAddr Keep(uint64_t key, uint64_t address, uint32_t size) { // 0: it has to be copied
+    Same& k = kept[key];
+    k.used = frame;
+    const auto* const from = reinterpret_cast<const uint8_t*>(uintptr_t(address));
+    if (!k.steady.Look(from, size, frame)) {
+        stats.kept_changed += k.place.chunk != nullptr;
+        Release(k);
+        return 0;
+    }
+    if (!k.place.chunk) {
+        if (stats.kept_bytes >= MostKept) return 0;
+        k.place = Take(size, 256, Use::Kept);
+        if (!k.place.chunk) return 0;
+        stats.kept_bytes += k.place.size;
+        uint8_t* const to = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(k.place.chunk->block)) + k.place.at;
+        memcpy(to, from, size);
+        memset(to + size, 0, -size & 255); // as in Push
+    }
+    stats.kept_used += size;
+    return dkMemBlockGetGpuAddr(k.place.chunk->block) + k.place.at;
+}
 DkGpuAddr PushShared(uint64_t address, uint32_t size) {
     const uint64_t key = Mix(Mix(0, address), size);
     if (const auto found = shared.find(key); found != shared.end()) return found->second;
-    const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     video_reads(address, size);
+    if (size >= LeastKept) if (const DkGpuAddr at = Keep(key, address, size)) return shared[key] = at;
+    const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     if (frame % CompareEvery < 2) {
         const uint64_t sum = Sample(address, size, 64);
         if (frame % CompareEvery) {
@@ -890,6 +966,12 @@ Texture* TextureFor(const AmdGpu::Image& image) {
 }
 /* What has not been used for a while leaves, when the images take too much */
 void Clean() {
+    if (!(frame % 30))
+        for (auto it = kept.begin(); it != kept.end();) {
+            if (it->second.used + (it->second.place.chunk ? 600 : 60) > frame) { ++it; continue; }
+            Release(it->second);
+            it = kept.erase(it);
+        }
     if (!(frame % 30))
         for (auto it = outputs.all.begin(); it != outputs.all.end();)
             if (const auto now = it++; now->second.used + 120 < frame) Drop(now);
@@ -1491,6 +1573,8 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     code_memory = Block(CodeBytes, Shared | DkMemBlockFlags_Code);
     table_memory = Block(Descriptors * sizeof(DkImageDescriptor) + Samplers * sizeof(DkSamplerDescriptor), Shared);
     constant_memory = Block(4096, Shared);
+    mark_memory = Block(16 * Marks, Shared);
+    if (!mark_memory) return 0;
     DkCmdBufMaker cmd_maker;
     dkCmdBufMakerDefaults(&cmd_maker, device);
     cmd_maker.cbAddMem = MoreCommands;
@@ -1526,6 +1610,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
 extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SETUP); } } timed;
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
+    Between();
     ++stats.draws;
     if (setjmp(refused)) { ++stats.skipped; return; }
     may_refuse = true;
@@ -1634,12 +1719,17 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         if (index_bytes > RingBytes / 4 || !Readable(draw->indices, index_bytes)) { ++stats.skipped; return; }
         const bool strip = regs.enable_primitive_restart;
         const auto [known, is_new] = highest.try_emplace(Mix(Mix(Mix(2, draw->indices), index_bytes), draw->index_size | uint32_t(strip) << 8));
+        index_at = PushShared(draw->indices, index_bytes);
         if (is_new) {
             const void* from = reinterpret_cast<const void*>(uintptr_t(draw->indices));
-            known->second = draw->index_size == 4 ? Video::Highest(static_cast<const uint32_t*>(from), draw->count, strip) : Video::Highest(static_cast<const uint16_t*>(from), draw->count, strip);
+            const auto same = kept.find(Mix(Mix(0, draw->indices), index_bytes)); // the ones that stay the same are looked at once
+            const bool stays = same != kept.end() && same->second.place.chunk && same->second.used == frame;
+            const uint32_t kind = draw->index_size | uint32_t(strip) << 8;
+            if (stays && same->second.highest_of == kind) known->second = same->second.highest;
+            else known->second = draw->index_size == 4 ? Video::Highest(static_cast<const uint32_t*>(from), draw->count, strip) : Video::Highest(static_cast<const uint16_t*>(from), draw->count, strip);
+            if (stays) same->second.highest = known->second, same->second.highest_of = kind;
         }
         vertices = std::min(known->second, 0xffffffu) + 1;
-        index_at = PushShared(draw->indices, index_bytes);
     }
     Spent(VIDEO_INDICES);
     BindBuffers(*vertex, regs, DkStage_Vertex, first_instance);
@@ -1704,6 +1794,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_DISPATCH); } } timed;
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto& cs = regs.cs_program;
+    Between();
     ++stats.dispatches;
     if (setjmp(refused)) return;
     may_refuse = true;
@@ -1867,12 +1958,13 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     AskBack();
     if (swapchain) {
         /* The video card starts now: after the image of the screen is asked for, it waits until the screen no longer shows it */
-        dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
-        dkQueueFlush(queue);
+        Clock(segment);
+        Send();
         Spent(VIDEO_SUBMIT);
         const int at = dkQueueAcquireImage(queue, swapchain);
         Spent(VIDEO_ACQUIRE);
-        Doing(VIDEO_COPY);
+        Clock(VIDEO_SCREEN);
+        segment = VIDEO_COPY;
         Show(swap_images[at], good ? &found->second : nullptr, width, height, bgra);
         End();
         dkQueuePresentImage(queue, swapchain, at);
@@ -1909,6 +2001,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
 extern "C" void video_tiles(int always) { tiles_asked = always; }
+extern "C" void video_pieces(int always) { pieces_asked = always; }
 
 extern "C" void video_stop(void) {
     End();
@@ -1918,7 +2011,9 @@ extern "C" void video_stop(void) {
     dkCmdBufDestroy(cmd);
     for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
     for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); if (s.clocks) dkMemBlockDestroy(s.clocks); s.clocks = nullptr; for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
-    for (DkMemBlock block : {code_memory, table_memory, constant_memory}) dkMemBlockDestroy(block);
+    for (DkMemBlock block : {code_memory, table_memory, constant_memory, mark_memory}) dkMemBlockDestroy(block);
+    sent = finished = last_clock = 0;
+    kept.clear();
     if (probe_memory) dkMemBlockDestroy(probe_memory);
     probe_memory = nullptr;
     dkDeviceDestroy(device);

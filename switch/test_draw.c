@@ -22,8 +22,8 @@ static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
 static char problem[160], said[160], problems[900];
 static jmp_buf failed;
-static double milliseconds[2];
-static unsigned compiled[2];
+static double milliseconds[3];
+static unsigned compiled[3];
 static double measured[2][2]; /* ms of the video card by frame, of a scene and of a shadow; without tiles and in tiles */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
@@ -423,6 +423,39 @@ static void test_computed(void) {
     if (problem_here) fail("pontos calculados: %s; %s", problem_here, said);
 }
 
+/* Corners that stay the same are copied once, and when they change the draw does too, in the same frame */
+static void test_kept(void) {
+    enum { CORNERS = 48, FRAMES = 40 };
+    static const float squares[2][4][2] = {{{0, 0}, {SIDE / 2, 0}, {0, SIDE}, {SIDE / 2, SIDE}}, {{SIDE / 2, 0}, {SIDE, 0}, {SIDE / 2, SIDE}, {SIDE, SIDE}}};
+    uint32_t *const table = (uint32_t *)(memory + 0x6100); /* how many corners there are, in the two places that say it */
+    const uint32_t few[2] = {table[2], table[6]};
+    table[2] = table[6] = CORNERS;
+    const char *problem_here = NULL;
+    VideoStats before, after;
+    video_stats(&before);
+    for (int frame = 0; frame <= 2 * FRAMES && !problem_here; ++frame) { /* the left half; then the right one; and at last only the color of the first corners */
+        const bool right = frame >= FRAMES, touched = frame == 2 * FRAMES;
+        begin(PLAIN, FIRST, TRIANGLES);
+        r[0xa08e] = 15;
+        float at[CORNERS][2];
+        for (int i = 0; i < CORNERS; ++i) memcpy(at[i], squares[right][(const int[]){0, 1, 2, 2, 1, 3}[i % 6]], 8);
+        corners(CORNERS, at, touched ? green_color : red_color);
+        draw(CORNERS);
+        const bool looks = !frame || frame == FRAMES - 1 || frame == FRAMES || frame >= 2 * FRAMES - 1;
+        if (!looks) { video_present(FIRST, SIDE, SIDE, 0); continue; }
+        if (video_read(FIRST, pixels, sizeof pixels) != sizeof pixels) { problem_here = "nada foi desenhado"; break; }
+        for (int y = 0; y < SIDE; ++y)
+            for (int x = SIDE / 2 * right; x < SIDE / 2 * (1 + right); ++x)
+                if (memcmp(pixels + 4 * (y * SIDE + x), touched ? green : red, 4)) problem_here = touched ? "a cor nova não chegou" : right ? "o lugar novo não chegou" : "o desenho mudou sozinho";
+        video_present(FIRST, SIDE, SIDE, 0);
+    }
+    video_stats(&after);
+    table[2] = few[0], table[6] = few[1];
+    if (problem_here) fail("pontos guardados: %s; %s", problem_here, said);
+    if (after.kept_used == before.kept_used || after.kept_changed - before.kept_changed != 2)
+        fail("pontos guardados: %llu bytes, %llu mudaram", (unsigned long long)(after.kept_used - before.kept_used), (unsigned long long)(after.kept_changed - before.kept_changed));
+}
+
 /* How long the video card takes with surfaces as large as the ones of a game: 24 layers with depth, each one nearer, on what
  * the screen has, and read at the end; and 24 with depth alone on 4096x4096, as a shadow */
 static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t side_y, int layer) {
@@ -444,7 +477,7 @@ static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t si
 }
 static double card_time(const VideoStats *from, const VideoStats *to) {
     uint64_t all = 0;
-    for (int i = 0; i < VIDEO_KINDS; ++i) all += to->card[i] - from->card[i];
+    for (int i = 0; i < VIDEO_WORKS; ++i) all += to->card[i] - from->card[i];
     const uint64_t frames = to->card_frames - from->card_frames;
     return frames ? (double)all / 1e6 / (double)frames : 0;
 }
@@ -489,7 +522,7 @@ static void measure(int tiles) {
     if (size != BYTES || wrong) fail("superfície grande: %zu bytes, %zu pontos errados; %s", size, wrong, said);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -502,14 +535,15 @@ static void *run(void *unused) {
         if (strstr(file->d_name, ".dksh")) remove(path);
     }
     if (files) closedir(files);
-    for (volatile int pass = 0; pass < 2; ++pass) { /* the second one finds the shaders in the card, and is drawn in tiles */
+    for (volatile int pass = 0; pass < 3; ++pass) { /* the second one finds the shaders in the card, and is drawn in tiles; in the third each draw goes alone */
         const u64 start = armGetSystemTick();
-        video_tiles(pass);
+        video_tiles(pass == 1);
+        video_pieces(pass == 2 ? 1 : -1);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (!setjmp(failed)) { tests[i](); continue; }
             const size_t size = strlen(problems);
-            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass ? "em blocos: " : "", problem);
+            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass == 2 ? "em pedaços: " : pass ? "em blocos: " : "", problem);
             *said = 0;
         }
         if (setjmp(failed)) { video_stop(); break; }
@@ -517,7 +551,8 @@ static void *run(void *unused) {
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
-        if (pass) measure(0), measure(1);
+        if (pass == 1) measure(0), measure(1);
+        if (pass == 2 && !stats.pieces) fail("nenhum pedaço foi mandado antes do fim");
         video_stats(&stats);
         if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || stats.refused || *said)
             fail("shaders %u, texturas %u, entradas %u e desenhos %llu que falharam; %s", stats.bad_shaders, stats.bad_textures, stats.bad_inputs,
@@ -543,7 +578,8 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("12 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f)", compiled[0],
+    CHECK_EQ(compiled[2], 0);
+    test_note("13 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f)", compiled[0],
               milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1]);
     return 0;
 }

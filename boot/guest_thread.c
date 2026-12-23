@@ -85,7 +85,7 @@ void guest_thread_waits(uint64_t frames) {
         for (int i = 0; i < WAITS && t->waited[i].kind && !t->finished; ++i) {
             const uint64_t time = t->waited[i].time, now = time - t->waited[i].told;
             t->waited[i].told = time;
-            if ((double)now * each < 1) continue;
+            if ((double)now * each < (t->next ? 1 : .05)) continue; /* the last one is the main one: also what is short */
             printf(" %s%s %.1f", named ? "" : t->name, named ? "," : ":", (double)now * each);
             printf(" %s", t->waited[i].kind);
             named = true;

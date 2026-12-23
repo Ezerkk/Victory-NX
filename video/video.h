@@ -24,9 +24,11 @@ typedef struct {
 enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS, VIDEO_TEXTURES, VIDEO_INPUTS, VIDEO_DISPATCH, VIDEO_SUBMIT, VIDEO_ACQUIRE, VIDEO_WAIT, VIDEO_PARTS };
 /* And of the video card: what was being done between two of its clocks. Shadow: only depth; scene: color and depth;
  * large and small: only color, by the size of the surface */
-enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_KINDS };
+/* Idle: nothing had been asked yet; screen: waiting for an image of it that is not being shown */
+enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_WORKS, VIDEO_IDLE = VIDEO_WORKS, VIDEO_SCREEN, VIDEO_KINDS };
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
+    uint64_t kept_used, kept_bytes, kept_changed, pieces; /* bytes read from the copies that stay, how much they take, and how many changed; pieces of frames sent before their end */
     uint64_t compared, repeated;        /* of those, the ones that were looked at, and the ones that the frame before had */
     uint64_t shaded[VIDEO_KINDS], unshaded; /* pixels that a shader gave colors to; draws whose shader only gave colors that no one writes */
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
@@ -54,6 +56,7 @@ void video_photo(uint32_t *pixels, const char *all);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
 void video_stats(VideoStats *out);
 void video_tiles(int always); /* 1: from the next frame on, drawn in tiles. 0: never. -1, as at the start: what takes less */
+void video_pieces(int always); /* 1: each draw goes alone to the video card. 0: only whole frames. -1, as at the start: when it has little to do */
 void video_stop(void);
 #ifdef __cplusplus
 }

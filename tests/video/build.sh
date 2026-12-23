@@ -17,3 +17,5 @@ clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_in
 timeout 60 "$out/indices.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_glsl.cpp -o "$out/glsl.exe"
 timeout 60 "$out/glsl.exe"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_kept.cpp -o "$out/kept.exe"
+timeout 60 "$out/kept.exe"
