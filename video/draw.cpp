@@ -8,7 +8,6 @@
 // later reads it there.
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <csetjmp>
@@ -626,8 +625,6 @@ struct Target {
     uint32_t width = 0, height = 0;
     uint32_t whole_width = 0, whole_height = 0; // as the program asked: the image may be smaller (Cut)
     bool keep = false;                          // it has to have all of it
-    uint32_t divide = 1;                        // or it has all, with this many times fewer pixels in each direction (video_shadows)
-    bool exact = false;                         // which someone could not read: no more of that here
     DkImageFormat format = DkImageFormat_None;
     Shape shape = FourBytes;
     uint64_t draws = 0;
@@ -669,27 +666,18 @@ DkStencilOp StencilOpOf(AmdGpu::StencilFunc f) { // as shadPS4's LiverpoolToVK::
     default: return DkStencilOp_Keep; // Keep, and the operations of bits, that have no equal
     }
 }
-/* Shadows are the largest surfaces of all, only of depth, and are read with coordinates from 0 to 1: with fewer pixels they
- * are the same, with a softer edge */
-std::atomic<uint32_t> shadows{1};
-constexpr uint32_t LeastShadow = 2048;
 /* depth: what is in front; and a stencil next to it, when the program has one */
-Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, Shape shape, bool depth, uint32_t divide = 1) {
+Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, Shape shape, bool depth) {
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
     const bool was_depth = IsDepth(t.format), same = !depth || t.format == format || t.format == DkImageFormat_ZF32_X24S8; // a stencil that is not used does no harm
-    if (depth && divide < t.divide && divide < shadows) t.exact = true; // it is also used with colors, which have all their pixels
-    if (t.exact || width < LeastShadow || height < LeastShadow) divide = 1;
-    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape && t.divide == divide) return &t;
+    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape) return &t;
     if (t.place.chunk) Forget(t);
-    t.divide = divide;
-    t.whole_width = width;
-    t.whole_height = height;
-    t.width = width / divide;
-    t.height = height / divide;
+    t.width = t.whole_width = width;
+    t.height = t.whole_height = height;
     t.format = format;
     t.shape = shape;
-    if (!MakeImage(t.image, t.place, DkImageType_2D, format, t.width, t.height, 1, 1, SurfaceFlags)) {
+    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, SurfaceFlags)) {
         Say("sem memória para uma superfície de %ux%u", width, height);
         return nullptr;
     }
@@ -703,7 +691,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     if (depth) { DkImageView const* none = nullptr; dkCmdBufBindRenderTargets(cmd, &none, 0, &view); }
     else dkCmdBufBindRenderTarget(cmd, &view, nullptr);
     bound_now = 0;
-    const DkScissor all = {0, 0, t.width, t.height};
+    const DkScissor all = {0, 0, width, height};
     dkCmdBufSetScissors(cmd, 0, &all, 1);
     if (depth) dkCmdBufClearDepthStencil(cmd, true, 1.f, 0xff, 0);
     else dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
@@ -922,7 +910,6 @@ struct Ready {
     Shaders::Stage stage;
     std::optional<Shader::Gcn::FetchShaderData> fetch;
     std::vector<Kind> kinds; // of each combined sampler, by its place in stage.textures
-    std::vector<bool> in_pixels; // of each one too: Video::InPixels
     bool only_colors = false;    // Video::OnlyColors
     uint64_t resources = 0;  // what there was in the descriptors when it was translated
     DkShader shader, corners; // corners: the third point of a rectangle gives the fourth
@@ -1059,7 +1046,6 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
         const auto has = [&](const char* type) { return r.stage.glsl.find(type + name) != std::string::npos; };
         r.kinds.push_back(has("sampler2DShadow") ? Kind::Shadow : has("sampler2DArray") ? Kind::Array : has("sampler3D") ? Kind::Volume
                           : has("samplerCube") ? Kind::Cube : Kind::Flat);
-        r.in_pixels.push_back(Video::InPixels(r.stage.glsl, t.unit));
     }
     r.only_colors = hw == HwStage::Fragment && Video::OnlyColors(r.stage.glsl);
     r.good = Module(r.stage.glsl, stage, r.shader);
@@ -1105,7 +1091,7 @@ DkBlendOp Operation(AmdGpu::BlendControl::BlendFunc f) {
 }
 /* The front of a triangle needs no care here: the console looks at it after it swaps the axis, where the PS4 does
  * (test_sides of switch/test_draw.c). */
-void SetViewport(const Regs& regs, bool& clamp, float divide) {
+void SetViewport(const Regs& regs, bool& clamp) {
     DkViewport vp;
     DkViewportSwizzle order{DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
     const auto& v = regs.viewports[0];
@@ -1123,18 +1109,17 @@ void SetViewport(const Regs& regs, bool& clamp, float divide) {
         if (ys >= 0) order.y = DkSwizzle_NegativeY;
         vp = {xo - std::abs(xs), yo - std::abs(ys), std::abs(xs) * 2, std::abs(ys) * 2, near, zo + zs};
     }
-    vp.x /= divide, vp.y /= divide, vp.width /= divide, vp.height /= divide;
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
 }
-void SetScissor(const Regs& regs, uint32_t width, uint32_t height, uint32_t divide) {
-    int left = 0, top = 0, right = int(width * divide), bottom = int(height * divide);
+void SetScissor(const Regs& regs, uint32_t width, uint32_t height) {
+    int left = 0, top = 0, right = int(width), bottom = int(height);
     const auto cut = [&](int l, int t, int r, int b) { if (!(l | t | r | b)) return; left = std::max(left, l); top = std::max(top, t); right = std::min(right, r); bottom = std::min(bottom, b); };
     cut(regs.screen_scissor.top_left_x, regs.screen_scissor.top_left_y, regs.screen_scissor.bottom_right_x, regs.screen_scissor.bottom_right_y);
     cut(int(regs.generic_scissor.top_left_x), int(regs.generic_scissor.top_left_y), int(regs.generic_scissor.bottom_right_x), int(regs.generic_scissor.bottom_right_y));
     const auto& own = regs.viewport_scissors[0];
     if (regs.mode_control.vport_scissor_enable) cut(int(own.top_left_x), int(own.top_left_y), int(own.bottom_right_x), int(own.bottom_right_y));
-    const DkScissor scissor = {uint32_t(left) / divide, uint32_t(top) / divide, uint32_t(std::max(right - left, 0)) / divide, uint32_t(std::max(bottom - top, 0)) / divide};
+    const DkScissor scissor = {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
     dkCmdBufSetScissors(cmd, 0, &scissor, 1);
 }
 void SetState(const Regs& regs, const uint32_t count, Target* const* color, const Target* depth, bool clamp) {
@@ -1312,12 +1297,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
         if (found != targets.end() && found->second.place.chunk && (kind == Kind::Flat || kind == Kind::Array || kind == Kind::Shadow)) { // something that was drawn
             stats.feedback += bound;
             WaitDraws(found->second.last);
-            Target& all = found->second;
-            if (all.divide > 1 && !all.exact && (r.in_pixels[i] || uint32_t(image.width) + 1 != all.whole_width || uint32_t(image.height) + 1 != all.whole_height)) {
-                all.exact = true; // from the next time it is drawn
-                Say("sombra %#llx: lida em %ux%u%s, fica inteira", (unsigned long long)image.Address(), uint32_t(image.width) + 1, uint32_t(image.height) + 1, r.in_pixels[i] ? ", em pixels" : "");
-            }
-            Target& target = all.divide > 1 ? all : Cut(all, uint32_t(image.width) + 1, uint32_t(image.height) + 1, bound);
+            Target& target = Cut(found->second, uint32_t(image.width) + 1, uint32_t(image.height) + 1, bound);
             auto& made = target.descriptors[look];
             if (!made) {
                 DkImageView view;
@@ -1563,7 +1543,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         }
     if (regs.depth_buffer.DepthValid() && (regs.depth_control.depth_enable || (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid()))) {
         const auto& d = regs.depth_buffer;
-        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), d.StencilValid() ? DkImageFormat_ZF32_X24S8 : DkImageFormat_ZF32, FourBytes, true, count ? 1 : shadows.load());
+        depth = TargetFor(d.DepthAddress(), d.Pitch(), d.Height(), d.StencilValid() ? DkImageFormat_ZF32_X24S8 : DkImageFormat_ZF32, FourBytes, true);
         if (depth) smallest(depth);
     }
     if (!count && !depth) { ++stats.skipped; return; }
@@ -1635,9 +1615,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     Spent(VIDEO_PROGRAMS);
 
     bool clamp;
-    const uint32_t divide = depth ? depth->divide : 1;
-    SetViewport(regs, clamp, float(divide));
-    SetScissor(regs, width, height, divide);
+    SetViewport(regs, clamp);
+    SetScissor(regs, width, height);
     SetState(regs, count, color, depth, clamp);
 
     Spent(VIDEO_SETUP);
@@ -1930,7 +1909,6 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
 extern "C" void video_tiles(int always) { tiles_asked = always; }
-extern "C" void video_shadows(unsigned divide) { shadows = divide > 1 ? divide : 1; }
 
 extern "C" void video_stop(void) {
     End();

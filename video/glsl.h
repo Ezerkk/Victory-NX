@@ -13,10 +13,4 @@ inline bool OnlyColors(const std::string& glsl) {
         if (at < readonly.size() || glsl.compare(at - readonly.size(), readonly.size(), readonly)) return false;
     return true;
 }
-/* It reads the texture of this unit by pixels, or asks for its size: another size would give something else */
-inline bool InPixels(const std::string& glsl, int unit) {
-    for (const char* function : {"texelFetch(tex", "texelFetchOffset(tex", "textureSize(tex"})
-        if (glsl.find(function + std::to_string(unit) + ",") != std::string::npos) return true;
-    return false;
-}
 } // namespace Video

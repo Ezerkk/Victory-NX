@@ -24,7 +24,7 @@ static char problem[160], said[160], problems[900];
 static jmp_buf failed;
 static double milliseconds[2];
 static unsigned compiled[2];
-static double measured[3][2]; /* ms of the video card by frame, of a scene, of a shadow and of one with half the size; without tiles and in tiles */
+static double measured[2][2]; /* ms of the video card by frame, of a scene and of a shadow; without tiles and in tiles */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
     va_list arguments;
@@ -465,9 +465,8 @@ static void read_depth(const char *what, uint32_t depth, uint32_t width, uint32_
 static void measure(int tiles) {
     enum { WIDE = 1280, HIGH = 768, BYTES = WIDE * HIGH * 4, PICTURE_AT = 0x8000000, DEPTH_AT = 0x9000000, SHADOW_AT = 0xa000000 };
     video_tiles(tiles);
-    for (int kind = 0; kind < 3; ++kind) {
+    for (int kind = 0; kind < 2; ++kind) {
         VideoStats start, end;
-        video_shadows(kind == 2 ? 2 : 1);
         for (int i = 0; i < 9; ++i) { /* the times of a frame are known two later */
             if (i == 4) video_stats(&start);
             corners(4, whole, green_color);
@@ -479,10 +478,9 @@ static void measure(int tiles) {
         }
         video_stats(&end);
         measured[kind][tiles] = card_time(&start, &end);
-        if (kind) read_depth(kind == 2 ? "ler a profundidade da sombra com metade do tamanho" : "ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
+        if (kind) read_depth("ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
         else read_depth("ler a profundidade da cena", DEPTH_AT, WIDE, WIDE, 720); /* a part of it: copied */
     }
-    video_shadows(1);
     uint32_t *seen = malloc(BYTES);
     const size_t size = seen ? video_read(PICTURE_AT, seen, BYTES) : 0;
     size_t wrong = 0;
@@ -545,7 +543,7 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("12 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f), com metade do tamanho %.2f ms (em blocos %.2f)", compiled[0],
-              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1], measured[2][0], measured[2][1]);
+    test_note("12 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f)", compiled[0],
+              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1]);
     return 0;
 }

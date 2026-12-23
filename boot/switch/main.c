@@ -225,7 +225,6 @@ int main(void) {
             told = now;
         }
         photos(now, buttons & HidNpadButton_Minus && buttons & HidNpadButton_StickL);
-        if (buttons & HidNpadButton_Minus && buttons & HidNpadButton_StickR) drawing_shadows();
         const bool wanted = drawing_something() && !text && !atomic_load(&stopped);
         if (wanted && !image) {
             framebufferClose(&screen);

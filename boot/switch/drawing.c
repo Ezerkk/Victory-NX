@@ -8,7 +8,6 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
-#include <string.h>
 #include <switch.h>
 #include <sys/stat.h>
 
@@ -17,32 +16,12 @@ static enum { NEVER, WORKS, FAILS } state;
 static bool something;
 static _Atomic uint64_t frames;
 static void say(const char *text) { printf("desenho: %s\n", text); }
-/* What who plays may choose. It stays in the card, where it can also be changed by hand. */
-#define OPTIONS "sdmc:/switch/victory-nx/opcoes.txt"
-static _Atomic unsigned shadows = 1; /* how many times smaller */
-static void tell_options(void) { printf("opções: sombras com %s\n", atomic_load(&shadows) > 1 ? "metade da largura e da altura" : "o tamanho do jogo"); }
-static void options_start(void) {
-    FILE *file = fopen(OPTIONS, "r");
-    char line[80];
-    while (file && fgets(line, sizeof line, file)) if (!strncmp(line, "sombras=metade", 14)) atomic_store(&shadows, 2);
-    if (file) fclose(file);
-    tell_options();
-}
-void drawing_shadows(void) {
-    const bool half = atomic_load(&shadows) == 1;
-    atomic_store(&shadows, half ? 2 : 1);
-    FILE *file = fopen(OPTIONS, "w");
-    if (file) fprintf(file, "sombras=%s\n", half ? "metade" : "inteiras"), fclose(file);
-    tell_options();
-}
 static bool enter(void) { /* with the lock, if it is true */
     pthread_mutex_lock(&lock);
     if (state == NEVER) {
         mkdir("sdmc:/switch/victory-nx/shaders", 0777);
         state = video_start("sdmc:/switch/victory-nx/shaders", say) ? WORKS : FAILS;
         puts(state == WORKS ? "desenho: a placa de vídeo está pronta" : "desenho: a placa de vídeo não começou");
-        options_start();
-        if (state == WORKS) video_shadows(atomic_load(&shadows));
     }
     if (state == WORKS) return true;
     pthread_mutex_unlock(&lock);
@@ -93,7 +72,6 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
         something = true;
         puts("desenho: primeiro quadro com imagem");
     }
-    video_shadows(atomic_load(&shadows));
     atomic_fetch_add(&frames, 1);
     pthread_mutex_lock(&ended_lock);
     video_stats(&ended);
@@ -162,8 +140,7 @@ void drawing_report(void) {
                (double)(s.vertices - before.vertices) / 1e3 / (double)measured);
         printf("desenho: milhões de pixels por quadro:");
         for (int i = 0; i <= VIDEO_SMALL; ++i) printf("%s %s %.2f", i ? "," : "", kinds[i], (double)(s.shaded[i] - before.shaded[i]) / 1e6 / (double)measured);
-        printf("; %.1f desenhos por quadro sem o shader das cores, que ninguém gravava; sombras com %s\n", frames ? (double)(s.unshaded - before.unshaded) / (double)frames : 0,
-               atomic_load(&shadows) > 1 ? "metade do tamanho" : "o tamanho do jogo");
+        printf("; %.1f desenhos por quadro sem o shader das cores, que ninguém gravava\n", frames ? (double)(s.unshaded - before.unshaded) / (double)frames : 0);
     }
     before = s;
 }

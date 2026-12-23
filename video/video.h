@@ -54,7 +54,6 @@ void video_photo(uint32_t *pixels, const char *all);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
 void video_stats(VideoStats *out);
 void video_tiles(int always); /* 1: from the next frame on, drawn in tiles. 0: never. -1, as at the start: what takes less */
-void video_shadows(unsigned divide); /* surfaces only of depth, from 2048x2048 up, with this many times fewer pixels in each direction. 1, as at the start: as asked */
 void video_stop(void);
 #ifdef __cplusplus
 }
