@@ -90,6 +90,8 @@ def function(name, bodies, following, labels):
         local = [f"{n} = {place(n)}" for n in names if used & BIT[n]]
         if local:
             out.append(f"    {kind} {', '.join(local)};")
+    if any(re.search(r"\bchain\b", text) for text in texts):
+        out.append("    uint64_t chain = 0;")
     if any("X64_SPIN_POINT" in text for text in texts):
         out.append("    uint32_t spins = 0;")
     for k, text in enumerate(texts):

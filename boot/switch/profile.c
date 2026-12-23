@@ -3,24 +3,22 @@
  * where each one was is counted: the function, if it is of the translated program, or 16 bytes of the code around it. It
  * also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
  * same time as another one. Only numbers leave from here.
- *
- * It also tries two orders of the threads, one in each report, to know which one leaves the busy ones less time ready and
- * without a core. The first is host_thread's. In the second the ones that sleep most of the time pass ahead of all, and the
- * busy ones, of the program or not, of the rest. */
+
+ * It also puts the busy threads of the program ahead of the ones that are not (host_thread, in host.c). */
 #include "profile.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <switch.h>
 
-enum { THREADS = 128, CHOSEN = 4, CORES = 4, PLACES = 1 << 15, WRITTEN = 400 };
+enum { THREADS = 128, CHOSEN = 4, KINDS = 4, PLACES = 1 << 15, WRITTEN = 400 };
 #define OWN 0x80000000u
 typedef struct {
     Handle handle;
     char name[32];
-    u64 chosen_ticks, told_ticks, told_cores[CORES];
+    u64 chosen_ticks, told_ticks;
     s32 usual; /* its priority from host_thread */
-    uint32_t seen, waiting, translated, barriers;
+    uint32_t seen, waiting, translated, barriers[KINDS]; /* by kind: a load that the rest waits for, and DMB of loads, of stores and of all */
 } Watched;
 typedef struct { uint32_t key, count, barriers; } Place; /* key: OWN and the offset / 16, or 1 + the number of the function */
 extern char _start[];
@@ -34,13 +32,11 @@ static size_t function_count;
 static uintptr_t code_end;
 
 static u64 own_ticks; /* of the thread that looks at the others */
-static bool second_order; /* now */
 
-static u64 ticks_in(Handle handle, u64 core) {
+static u64 ticks_of(Handle handle) {
     u64 ticks = 0;
-    return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, core)) ? ticks : 0;
+    return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, TickCountInfo_Total)) ? ticks : 0;
 }
-static u64 ticks_of(Handle handle) { return ticks_in(handle, TickCountInfo_Total); }
 void profile_thread(uint32_t handle, const char *name) {
     mutexLock(&lock);
     if (thread_count < THREADS) {
@@ -64,15 +60,19 @@ static void add(Place *table, uint32_t key, uint32_t count, uint32_t barriers) {
     }
     lost += count;
 }
-static bool is_barrier(uint32_t code) { return (code & 0xfffff0ff) == 0xd50330bf || (code & 0x3ffffc00) == 0x08dffc00; } /* DMB, or LDAR */
+static int barrier_of(uint32_t code) { /* its kind, or -1 */
+    if ((code & 0x3ffffc00) == 0x08dffc00) return 0; /* LDAR */
+    return (code & 0xfffff0ff) != 0xd50330bf ? -1 : (code >> 8 & 3) == 1 ? 1 : (code >> 8 & 3) == 2 ? 2 : 3;
+}
 static bool note(Watched *w, u64 pc) { /* with the lock. True: it was working */
     if (pc < (uintptr_t)_start + 4 || pc >= code_end || pc & 3) { ++w->waiting; return false; }
     const uint32_t *const at = (const uint32_t *)pc;
     const uint32_t svc = 0xd4000001, mask = 0xffe0001f;
     if ((at[0] & mask) == svc || (at[-1] & mask) == svc) { ++w->waiting; return false; } /* in the system: it says one or the other */
     ++w->seen;
-    const bool barrier = is_barrier(at[0]);
-    w->barriers += barrier;
+    const int kind = barrier_of(at[0]);
+    const bool barrier = kind >= 0;
+    if (barrier) ++w->barriers[kind];
     size_t low = 0, high = function_count;
     while (low < high) {
         const size_t middle = (low + high) / 2;
@@ -175,8 +175,9 @@ static void save(const char *name) {
 }
 static void put_in_order(const Watched *last, int count, u64 passed) { /* with the lock. last: what each one worked until now */
     for (int i = 0; i < count; ++i) {
-        const bool busy = last[i].told_ticks > passed / 5;
-        svcSetThreadPriority(threads[i].handle, !second_order ? (u32)threads[i].usual : busy ? 0x3a : threads[i].usual <= 0x3a ? 0x39 : 0x3b);
+        if (threads[i].usual != 0x3b) continue;
+        if (last[i].told_ticks > passed / 5) svcSetThreadPriority(threads[i].handle, 0x3a);
+        else if (last[i].told_ticks < passed / 20) svcSetThreadPriority(threads[i].handle, 0x3b); /* in between, as it is */
     }
 }
 void profile_report(uint64_t frames, const char *file) {
@@ -197,12 +198,8 @@ void profile_report(uint64_t frames, const char *file) {
         const u64 ticks = ticks_of(w->handle);
         copy[i].told_ticks = ticks > w->told_ticks ? ticks - w->told_ticks : 0;
         w->told_ticks = ticks;
-        for (int core = 0; core < CORES; ++core) {
-            const u64 there = ticks_in(w->handle, (u64)core);
-            copy[i].told_cores[core] = there > w->told_cores[core] ? there - w->told_cores[core] : 0;
-            w->told_cores[core] = there;
-        }
-        w->seen = w->waiting = w->translated = w->barriers = 0;
+        w->seen = w->waiting = w->translated = 0;
+        memset(w->barriers, 0, sizeof w->barriers);
     }
     memcpy(now_places, places, sizeof places);
     memset(places, 0, sizeof places);
@@ -212,24 +209,22 @@ void profile_report(uint64_t frames, const char *file) {
     turns = 0;
     const u64 own = own_ticks - own_before;
     own_before = own_ticks;
-    const int order = 1 + second_order;
-    second_order = !second_order;
     put_in_order(copy, count, passed);
     mutexUnlock(&lock);
     if (first || !new_frames) return;
     const double each = 1e-6 * (double)armTicksToNs(1000000) / 1e6 / (double)new_frames; /* ms by frame of a tick */
     u64 total = 0;
     for (int i = 0; i < count; ++i) total += copy[i].told_ticks;
-    printf("processador: ordem %d, %.2f núcleos ocupados; ms por quadro (de %.1f; medir, %.2f):", order, (double)total / (double)passed, (double)passed * each, (double)own * each);
+    printf("processador: %.2f núcleos ocupados; ms por quadro (de %.1f; medir, %.2f):", (double)total / (double)passed, (double)passed * each, (double)own * each);
     for (int shown = 0; shown < 8; ++shown) {
         int most = 0;
         for (int i = 1; i < count; ++i) if (copy[i].told_ticks > copy[most].told_ticks) most = i;
         Watched *w = &copy[most];
         if ((double)w->told_ticks * each < 0.5) break;
         printf("%s %s #%d %.1f", shown ? ";" : "", w->name, most, (double)w->told_ticks * each);
-        if (w->seen > 50) printf(" (traduzido %u%%, barreiras %u%%)", w->translated * 100 / w->seen, w->barriers * 100 / w->seen);
-        if ((double)w->told_ticks * each > 5) printf(" em cada núcleo %.1f %.1f %.1f %.1f", (double)w->told_cores[0] * each, (double)w->told_cores[1] * each,
-                                                     (double)w->told_cores[2] * each, (double)w->told_cores[3] * each);
+        const uint32_t *const b = w->barriers;
+        if (w->seen > 50) printf(" (traduzido %u%%, barreiras %u%%: leituras %u, depois de ler %u, de gravar %u, dos dois %u)", w->translated * 100 / w->seen,
+                                 (b[0] + b[1] + b[2] + b[3]) * 100 / w->seen, b[0] * 100 / w->seen, b[1] * 100 / w->seen, b[2] * 100 / w->seen, b[3] * 100 / w->seen);
         w->told_ticks = 0;
     }
     printf("\n");

@@ -10,13 +10,16 @@ import functions  # noqa: E402
 import order  # noqa: E402
 
 
+MARKS = {None: "", order.ITSELF: "+", order.CHAINED: "*", order.BARRIER: "+barrier"}
+
+
 def plan(*code):
-    """What each instruction gets: the barrier before it, and + when the rest waits for its own load."""
+    """What each instruction gets: the barrier before it, + when the rest waits for its own load, * when only what takes
+    `chain` does, and ~ when it takes it."""
     raw = bytes.fromhex("".join(code))
     instructions = list(Decoder(64, raw, ip=0x1000))
     found = order.plan(instructions, functions.successors(instructions, {}), lambda rva: rva < 0x1000, 0x1000)
-    return " ".join((barrier or ("" if how else "-")) + {None: "", order.ITSELF: "+", order.BARRIER: "+barrier"}[how]
-                    for barrier, how in found)
+    return " ".join((barrier or ("" if how or takes else "-")) + MARKS[how] + ("~" if takes else "") for barrier, how, takes in found)
 
 
 KEEP, TAKE = "48897c2408", "488b442408"  # mov [rsp+8], rdi; mov rax, [rsp+8]
@@ -33,8 +36,8 @@ checks = {
     "quadro com rbp": ([FRAME, KEEP_FRAME, TAKE_FRAME, "5d", RET], "- - - - - -"),
     "rbp que não é quadro": ([KEEP_FRAME, TAKE_FRAME], "ALL +"),
     "lea do quadro": ([FRAME, KEEP_FRAME, KEEP_FRAME, "488d75f8"], "- - ALL STORES -"),
-    "push de memória": (["ff37", "ff37", RET], "+ + -"),
-    "push da pilha entregue": (["4889e0", "ff742408", "ff742408"], "- + +"),
+    "push de memória": (["ff37", "ff37", RET], "* +~ -"),
+    "push da pilha entregue": (["4889e0", "ff742408", "ff742408"], "- * +~"),
     "constante": (["488b05f0ffffff", LOAD], "- +"),  # mov rax, [rip to 0xff7]
     "gravar, ler e gravar": ([STORE, LOAD, STORE, RET], "ALL - ALL -"),  # the barrier of the stores does for the load
     "ler e gravar": ([MFENCE, LOAD, STORE, RET], "- + - -"),
@@ -43,9 +46,9 @@ checks = {
     "chamar por um ponteiro": (["ff17", RET], "+ -"),
     "mfence": ([STORE, MFENCE, STORE], "ALL - -"),
     "somar na memória": ([ADD, ADD, RET], "ALL ALL+ -"),
-    "lock": ([LOAD, "f0480107", STORE], "+ - -"),
-    "ler num caminho só": ([MFENCE, "7403", LOAD, LOAD], "- - + +"),
-    "esperar num caminho só": ([LOAD, "7403", MFENCE, LOAD], "+ - - +"),
+    "lock": ([LOAD, "f0480107", STORE], "* ~ -"),
+    "ler num caminho só": ([MFENCE, "7403", LOAD, LOAD], "- - * +~"),
+    "esperar num caminho só": ([LOAD, "7403", MFENCE, LOAD], "* - - +~"),
     "ler num caminho e gravar no outro": ([MFENCE, "7405", LOAD, "eb03", STORE, STORE], "- - - - - ALL"),
     "ler num laço": ([LOAD, "75fb", RET], "+ - -"),
     "copiar um byte": (["a4", "a4", RET], "ALL ALL LOADS"),  # movsb
@@ -59,8 +62,15 @@ checks = {
     "ver o aviso e ler dados": ([MFENCE, LOAD, WIDE_LOAD, RET], "- + - -"),
     "ver o aviso e gravar dados": ([MFENCE, STORE, LOAD, WIDE_STORE], "- - + -"),
     "dados, aviso depois da chamada": ([MFENCE, CALL, STORE, RET], "- - ALL -"),
-    "converter um inteiro": (["f30f2c07", LOAD], "+ +"),  # cvttss2si eax, [rdi]: the result is an ordinary one
+    "converter um inteiro": (["f30f2c07", LOAD], "* +~"),  # cvttss2si eax, [rdi]: the result is an ordinary one
     "xchg com dados antes": ([MFENCE, WIDE_LOAD, "488707", STORE], "- - - -"),
+    # The rest waits by its addresses, up to one more ordinary load or a barrier
+    "corrente": ([LOAD, LOAD, LOAD, RET], "* *~ +~ -"),
+    "corrente por dados": ([LOAD, WIDE_LOAD, WIDE_STORE, LOAD, RET], "* ~ ~ +~ -"),
+    "corrente até a barreira": ([LOAD, LOAD, STORE, WIDE_LOAD, RET], "* ~ ALL - -"),
+    "corrente e volta": ([LOAD, "7401", RET, LOAD, RET], "+ - - + -"),  # one of the two ways ends the function first
+    "corrente e bloco": ([LOAD, "f3a4", LOAD, RET], "+ - + -"),  # REP MOVS has no address to add it to
+    "corrente e chamada": ([LOAD, LOAD, CALL, LOAD, RET], "* +~ - + -"),
     # Of the stack, only what is below every address given away is private
     "abaixo do que entregou": (["4883ec48", KEEP, "488d7c2410", KEEP, TAKE, "4883c448", RET], "- - - - - - -"),
     "acima do que entregou": (["4883ec48", "488d3c24", KEEP, KEEP], "- - ALL STORES"),

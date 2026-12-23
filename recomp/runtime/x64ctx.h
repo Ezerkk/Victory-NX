@@ -81,7 +81,11 @@ typedef uint64_t __attribute__((may_alias, aligned(1))) x64_u64;
 void x64_order_watch(int loads, int stores);
 void x64_order_data(int on); /* are the next accesses of data? */
 void x64_order_loaded(void); /* the last load is one that the rest waits for; the ones before it are not */
+void x64_order_chained(void); /* the last load is one that the rest waits for if it takes `chain` */
+void x64_order_takes(int on); /* do the next accesses take it? */
 #define X64_DATA(on) x64_order_data(on)
+#define X64_TAKES(on) x64_order_takes(on)
+#define X64_IN_CHAIN() x64_order_chained()
 #define X64_LOADED() x64_order_loaded()
 #define X64_ORDER_LOADS() x64_order_watch(1, 0)
 #define X64_ORDER_STORES() x64_order_watch(0, 1)
@@ -102,6 +106,8 @@ void x64_order_loaded(void); /* the last load is one that the rest waits for; th
 
 #ifndef X64_DATA
 #define X64_DATA(on) (void)0
+#define X64_TAKES(on) (void)0
+#define X64_IN_CHAIN() X64_ORDER_LOADS()
 #define X64_LOADED() X64_ORDER_LOADS()
 #endif
 
@@ -129,6 +135,30 @@ X64_LOAD(16)
 X64_LOAD(32)
 X64_LOAD(64)
 #undef X64_LOAD
+
+/* A load that leaves a 0 made of what it loaded, for the addresses of the next ones: ARM does not start them before it.
+ * The compiler may not see that it is a 0. Cheaper than x64_load, any address will do, and the rest of the code goes on. */
+#if defined(__aarch64__) && !defined(X64_UNORDERED)
+#define X64_CHAIN(bits, load) \
+    static inline uint##bits##_t x64_chain##bits(uint64_t *chain, uint64_t address) { \
+        uint64_t value; \
+        __asm__ volatile(load "\n\teor %1, %0, %0" : "=&r"(value), "=r"(*chain) : "m"(X64_M##bits(address))); \
+        return (uint##bits##_t)value; \
+    }
+#else
+#define X64_CHAIN(bits, load) \
+    static inline uint##bits##_t x64_chain##bits(uint64_t *chain, uint64_t address) { \
+        const uint##bits##_t value = X64_M##bits(address); \
+        (void)chain; \
+        X64_IN_CHAIN(); \
+        return value; \
+    }
+#endif
+X64_CHAIN(8, "ldrb %w0, %2")
+X64_CHAIN(16, "ldrh %w0, %2")
+X64_CHAIN(32, "ldr %w0, %2")
+X64_CHAIN(64, "ldr %0, %2")
+#undef X64_CHAIN
 
 /* The PS4 starts every thread with this: denormals count as zero and are never produced */
 enum { X64_MXCSR_PS4 = 0x9fc0 };

@@ -19,6 +19,7 @@ import simd
 from instructions import FLAGS, HANDLERS, IMMEDIATES, STOPS, Translator, shift, rotate, rotate_carry, double_shift, string
 
 FLOW = FlowControl
+CHAIN = re.compile(r"\bchain\b")
 GOTO = re.compile(r"goto L_([0-9a-f]+);")
 CONTINUES = {FLOW.NEXT, FLOW.CONDITIONAL_BRANCH, FLOW.CALL, FLOW.INDIRECT_CALL, FLOW.INTERRUPT}
 CALLS = {FLOW.CALL, FLOW.INDIRECT_CALL}
@@ -267,14 +268,22 @@ class Program:
         following = successors(code, t.jump_tables)
         live = live_flags(code, following)
         plan = order.plan(code, following, self.image.constant, start)
-        self.barriers.update(barrier for barrier, _ in plan if barrier)
-        self.barriers["leituras ordenadas"] += sum(how == order.ITSELF for _, how in plan)
+        self.barriers.update(barrier for barrier, _, _ in plan if barrier)
+        self.barriers["leituras ordenadas"] += sum(how == order.ITSELF for _, how, _ in plan)
+        self.barriers["leituras encadeadas"] += sum(how == order.CHAINED for _, how, _ in plan)
         bodies, index = [], {ins.ip: k for k, ins in enumerate(code)}
         for k, ins in enumerate(code):
+            barrier, how, takes = plan[k]
+            t.takes_chain = takes
             body = t.translate(ins, live[k])
-            barrier, how = plan[k]
+            t.takes_chain = False
+            if takes and not CHAIN.search("\n".join(body)):  # not expected: order.py saw an address there
+                barrier = {None: order.LOAD, order.STORE: order.ALL}[barrier]
+                self.barriers["sem endereço para encadear"] += 1
             if how:
                 body = order.order_load(body, how)
+            if takes:
+                body = ["X64_TAKES(1);", *body, "X64_TAKES(0);"]  # for tests/recomp/order_watch.c, as the next one
             if order.is_data(ins):
                 body = ["X64_DATA(1);", *body, "X64_DATA(0);"]  # for tests/recomp/order_watch.c
             if barrier:

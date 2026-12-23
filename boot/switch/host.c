@@ -21,9 +21,10 @@ void host_forget(void *start, size_t size) {
 
 size_t host_used(void) { return demand_stats().committed; }
 
-/* Without this, all the threads stay in one core. Who is ready goes to any free core that its mask allows. Up to 0x3a a
- * thread passes ahead of the others, which take turns: that is only for the ones that sleep most of the time (sound and
- * files, which the PS4 also puts first) and for this folder's own. */
+/* Without this, all the threads stay in one core. Who is ready goes to any free core that its mask allows. First the
+ * ones that sleep most of the time: sound and files, which the PS4 also puts first, and this folder's own. The rest take
+ * turns after them, except the busy ones, which profile_report puts between the two. In the fights of the game that left
+ * the first thread 2 ms by frame ready and without a core; with the busy ones among the rest, 5 (23/12/2026). */
 uint64_t host_thread(int priority, const char *name) {
     static uint32_t count;
     u64 cores = 0;
@@ -33,7 +34,7 @@ uint64_t host_thread(int priority, const char *name) {
         while (!(cores >> core & 1)) core = (core + 1) % 64;
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, (u32)cores);
     }
-    svcSetThreadPriority(CUR_THREAD_HANDLE, priority <= 500 ? 0x3a : 0x3b);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, priority <= 500 ? 0x39 : 0x3b);
     profile_thread(threadGetCurHandle(), name);
     return threadGetCurHandle();
 }

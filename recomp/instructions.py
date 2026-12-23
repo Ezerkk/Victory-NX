@@ -59,6 +59,7 @@ class Translator:
         self.prefix = ""          # of the names of the C functions
         self.jump_tables = {}     # address of an indirect jump: its targets
         self.live = set(FLAGS)    # flags that someone reads after this instruction
+        self.takes_chain = False  # does the address of this instruction?
         self.missing = {}         # mnemonic: how many were not translated
         self.missing_at = []      # and where: (address, mnemonic)
 
@@ -90,6 +91,10 @@ class Translator:
         return f"{name} = ({name} & ~{(1 << bits) - 1:#x}ull) | (uint{bits}_t)({value});"
 
     def address(self, ins):
+        """With `chain`, a 0 that makes ARM wait for the loads before (order.py), if this instruction takes it."""
+        return self.plain_address(ins) + (" + chain" if self.takes_chain else "")
+
+    def plain_address(self, ins):
         if ins.is_ip_rel_memory_operand:
             return f"ctx->image_base + {ins.ip_rel_memory_address - self.base:#x}ull"
         parts = []

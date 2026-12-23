@@ -11,6 +11,10 @@ the ordinary loads before it, and only an ordinary store waits for it.
 What has a barrier since the last access needs no other. A load of up to 8 bytes can do without: there is a kind of
 load that all the rest waits for, cheaper than a barrier. It is used unless what comes next is always a store that has
 to wait for other stores anyway, since that barrier takes care of the loads at no cost.
+Cheaper still: ARM does not start an access before the loads that its address comes from. So a load may leave a 0 made of
+what it loaded, in the variable `chain`, and the accesses after it add that to their addresses, until one more ordinary load
+or a barrier. The ones after that load wait for it, and so for all the ones before. It takes that nothing on the way ends
+the function or goes to another, and that every access up to there has an address to add it to.
 Functions agree on this: when one calls, returns or jumps to another, its ordinary loads are done; its stores and its
 loads of data may not be. Two kinds of access are of no interest to other threads:
   * the stack below every address of it that the function gives away, and what PUSH, POP and CALL do to the stack;
@@ -29,9 +33,9 @@ WRITES = {OpAccess.WRITE, OpAccess.COND_WRITE, OpAccess.READ_WRITE, OpAccess.REA
 IMPLICIT = {M.PUSH, M.POP, M.CALL, M.RET, M.LEAVE, M.PUSHFQ, M.POPFQ}
 FENCES = {M.MFENCE, M.LFENCE, M.SFENCE}
 LOAD, STORE, ALL = "LOADS", "STORES", "ALL"
-SIMPLE, STORED, DATA = 1, 2, 4  # what may be waiting: ordinary loads, stores of any kind, loads of data
+SIMPLE, STORED, DATA, CHAIN = 1, 2, 4, 8  # what may be waiting: ordinary loads, stores of any kind, loads of data, loads that are in `chain`
 BLOCKS = {M.MOVSB, M.MOVSW, M.MOVSD, M.MOVSQ, M.STOSB, M.STOSW, M.STOSD, M.STOSQ}
-ITSELF, BARRIER = "itself", "barrier"  # how a load makes the rest wait
+ITSELF, BARRIER, CHAINED = "itself", "barrier", "chained"  # how a load makes the rest wait
 FACTORY = InstructionInfoFactory()
 
 
@@ -185,7 +189,8 @@ def small_load(ins):
 
 
 def plan(code, following, constant, start):
-    """For each instruction: (the barrier that goes before it, or None; how its load makes the rest wait, or None).
+    """For each instruction: (the barrier that goes before it, or None; how its load makes the rest wait, or None; does its
+    address take `chain`?).
     `following`: the addresses each one may go to."""
     if not code:
         return []
@@ -200,6 +205,8 @@ def plan(code, following, constant, start):
         rsp = None if stack.private else stack.places[k]
         facts.append((*accesses(ins, stack, rsp, constant), indivisible(ins), ins.mnemonic in FENCES, call, leaves))
     small = [loads and not data[k] and small_load(ins) for k, (ins, (loads, *_)) in enumerate(zip(code, facts))]
+    addressed = [not ins.is_string_instruction and OpKind.MEMORY in [ins.op_kind(i) for i in range(ins.op_count)] for ins in code]
+    chained = [False] * len(code)
     last = [loads and leaves and not atomic for loads, _, atomic, _, _, leaves in facts]  # no one after it to wait
 
     def step(k, before, ordered):
@@ -210,8 +217,12 @@ def plan(code, following, constant, start):
             need |= before & (STORED | DATA)
         done = need & STORED | (SIMPLE | DATA if need & (SIMPLE | DATA) else 0)  # a barrier does not choose the loads
         waiting = before & ~done | (STORED if stores else 0)
+        if done & SIMPLE or loads and not data[k]:  # what waits for this load waits for the ones that it waited for
+            waiting &= ~CHAIN
         if loads and not ordered:
             waiting |= DATA if data[k] else SIMPLE
+        if chained[k]:
+            waiting |= CHAIN
         return need, 0 if atomic or fence else STORED | DATA if call else waiting
 
     def barrier(need):
@@ -245,28 +256,52 @@ def plan(code, following, constant, start):
             if now != free[k]:
                 free[k], changed = now, True
     ordered = [last[k] or small[k] and not all(free[target] for target in after[k]) for k in range(len(code))]
+    # And which ones may be in `chain`: is it all right that some are, when this instruction starts?
+    fine, changed = [True] * len(code), True
+    while changed:
+        changed = False
+        for k in range(len(code) - 1, -1, -1):
+            loads, stores, atomic, fence, _, leaves = facts[k]
+            if loads or stores:
+                now = addressed[k] and (atomic or loads and not data[k] or not leaves and all(fine[target] for target in after[k]))
+            else:
+                now = not leaves and (fence or all(fine[target] for target in after[k]))
+            if now != fine[k]:
+                fine[k], changed = now, True
+    chained = [ordered[k] and small[k] and not last[k] and all(fine[target] for target in after[k]) for k in range(len(code))]
     state = states(ordered)
+
+    def takes(k):
+        loads, stores, *_ = facts[k]
+        need = step(k, state[k], ordered[k])[0]
+        return bool((loads or stores) and state[k] & CHAIN and not need & (SIMPLE | DATA))
+
     return [(barrier(step(k, state[k], ordered[k])[0]),
-             (ITSELF if small[k] else BARRIER) if ordered[k] else None) for k in range(len(code))]
+             (CHAINED if chained[k] else ITSELF if small[k] else BARRIER) if ordered[k] else None, takes(k)) for k in range(len(code))]
 
 
 MEMORY = re.compile(r"X64_M(8|16|32|64)\(")
+
+
+def closing(text, end):
+    """The end of the parenthesis that was opened just before."""
+    depth = 1
+    while depth:
+        depth += {"(": 1, ")": -1}.get(text[end], 0)
+        end += 1
+    return end
 
 
 def order_load(body, how=ITSELF):
     """The lines of an instruction, with its loads changed to the ones that the rest waits for."""
     if how == BARRIER:
         return body + ["X64_ORDER_LOADS();"]
-    text, out, at, found = "\n".join(body), [], 0, False
-    for match in MEMORY.finditer(text):
-        end, depth = match.end(), 1
-        while depth:
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
-            end += 1
-        if not re.match(r" = ", text[end:]):
-            out += [text[at:match.start()], f"x64_load{match[1]}("]
-            at, found = match.end(), True
+    text, out, at = "\n".join(body), [], 0
+    loads = [match for match in MEMORY.finditer(text) if not text[closing(text, match.end()):].startswith(" = ")]
+    alone = how == CHAINED and len(loads) == 1 and not re.search(r"\bx[hv]_load\(", text)  # or as any other
+    for match in loads:
+        out += [text[at:match.start()], f"x64_chain{match[1]}(&chain, " if alone else f"x64_load{match[1]}("]
+        at = match.end()
     text = "".join(out) + text[at:]
     text, vectors = re.subn(r"\b(x[hv]_load)\(", r"\1_ordered(", text)
-    found |= vectors > 0
-    return (text if found else text + "\nX64_ORDER_LOADS();").split("\n")
+    return (text if loads or vectors else text + "\nX64_ORDER_LOADS();").split("\n")

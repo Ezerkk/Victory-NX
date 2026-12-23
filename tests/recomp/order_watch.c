@@ -10,10 +10,12 @@
 static _Alignas(64) uint8_t output[PROGRAM_OUTPUT];
 static uint8_t *image;
 static const void *waiting_load; /* a load with no barrier after it yet */
+static const void *waiting_chain; /* a load that only the ones that take `chain` wait for */
+static int takes; /* do the next accesses? */
 static const void *waiting_data; /* the same, of data */
 static const void *waiting_store; /* of either kind */
 static int data; /* the next accesses are of data: what is data is order.py's own decision too */
-static long checked;
+static long checked, in_chain;
 static int bad, number;
 
 void x64_trap(X64Ctx *ctx, uint64_t address, const char *what) {
@@ -42,8 +44,9 @@ static void load(const void *address) {
     if (!seen_by_others(address)) return;
     ++checked;
     if (waiting_load) problem("leitura depois de leitura", waiting_load, address);
+    if (waiting_chain && !takes) problem("leitura fora da corrente", waiting_chain, address);
     if (data) waiting_data = address;
-    else waiting_load = address;
+    else waiting_load = address, waiting_chain = NULL; /* who waits for this one waits for that one too */
 }
 
 static void store(const void *address) {
@@ -51,17 +54,24 @@ static void store(const void *address) {
     ++checked;
     /* To the same address it is always in order: ADD [m], r */
     if (waiting_load && waiting_load != address) problem("gravacao depois de leitura", waiting_load, address);
+    if (waiting_chain && waiting_chain != address && !takes) problem("gravacao fora da corrente", waiting_chain, address);
     if (!data && waiting_data) problem("gravacao depois de leitura de dados", waiting_data, address);
     if (!data && waiting_store) problem("gravacao depois de gravacao", waiting_store, address);
     waiting_store = address;
 }
 
 void x64_order_watch(int loads, int stores) {
-    if (loads) waiting_load = waiting_data = NULL;
+    if (loads) waiting_load = waiting_chain = waiting_data = NULL;
     if (stores) waiting_store = NULL;
 }
 void x64_order_data(int on) { data = on; }
-void x64_order_loaded(void) { waiting_load = NULL; }
+void x64_order_loaded(void) { waiting_load = NULL; takes = 0; }
+void x64_order_chained(void) {
+    in_chain += waiting_load != NULL;
+    waiting_chain = waiting_load;
+    waiting_load = NULL;
+}
+void x64_order_takes(int on) { takes = on; }
 
 /* What the instrumented code calls */
 void __tsan_init(void) {}
@@ -77,6 +87,7 @@ void *__tsan_memset(void *to, int value, size_t size) { store(to); return memset
 /* Atomic ones: the store waits for the earlier ones by itself, the load does not */
 static void atomic(const void *address) {
     if (seen_by_others(address) && waiting_load) problem("atomica depois de leitura", waiting_load, address);
+    if (seen_by_others(address) && waiting_chain && !takes) problem("atomica fora da corrente", waiting_chain, address);
 }
 #define ATOMIC(bits, type) \
     type __tsan_atomic##bits##_exchange(volatile type *p, type v, int order) { (void)order; atomic((void *)p); return __atomic_exchange_n(p, v, 5); } \
@@ -88,7 +99,7 @@ static void atomic(const void *address) {
         (void)order; (void)failed; atomic((void *)p); __atomic_compare_exchange_n(p, &old, v, 0, 5, 5); return old; \
     }
 ATOMIC(8, uint8_t) ATOMIC(16, uint16_t) ATOMIC(32, uint32_t) ATOMIC(64, uint64_t)
-void __tsan_atomic_thread_fence(int order) { (void)order; waiting_load = waiting_data = waiting_store = NULL; }
+void __tsan_atomic_thread_fence(int order) { (void)order; waiting_load = waiting_chain = waiting_data = waiting_store = NULL; }
 
 int main(void) {
     image = malloc(recomp_image_size() + 4096);
@@ -101,10 +112,11 @@ int main(void) {
         ++done;
         for (int round = 0; round < PROGRAM_ROUNDS; ++round) {
             recomp_load(image);
-            waiting_load = waiting_data = waiting_store = NULL;
+            waiting_load = waiting_chain = waiting_data = waiting_store = NULL;
+            takes = 0;
             recomp_run_program(image, number, round, output);
         }
     }
-    printf("ordem: %ld acessos de %d programas, %d fora de ordem\n", checked, done, bad);
-    return bad != 0 || checked == 0;
+    printf("ordem: %ld acessos de %d programas, %ld leituras encadeadas, %d fora de ordem\n", checked, done, in_chain, bad);
+    return bad != 0 || checked == 0 || in_chain == 0;
 }

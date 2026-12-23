@@ -355,7 +355,7 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
 
 static void *run_queue(void *argument) {
     Queue *const q = current = argument;
-    host_thread(0, "placa de vídeo");
+    host_thread(700, "placa de vídeo"); /* as one of the program: it does not sleep most of the time */
     pthread_mutex_lock(&lock);
     for (;;) {
         const uint64_t since = now_ns();
