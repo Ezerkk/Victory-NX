@@ -7,6 +7,6 @@ boot_sources=(boot/boot.c boot/guest_thread.c boot/guest_memory.c boot/{events,v
 core_flags=(-include boot/core.h -I"$core/src" -I"$core" -Wno-unused-parameter -Wno-unused-function)
 boot_flags=(-Irecomp/runtime -I"$core/src" -I"$core")
 # For the Switch, after the ones of switch/flags.sh. The core's warnings are about another system.
-switch_sources=(boot/sync.c boot/switch/core_switch.c boot/switch/host.c boot/switch/profile.c)
+switch_sources=(boot/sync.c boot/switch/core_switch.c boot/switch/host.c boot/switch/profile.c boot/switch/speed.c)
 switch_flags=(-Dsigjmp_buf=jmp_buf -Wno-attributes)
 switch_core_flags=("${core_flags[@]}" "${switch_flags[@]}" -Iboot/switch -w -Werror=implicit-function-declaration -Werror=int-conversion)

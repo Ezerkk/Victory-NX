@@ -8,6 +8,7 @@
 #include "../../switch/exception.h"
 #include "../../switch/page.h"
 #include "profile.h"
+#include "speed.h"
 #include <malloc.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -187,6 +188,7 @@ int main(void) {
     Framebuffer screen;
     open_screen(&screen);
     exception_handler = catch_crash;
+    speed_start();
     profile_start(&GAME_IMAGE);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -218,6 +220,7 @@ int main(void) {
         if (!told) told = now;
         if (now - told > 15000000000 && !atomic_load(&stopped)) {
             boot_progress();
+            speed_report();
             profile_report(drawing_frames(), FOLDER "/perfil.txt");
             told = now;
         }
@@ -247,6 +250,7 @@ int main(void) {
         framebufferEnd(&screen);
     }
     save_output();
+    speed_end();
     host_sound_stop();
     if (image) drawing_window(NULL);
     else framebufferClose(&screen);
