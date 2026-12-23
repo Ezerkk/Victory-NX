@@ -137,8 +137,12 @@ X64_LOAD(64)
 #undef X64_LOAD
 
 /* A load that leaves a 0 made of what it loaded, for the addresses of the next ones: ARM does not start them before it.
- * The compiler may not see that it is a 0. Cheaper than x64_load, any address will do, and the rest of the code goes on. */
-#if defined(__aarch64__) && !defined(X64_UNORDERED)
+ * The compiler may not see that it is a 0. Cheaper than x64_load, any address will do, and the rest of the code goes on.
+ * X64_LDAR uses x64_load in its place, to compare: what goes wrong in only one of the two comes from here. */
+#if defined(__aarch64__) && defined(X64_LDAR)
+#define X64_CHAIN(bits, load) \
+    static inline uint##bits##_t x64_chain##bits(uint64_t *chain, uint64_t address) { (void)chain; return x64_load##bits(address); }
+#elif defined(__aarch64__) && !defined(X64_UNORDERED)
 #define X64_CHAIN(bits, load) \
     static inline uint##bits##_t x64_chain##bits(uint64_t *chain, uint64_t address) { \
         uint64_t value; \

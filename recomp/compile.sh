@@ -4,6 +4,7 @@
 #
 # compile.sh FOLDER NAME      NAME: the one given to recomp.py with --name
 #
+# LDAR=1 orders every load by itself, without the chains of recomp/order.py: slower, to compare.
 # The objects stay in FOLDER/obj: running it again only compiles what changed. JOBS says how many at the same time.
 # It only shows file names, numbers and what the compiler says, without lines of the code.
 set -euo pipefail
@@ -20,6 +21,7 @@ TMP=$(cygpath -m "$PWD/$objects" 2>/dev/null || echo "$PWD/$objects"); export TM
 
 # No debug information: for a whole game it would be several times larger than the code
 options=("${flags[@]/#-g/-g0}" "${translated[@]}" "${generated[@]}" -fno-diagnostics-show-caret -I"$folder")
+[[ -z ${LDAR:-} ]] || options+=(-DX64_LDAR)
 printf '%s\n' "${options[@]}" > "$objects/options.new"
 cmp -s "$objects/options.new" "$objects/options" || cp "$objects/options.new" "$objects/options"
 

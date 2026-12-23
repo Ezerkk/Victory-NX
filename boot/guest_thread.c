@@ -345,6 +345,7 @@ static ABI int32_t thread_yield(void) { sched_yield(); return 0; }
 static ABI int32_t thread_set_priority(Thread *handle, int value) {
     Thread *t = find(handle);
     if (!t) return ERROR(NOT_FOUND);
+    if (t->attributes.priority != value) printf("thread '%s': prioridade %d passa a %d (só anotada)\n", t->name, t->attributes.priority, value);
     t->attributes.priority = value;
     return 0;
 }

@@ -7,6 +7,7 @@ folder=$1 name=$2
 DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 source switch/flags.sh
 version=$(git describe --always --dirty 2>/dev/null || echo dev)
+[[ -z ${LDAR:-} ]] || version+="-ldar" # recomp/compile.sh
 source boot/sources.sh
 bash recomp/compile.sh "$folder" "$name"
 bash shaders/build.sh switch

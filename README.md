@@ -78,7 +78,7 @@ pip install -r recomp/requirements.txt
 bash tests/recomp/build.sh
 ```
 
-`recomp/compile.sh PASTA NOME` compila para o Switch o que o tradutor escreveu e diz o que ainda falta para ligar. Rodar de novo só compila o que mudou.
+`recomp/compile.sh PASTA NOME` compila para o Switch o que o tradutor escreveu e diz o que ainda falta para ligar. Rodar de novo só compila o que mudou. Com `LDAR=1`, também em `boot/build.sh`, as leituras não são encadeadas: fica mais lento e serve para comparar.
 
 Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando chama outra função ou termina ([recomp/registers.py](recomp/registers.py)).
 
