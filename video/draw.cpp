@@ -52,7 +52,10 @@ DkQueue queue;
 DkCmdBuf cmd;
 DkSwapchain swapchain;
 DkMemBlock swap_memory, code_memory, table_memory, constant_memory;
-DkImage swap_images[2];
+/* With two, one on the screen and one in line, who draws could only go on after the video card ended the frame before and the
+ * screen changed */
+constexpr uint32_t ScreenImages = 3;
+DkImage swap_images[ScreenImages];
 uint32_t code_used;
 VideoStats stats;
 
@@ -147,7 +150,7 @@ void Spent(int part) { // since the last time
     marked = now;
 }
 
-bool tiles; // this frame is drawn in tiles: see Trial
+bool tiles; // what is asked now is drawn in tiles: see Trial
 void Barrier(DkBarrier mode, uint32_t invalidate) { // the video card waits for what came before
     if (tiles && mode != DkBarrier_None) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
     if (mode == DkBarrier_Full) ++stats.full_barriers;
@@ -167,7 +170,7 @@ struct Slot {
     std::vector<Back> backs;         // surfaces that go to the program's memory when all is drawn
     DkMemBlock clocks;               // of the video card, 16 bytes each: the time is in the last 8
     std::vector<uint8_t> kinds;      // what was done before each clock
-    bool tiles = false;
+    uint32_t tiled = 0; // which kinds, a bit each
     uint64_t draws = 0;
 };
 constexpr uint32_t Clocks = 1020;    // and then the counters of pixels and corners, at the start and at the end
@@ -177,22 +180,27 @@ uint64_t frame = 1;
 int segment = VIDEO_COPY;
 uint64_t bound_now; // which surfaces the draws are being made on, or 0
 /* Drawing in tiles: the video card keeps what was asked for a while, and does it by pieces of the surface that fit in its
- * cache. deko3d leaves that off, and what is faster depends on the program. So, when there are many draws, some frames are made
- * in each way, in turns, and from then on all of them in the one that took less. */
+ * cache. deko3d leaves that off, and what is faster depends on the work. So, in the frames with many draws, each kind of
+ * drawing is made in both ways, in turns, and from then on in the one that took less. */
+int tiles_asked = -1; // by video_tiles
 struct Trial {
-    enum { Many = 300, Turn = 16, Enough = 320 };
-    int asked = -1; // by video_tiles
+    enum { Many = 300, Turn = 16, Enough = 320, Drawn = VIDEO_SMALL + 1 };
     bool over = false, better = false;
-    uint64_t frames = 0;
-    bool Next() const { return asked >= 0 ? asked : over ? better : frames / Turn % 2; }
-    void Took(bool in_tiles, uint64_t time) {
-        if (over || asked >= 0) return;
-        stats.trial_time[in_tiles] += time;
-        ++stats.trial_frames[in_tiles];
-        over = ++frames >= 2 * Enough;
-        better = double(stats.trial_time[1]) / double(std::max<uint64_t>(stats.trial_frames[1], 1)) < .98 * double(stats.trial_time[0]) / double(std::max<uint64_t>(stats.trial_frames[0], 1));
+    bool Next() const { return tiles_asked >= 0 ? tiles_asked : over ? better : frame / Turn % 2; }
+    void Took(int kind, bool in_tiles, uint64_t time) {
+        if (over || tiles_asked >= 0 || !time) return;
+        uint64_t *const times = stats.trial_time[kind], *const frames = stats.trial_frames[kind];
+        times[in_tiles] += time;
+        over = ++frames[in_tiles] >= Enough && frames[!in_tiles] >= Enough;
+        if (over) better = double(times[1]) / double(frames[1]) < .98 * double(times[0]) / double(frames[0]);
     }
-} trial;
+} trials[Trial::Drawn];
+void Tiled(bool on) {
+    if (on == tiles) return;
+    if (tiles) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
+    dkCmdBufTiledCacheOp(cmd, on ? DkTiledCacheOp_Enable : DkTiledCacheOp_Disable);
+    tiles = on;
+}
 void Clock(int kind) { // the work since the last one was of this kind
     Slot& s = slots[slot];
     if (!s.clocks || s.kinds.size() >= Clocks) return;
@@ -201,8 +209,10 @@ void Clock(int kind) { // the work since the last one was of this kind
 }
 void Doing(int kind) {
     if (kind == segment) return;
+    Tiled(false); // its end is still of the one before
     Clock(segment);
     segment = kind;
+    Tiled(slots[slot].tiled >> kind & 1);
 }
 void Counters(const Slot& s, uint32_t at) {
     if (!s.clocks) return;
@@ -212,13 +222,18 @@ void Counters(const Slot& s, uint32_t at) {
 void Measured(Slot& s) { // after the video card is done with it
     if (!s.clocks || s.kinds.size() < 2) return;
     const uint64_t* c = static_cast<const uint64_t*>(dkMemBlockGetCpuAddr(s.clocks));
-    for (size_t i = 1; i < s.kinds.size(); ++i) stats.card[s.kinds[i]] += dkTimestampToNs(c[2 * i + 1] - c[2 * i - 1]);
-    if (s.draws >= Trial::Many) trial.Took(s.tiles, dkTimestampToNs(c[2 * s.kinds.size() - 1] - c[1]));
+    uint64_t took[VIDEO_KINDS] = {};
+    for (size_t i = 1; i < s.kinds.size(); ++i) took[s.kinds[i]] += dkTimestampToNs(c[2 * i + 1] - c[2 * i - 1]);
+    for (int kind = 0; kind < VIDEO_KINDS; ++kind) stats.card[kind] += took[kind];
+    if (s.draws >= Trial::Many) for (int kind = 0; kind < Trial::Drawn; ++kind) trials[kind].Took(kind, s.tiled >> kind & 1, took[kind]);
     stats.fragments += c[2 * (Clocks + 2)] - c[2 * Clocks];
     stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
     ++stats.card_frames;
 }
 std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ring already
+/* Now and then, in two frames in a row: how much of what is copied was the same, in the same place? */
+constexpr uint64_t CompareEvery = 64;
+std::unordered_map<uint64_t, uint64_t> seen;
 std::unordered_map<uint64_t, uint32_t> highest; // of the indices that this frame looked at already
 
 void GiveBack(const Slot::Back& back);
@@ -248,16 +263,19 @@ void Begin() {
     dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
     segment = VIDEO_COPY;
     bound_now = 0;
-    tiles = trial.Next();
-    s.tiles = tiles;
-    stats.tiles = tiles;
-    dkCmdBufTiledCacheOp(cmd, tiles ? DkTiledCacheOp_Enable : DkTiledCacheOp_Disable);
+    tiles = false;
+    dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Disable);
+    s.tiled = 0;
+    for (int kind = 0; kind < Trial::Drawn; ++kind) s.tiled |= uint32_t(trials[kind].Next()) << kind;
+    stats.tiled = s.tiled;
+    if (frame % CompareEvery == 2) seen.clear();
     s.draws = stats.draws;
     Clock(segment);
     Counters(s, 0);
 }
 void End() {
     Slot& s = slots[slot];
+    Tiled(false);
     Clock(segment);
     Counters(s, 2);
     s.draws = stats.draws - s.draws;
@@ -296,11 +314,20 @@ DkGpuAddr Push(const void* data, uint32_t size) {
     }
     return room.gpu;
 }
+uint64_t Sample(uint64_t address, uint64_t span, uint32_t points);
 DkGpuAddr PushShared(uint64_t address, uint32_t size) {
     const uint64_t key = Mix(Mix(0, address), size);
     if (const auto found = shared.find(key); found != shared.end()) return found->second;
     const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     video_reads(address, size);
+    if (frame % CompareEvery < 2) {
+        const uint64_t sum = Sample(address, size, 64);
+        if (frame % CompareEvery) {
+            const auto before = seen.find(key);
+            stats.compared += size;
+            if (before != seen.end() && before->second == sum) stats.repeated += size;
+        } else seen[key] = sum;
+    }
     return shared[key] = at;
 }
 
@@ -1436,11 +1463,11 @@ extern "C" void video_window(void* window) {
         maker.dimensions[1] = ScreenHeight;
         dkImageLayoutInitialize(&layout, &maker);
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout), size = (uint32_t(dkImageLayoutGetSize(&layout)) + alignment - 1) & ~(alignment - 1);
-        swap_memory = Block(size * 2, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
-        DkImage const* both[2];
-        for (uint32_t i = 0; i < 2; ++i) { dkImageInitialize(&swap_images[i], &layout, swap_memory, i * size); both[i] = &swap_images[i]; }
+        swap_memory = Block(size * ScreenImages, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+        DkImage const* all[ScreenImages];
+        for (uint32_t i = 0; i < ScreenImages; ++i) { dkImageInitialize(&swap_images[i], &layout, swap_memory, i * size); all[i] = &swap_images[i]; }
         DkSwapchainMaker swap_maker;
-        dkSwapchainMakerDefaults(&swap_maker, device, window, both, 2);
+        dkSwapchainMakerDefaults(&swap_maker, device, window, all, ScreenImages);
         swapchain = dkSwapchainCreate(&swap_maker);
     }
 }
@@ -1823,10 +1850,7 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;
     const auto found = targets.find(address);
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && !IsDepth(found->second.format);
-    if (std::exchange(tiles, false)) {
-        dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
-        dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Disable);
-    }
+    Tiled(false);
     AskBack();
     if (swapchain) {
         /* The video card starts now: after the image of the screen is asked for, it waits until the screen no longer shows it */
@@ -1871,7 +1895,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 }
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
-extern "C" void video_tiles(int always) { trial.asked = always; }
+extern "C" void video_tiles(int always) { tiles_asked = always; }
 
 extern "C" void video_stop(void) {
     End();

@@ -61,6 +61,9 @@ static void photo_frame(void) { /* with the lock, before each frame is shown */
     if (step == 1) video_photo(atomic_load(&photo), *photo_all ? photo_all : NULL);
     if (step >= 1 && step <= 2) atomic_store(&photo_step, step + 1);
 }
+/* As it was at the end of the last frame: in a heavy scene who draws never leaves its own lock for long enough */
+static pthread_mutex_t ended_lock = PTHREAD_MUTEX_INITIALIZER;
+static VideoStats ended;
 void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) {
     if (!enter()) return;
     photo_frame();
@@ -70,6 +73,9 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
         puts("desenho: primeiro quadro com imagem");
     }
     atomic_fetch_add(&frames, 1);
+    pthread_mutex_lock(&ended_lock);
+    video_stats(&ended);
+    pthread_mutex_unlock(&ended_lock);
     if (last) atomic_store(&photo_step, 4);
     pthread_mutex_unlock(&lock);
 }
@@ -91,11 +97,12 @@ bool drawing_window(void *window) {
     return true;
 }
 void drawing_report(void) {
-    if (state != WORKS || pthread_mutex_trylock(&lock)) return;
+    if (state != WORKS) return;
     static VideoStats before;
     VideoStats s;
-    video_stats(&s);
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&ended_lock);
+    s = ended;
+    pthread_mutex_unlock(&ended_lock);
 #define SINCE(name) (unsigned long long)s.name, (unsigned long long)(s.name - before.name)
     printf("desenho: %llu pedidos (+%llu), %llu feitos (+%llu), %llu deixados (+%llu), %llu limpezas; %llu contas pedidas, %llu feitas (+%llu), %llu desenhos que as usam (+%llu), %llu regravadas; %llu com estêncil (+%llu); %llu quadros com imagem (+%llu), "
            "%llu sem (+%llu)\n", SINCE(draws), SINCE(drawn), SINCE(skipped), (unsigned long long)s.clears, (unsigned long long)s.dispatches, SINCE(computed), SINCE(fed), (unsigned long long)s.rewritten, SINCE(stencil), SINCE(presented),
@@ -105,19 +112,23 @@ void drawing_report(void) {
            s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.returned, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
            s.replaced, (unsigned long long)(s.image_bytes >> 20));
     static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela tela", "espera pela placa"};
+    static const char *const kinds[VIDEO_KINDS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
     const uint64_t frames = s.presented - before.presented;
     if (frames) {
         printf("desenho: ms por quadro:");
         for (int i = 0; i < VIDEO_PARTS; ++i) printf("%s %s %.1f", i ? "," : "", parts[i], (double)armTicksToNs(s.time[i] - before.time[i]) / 1e6 / (double)frames);
-        printf("; %.1f MiB copiados por quadro\n", (double)(s.copied - before.copied) / 1048576 / (double)frames);
-        printf("desenho: por quadro: %.1f barreiras completas, %.1f parciais, %.1f trocas de superfície; em blocos: %s", (double)(s.full_barriers - before.full_barriers) / (double)frames,
-               (double)(s.barriers - before.barriers) / (double)frames, (double)(s.binds - before.binds) / (double)frames, s.tiles ? "sim" : "não");
-        for (int i = 0; i < 2; ++i) if (s.trial_frames[i]) printf(", %.2f ms %s em %llu quadros", (double)s.trial_time[i] / 1e6 / (double)s.trial_frames[i], i ? "com" : "sem", (unsigned long long)s.trial_frames[i]);
+        printf("; %.1f MiB copiados por quadro", (double)(s.copied - before.copied) / 1048576 / (double)frames);
+        if (s.compared != before.compared) printf(", %.0f%% iguais aos do quadro anterior", 100 * (double)(s.repeated - before.repeated) / (double)(s.compared - before.compared));
+        printf("\ndesenho: por quadro: %.1f barreiras completas, %.1f parciais, %.1f trocas de superfície; em blocos:", (double)(s.full_barriers - before.full_barriers) / (double)frames,
+               (double)(s.barriers - before.barriers) / (double)frames, (double)(s.binds - before.binds) / (double)frames);
+        for (int i = 0; i <= VIDEO_SMALL; ++i) {
+            printf("%s %s %s", i ? ";" : "", kinds[i], s.tiled >> i & 1 ? "sim" : "não");
+            for (int k = 0; k < 2; ++k) if (s.trial_frames[i][k]) printf(", %.2f ms %s em %llu", (double)s.trial_time[i][k] / 1e6 / (double)s.trial_frames[i][k], k ? "com" : "sem", (unsigned long long)s.trial_frames[i][k]);
+        }
         printf("\n");
     }
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {
-        static const char *const kinds[VIDEO_KINDS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
         double total = 0;
         printf("desenho: ms da placa por quadro:");
         for (int i = 0; i < VIDEO_KINDS; ++i) {
