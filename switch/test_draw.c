@@ -24,7 +24,7 @@ static char problem[160], said[160], problems[900];
 static jmp_buf failed;
 static double milliseconds[2];
 static unsigned compiled[2];
-static double measured[2][2]; /* ms of the video card by frame, of a scene and of a shadow; without tiles and in tiles */
+static double measured[3][2]; /* ms of the video card by frame, of a scene, of a shadow and of one with half the size; without tiles and in tiles */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
     va_list arguments;
@@ -172,6 +172,46 @@ static void test_depth(void) {
         look(THIRD); /* the corners may only change after the frame that uses them */
     }
     EACH("profundidade e recorte", x < SIDE / 2 ? red : y < SIDE / 2 ? green : blue);
+}
+/* Only depth, with a shader that gives colors that no one writes: one that leaves points out still does it, and one that
+ * lets all through is not used. Then green goes behind, where nothing is in front. */
+static uint64_t unshaded(void) { VideoStats stats; video_stats(&stats); return stats.unshaded; }
+static void in_front(int pixel, uint32_t surface, uint32_t depth, uint32_t primitive, float z) {
+    begin(pixel, surface, primitive);
+    r[0xa010] = 3;
+    r[0xa012] = r[0xa014] = depth >> 8;
+    r[0xa016] = (SIDE / 8 - 1) | (SIDE / 8 - 1) << 11;
+    r[0xa017] = SIDE * SIDE / 64 - 1;
+    r[0xa200] = 1 << 1 | 1 << 2 | 1 << 4;
+    real(0xa113, 0);
+    real(0xa114, z);
+}
+static void test_only_depth(void) {
+    enum { SEEN = 0xb000000, HIDES = 0xc000000, APART = 0x100000 };
+    for (int plain = 0; plain < 2; ++plain) {
+        const uint32_t surface = SEEN + plain * APART, depth = HIDES + plain * APART;
+        const uint64_t before = unshaded();
+        in_front(plain ? PLAIN : PICTURE, surface, depth, plain ? STRIP : RECTANGLES, 0.25f);
+        r[0xa08e] = 0;
+        if (plain) corners(4, left, red_color);
+        else {
+            for (int i = 0; i < 256; ++i) texel(i % 16, i / 16, memory + TEST_PICTURE + 4 * i);
+            picture_corners(SIDE / 16, SIDE / 16);
+        }
+        draw(plain ? 4 : 3);
+        video_present(surface, SIDE, SIDE, 0);
+        if (unshaded() - before != (uint64_t)plain) fail("só profundidade: %llu shaders tirados, esperado %d", (unsigned long long)(unshaded() - before), plain);
+        in_front(PLAIN, surface, depth, STRIP, 0.5f);
+        corners(4, whole, green_color);
+        draw(4);
+        look(surface);
+        for (int y = 0; y < SIDE; ++y)
+            for (int x = 0; x < SIDE; ++x) {
+                uint8_t color[4];
+                texel(x & 15, y & 15, color);
+                same(plain ? "só profundidade" : "só profundidade, com buracos", x, y, (plain ? x < SIDE / 2 : color[3]) ? nothing : green);
+            }
+    }
 }
 /* A mask in the stencil: the left half is marked without color, and blue only goes where the mark is */
 static void test_stencil(void) {
@@ -425,8 +465,9 @@ static void read_depth(const char *what, uint32_t depth, uint32_t width, uint32_
 static void measure(int tiles) {
     enum { WIDE = 1280, HIGH = 768, BYTES = WIDE * HIGH * 4, PICTURE_AT = 0x8000000, DEPTH_AT = 0x9000000, SHADOW_AT = 0xa000000 };
     video_tiles(tiles);
-    for (int kind = 0; kind < 2; ++kind) {
+    for (int kind = 0; kind < 3; ++kind) {
         VideoStats start, end;
+        video_shadows(kind == 2 ? 2 : 1);
         for (int i = 0; i < 9; ++i) { /* the times of a frame are known two later */
             if (i == 4) video_stats(&start);
             corners(4, whole, green_color);
@@ -438,9 +479,10 @@ static void measure(int tiles) {
         }
         video_stats(&end);
         measured[kind][tiles] = card_time(&start, &end);
-        if (kind) read_depth("ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
+        if (kind) read_depth(kind == 2 ? "ler a profundidade da sombra com metade do tamanho" : "ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
         else read_depth("ler a profundidade da cena", DEPTH_AT, WIDE, WIDE, 720); /* a part of it: copied */
     }
+    video_shadows(1);
     uint32_t *seen = malloc(BYTES);
     const size_t size = seen ? video_read(PICTURE_AT, seen, BYTES) : 0;
     size_t wrong = 0;
@@ -449,7 +491,7 @@ static void measure(int tiles) {
     if (size != BYTES || wrong) fail("superfície grande: %zu bytes, %zu pontos errados; %s", size, wrong, said);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -503,7 +545,7 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("11 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f)", compiled[0],
-              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1]);
+    test_note("12 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f), com metade do tamanho %.2f ms (em blocos %.2f)", compiled[0],
+              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1], measured[2][0], measured[2][1]);
     return 0;
 }

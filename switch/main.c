@@ -18,7 +18,7 @@
 
 #define FOLDER "sdmc:/switch/victory-nx"
 #define MIB(bytes) ((unsigned long long)(bytes) >> 20)
-enum { TEST_SECONDS = 20 };
+enum { TEST_SECONDS = 45 }; /* without an answer, it seems to be stuck; if it comes later, it counts. A slow card takes a while */
 static const uint32_t WHITE = RGB(235, 235, 245), GRAY = RGB(150, 155, 175), GREEN = RGB(110, 230, 130),
                       RED = RGB(255, 100, 100), YELLOW = RGB(255, 210, 90), ORANGE = RGB(255, 150, 60);
 
@@ -65,6 +65,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };
+static double seconds[TESTS]; /* that each one took */
 static int current;         /* only the test thread uses these two */
 static jmp_buf test_failed;
 
@@ -116,7 +117,9 @@ static void *run_tests(void *unused) {
     exception_handler = catch_crash;
     for (current = 0; current < TESTS; ++current) {
         atomic_store(&tests[current].state, RUNNING);
+        const u64 start = armGetSystemTick();
         int bad = setjmp(test_failed) ? 1 : tests[current].run();
+        seconds[current] = (double)armTicksToNs(armGetSystemTick() - start) / 1e9;
         atomic_store(&tests[current].state, bad ? FAILED : PASSED);
     }
     exception_handler = NULL;
@@ -155,7 +158,9 @@ static bool add_tests(bool stuck) {
     for (int i = 0; i < TESTS; ++i) {
         int state = atomic_load(&tests[i].state);
         bool frozen = stuck && state == RUNNING;
-        add(frozen ? RED : colors[state], "  %-8s %s", frozen ? "TRAVOU" : words[state], tests[i].name);
+        char time[24] = "";
+        if (state >= PASSED) snprintf(time, sizeof time, " (%.1f s)", seconds[i]);
+        add(frozen ? RED : colors[state], "  %-8s %s%s", frozen ? "TRAVOU" : words[state], tests[i].name, time);
         if (state >= PASSED && tests[i].message[0]) {
             add(state == FAILED ? RED : GRAY, "    %s", tests[i].message);
             lines[line_count - 1].only_file = state == PASSED;
@@ -225,7 +230,7 @@ int main(void) {
     PadState pad;
     padInitializeDefault(&pad);
     pthread_t thread;
-    bool started = pthread_create(&thread, NULL, run_tests, NULL) == 0, finished = false, stuck = false;
+    bool started = pthread_create(&thread, NULL, run_tests, NULL) == 0, ended = false, stuck = false; /* ended: all the tests */
     const u64 start = armGetSystemTick();
     u64 progress = start;
     int previous = -1;
@@ -234,15 +239,17 @@ int main(void) {
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) & HidNpadButton_Plus) break;
         u64 now = armGetSystemTick();
-        if (!finished) {
+        if (!ended) {
             int state = 0;
             for (int i = 0; i < TESTS; ++i) state = state * 4 + atomic_load(&tests[i].state);
+            const bool changed = state != previous, was_stuck = stuck;
+            if (changed) progress = now;
+            previous = state;
             stuck = !started || armTicksToNs(now - progress) > TEST_SECONDS * 1000000000ull;
-            if (state != previous || stuck) {
-                previous = state;
-                progress = now;
+            if (changed || stuck != was_stuck) {
                 line_count = fixed;
-                finished = add_tests(stuck);
+                const bool finished = add_tests(stuck);
+                ended = finished && !stuck;
                 const bool saved = save(); /* at each step: if a test closes the program, the file says which */
                 if (finished) {
                     add(GRAY, "%s", saved ? "Salvo em " FOLDER "/resultado.txt" : "Não consegui salvar o resultado no cartão SD.");
@@ -255,7 +262,7 @@ int main(void) {
     }
     graphics_stop();
     romfsExit();
-    if (finished && !stuck) pthread_join(thread, NULL);
+    if (ended) pthread_join(thread, NULL);
     else if (!application) svcExitProcess(); /* the loader cannot unload it while a test thread still runs */
     return 0;
 }

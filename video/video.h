@@ -28,6 +28,7 @@ enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
     uint64_t compared, repeated;        /* of those, the ones that were looked at, and the ones that the frame before had */
+    uint64_t shaded[VIDEO_KINDS], unshaded; /* pixels that a shader gave colors to; draws whose shader only gave colors that no one writes */
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
     uint64_t draws, drawn, dispatches, computed, fed, rewritten, stencil, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
     uint64_t trial_time[VIDEO_KINDS][2], trial_frames[VIDEO_KINDS][2]; /* ns of the video card, and frames, without tiles and in tiles */
@@ -53,6 +54,7 @@ void video_photo(uint32_t *pixels, const char *all);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
 void video_stats(VideoStats *out);
 void video_tiles(int always); /* 1: from the next frame on, drawn in tiles. 0: never. -1, as at the start: what takes less */
+void video_shadows(unsigned divide); /* surfaces only of depth, from 2048x2048 up, with this many times fewer pixels in each direction. 1, as at the start: as asked */
 void video_stop(void);
 #ifdef __cplusplus
 }

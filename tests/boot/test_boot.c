@@ -44,6 +44,7 @@ static int test_cores(void) {
 static bool write_file(const char *path, size_t size, bool pattern) {
     FILE *file = fopen(path, "wb");
     if (!file) return false;
+    setvbuf(file, NULL, _IOFBF, 1 << 16); /* in small pieces a slow card takes many seconds */
     for (uint32_t i = 0; i < size; ++i) fputc(pattern ? (uint8_t)(i * 7 + (i >> 8)) : 'a', file);
     return fclose(file) == 0;
 }

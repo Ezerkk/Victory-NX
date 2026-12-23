@@ -17,6 +17,7 @@ uint64_t drawing_frames(void);      /* how many were shown */
 void drawing_written(void);         /* the program's memory changed in the middle of a frame */
 void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720; and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
+void drawing_shadows(void);         /* the other size of the shadows, from now on and in the next times */
 enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
 #else
 static inline void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices) {
