@@ -7,6 +7,7 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/regs.h"
+#include "position.h"
 #include "shaders.h"
 
 namespace Shaders {
@@ -31,6 +32,7 @@ struct Stage {
     std::vector<Image> images;
     std::vector<int> outputs; /* the locations it writes */
     bool uses_base_instance = false;
+    Position position; /* of a vertex shader */
 };
 /* The stage that the registers choose. Throws what it cannot translate. */
 Stage Translate(const AmdGpu::Regs& regs, HwStage stage);

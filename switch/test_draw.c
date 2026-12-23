@@ -24,6 +24,7 @@ static char problem[160], said[160], problems[900];
 static jmp_buf failed;
 static double milliseconds[3];
 static unsigned compiled[3];
+static double measured_fill[2]; /* and to clear 4096x4096 with the draw of a rectangle, 24 times: as any other, and at once */
 static double measured[2][2]; /* ms of the video card by frame, of a scene and of a shadow; without tiles and in tiles */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
@@ -456,6 +457,47 @@ static void test_kept(void) {
         fail("pontos guardados: %llu bytes, %llu mudaram", (unsigned long long)(after.kept_used - before.kept_used), (unsigned long long)(after.kept_changed - before.kept_changed));
 }
 
+/* A rectangle that puts one depth everywhere is a clear; one that leaves something out is not */
+static void fill(uint32_t depth, uint32_t side, float value) {
+    begin(PLAIN, 0, STRIP);
+    r[0xa08e] = r[0xa08f] = r[0xa202] = 0;
+    r[0xa00d] = r[0xa091] = r[0xa095] = side | side << 16;
+    r[0xa010] = 3;
+    r[0xa012] = r[0xa014] = depth >> 8;
+    r[0xa016] = (side / 8 - 1) | (side / 8 - 1) << 11;
+    r[0xa017] = side * side / 64 - 1;
+    r[0xa200] = 1 << 1 | 1 << 2 | 7 << 4;
+    const float half = (float)side / 2, values[6] = {half, half, -half, half, 0, value};
+    memcpy(r + 0xa10f, values, sizeof values);
+}
+static void test_fill(void) {
+    enum { SEEN = 0xd000000, HIDES = 0xe000000, STEPS = 5 };
+    static const float blue_color[4] = {0, 0, 1, 1};
+    /* All of it near: nothing is seen. All far: green. The left half near, as any other draw: red on the right. The right half
+     * near, by the scissors: no blue. And far again: blue there */
+    static const struct { const char *what; float depth; const float *color; const uint8_t *left, *right; } steps[STEPS] = {
+        {"limpeza para perto", 0, red_color, nothing, nothing}, {"limpeza para longe", 1, green_color, green, green}, {"retângulo da metade", 0, red_color, green, red},
+        {"limpeza da metade para perto", 0, blue_color, green, red}, {"limpeza da metade para longe", 1, blue_color, green, blue}};
+    VideoStats before, after;
+    video_stats(&before);
+    for (int step = 0; step < STEPS; ++step) {
+        fill(HIDES, SIDE, steps[step].depth);
+        corners(4, step == 2 ? left : whole, red_color);
+        if (step > 2) r[0xa090] = SIDE / 2 | 1u << 31;
+        draw(4);
+        in_front(PLAIN, SEEN, HIDES, STRIP, 0.5f);
+        r[0xa090] = 0;
+        r[0xa200] = 1 << 1 | 1 << 4; /* what is seen does not hide the next one */
+        corners(4, whole, steps[step].color);
+        draw(4);
+        look(SEEN);
+        EACH(steps[step].what, x < SIDE / 2 ? steps[step].left : steps[step].right);
+    }
+    video_stats(&after);
+    if (after.fills - before.fills != 4 || after.slow_fills - before.slow_fills != 1)
+        fail("limpezas: %llu de uma vez e %llu desenhadas, esperadas 4 e 1; a última por %u", (unsigned long long)(after.fills - before.fills), (unsigned long long)(after.slow_fills - before.slow_fills), after.fill_problem);
+}
+
 /* How long the video card takes with surfaces as large as the ones of a game: 24 layers with depth, each one nearer, on what
  * the screen has, and read at the end; and 24 with depth alone on 4096x4096, as a shadow */
 static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t side_y, int layer) {
@@ -514,6 +556,22 @@ static void measure(int tiles) {
         if (kind) read_depth("ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
         else read_depth("ler a profundidade da cena", DEPTH_AT, WIDE, WIDE, 720); /* a part of it: copied */
     }
+    for (int at_once = 0; at_once < 2 && !tiles; ++at_once) {
+        VideoStats start, end;
+        video_fills(at_once);
+        for (int i = 0; i < 9; ++i) {
+            if (i == 4) video_stats(&start);
+            for (int turn = 0; turn < 24; ++turn) {
+                fill(SHADOW_AT, 4096, (float)(turn & 1));
+                corners(4, whole, green_color);
+                draw(4);
+            }
+            video_present(PICTURE_AT, WIDE, 720, 0);
+        }
+        video_stats(&end);
+        measured_fill[at_once] = card_time(&start, &end) / 24;
+    }
+    video_fills(1);
     uint32_t *seen = malloc(BYTES);
     const size_t size = seen ? video_read(PICTURE_AT, seen, BYTES) : 0;
     size_t wrong = 0;
@@ -522,7 +580,7 @@ static void measure(int tiles) {
     if (size != BYTES || wrong) fail("superfície grande: %zu bytes, %zu pontos errados; %s", size, wrong, said);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -579,7 +637,7 @@ int test_draw(void) {
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
     CHECK_EQ(compiled[2], 0);
-    test_note("13 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f)", compiled[0],
-              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1]);
+    test_note("14 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f); limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f", compiled[0],
+              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1], measured_fill[0], measured_fill[1]);
     return 0;
 }

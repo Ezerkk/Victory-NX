@@ -31,6 +31,7 @@
 #include "corners.h"
 #include "glsl.h"
 #include "indices.h"
+#include "fill.h"
 #include "kept.h"
 #include "outputs.h"
 #include "probe.h"
@@ -174,6 +175,9 @@ struct Slot {
     DkMemBlock clocks;               // of the video card, 16 bytes each: the time is in the last 8
     std::vector<uint8_t> kinds;      // what was done before each clock
     uint32_t tiled = 0; // which kinds, a bit each
+    DkMemBlock weights;              // a clock and the counter of pixels after each draw, in some frames
+    std::vector<VideoHeavy> weighed; // and which draw that was. Without a shader: something else
+    bool weighing = false, apart = false; // apart: the last thing was not a draw
     uint64_t draws = 0;
 };
 constexpr uint32_t Clocks = 1020;    // then the counters of pixels and corners, at the start and at the end; then the pixels at each clock
@@ -242,6 +246,7 @@ void Between() { // two draws
     Afresh();
     Clock(VIDEO_IDLE);
     Tiled(was);
+    slots[slot].apart = true;
     ++stats.pieces;
     Spent(VIDEO_SUBMIT);
 }
@@ -251,6 +256,49 @@ void Doing(int kind) {
     Clock(segment);
     segment = kind;
     Tiled(slots[slot].tiled >> kind & 1);
+}
+/* Which shaders take the time of the video card */
+constexpr uint32_t WeighEvery = 32, MostWeighed = 2000, WeighFrames = 8;
+void Weigh(const VideoHeavy& what) {
+    Slot& s = slots[slot];
+    if (!s.weighing || s.weighed.size() >= MostWeighed) return;
+    const DkGpuAddr at = dkMemBlockGetGpuAddr(s.weights) + 32 * s.weighed.size();
+    dkCmdBufReportCounter(cmd, DkCounter_Timestamp, at);
+    dkCmdBufReportCounter(cmd, DkCounter_FragmentShaderInvocations, at + 16);
+    s.weighed.push_back(what);
+    s.apart = !what.shader;
+}
+std::map<std::pair<uint64_t, uint32_t>, VideoHeavy> weights;
+uint32_t weighed_frames;
+void Weighed(const Slot& s) { // after the video card is done with it
+    const uint64_t* c = static_cast<const uint64_t*>(dkMemBlockGetCpuAddr(s.weights));
+    uint64_t before[2] = {};
+    for (size_t i = 0; i < s.weighed.size(); ++i) {
+        const VideoHeavy& what = s.weighed[i];
+        const uint64_t now[2] = {c[4 * i + 1], c[4 * i + 2]};
+        if (what.shader) {
+            auto [it, is_new] = weights.try_emplace({what.shader, uint32_t(what.kind) << 16 | uint32_t(what.how) << 8 | what.compare}, what);
+            VideoHeavy& all = it->second;
+            if (is_new) all.ms = all.pixels = all.draws = all.corners = 0;
+            all.ms += float(double(dkTimestampToNs(now[0] - before[0])) / 1e6);
+            all.pixels += float(double(now[1] - before[1]) / 1e6);
+            all.draws += 1;
+            all.corners += what.corners;
+        }
+        memcpy(before, now, sizeof now);
+    }
+    if (++weighed_frames < WeighFrames) return;
+    std::vector<VideoHeavy> order;
+    for (const auto& [key, all] : weights) order.push_back(all);
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.ms > b.ms; });
+    order.resize(VIDEO_HEAVIEST);
+    for (int i = 0; i < VIDEO_HEAVIEST; ++i) {
+        VideoHeavy& to = stats.heaviest[i] = order[i];
+        for (float* number : {&to.ms, &to.pixels, &to.draws, &to.corners}) *number /= float(weighed_frames);
+    }
+    ++stats.heavy_turn;
+    weights.clear();
+    weighed_frames = 0;
 }
 void Counters(const Slot& s, uint32_t at) {
     if (!s.clocks) return;
@@ -270,7 +318,8 @@ void Measured(Slot& s) { // after the video card is done with it
         stats.shaded[s.kinds[i]] += pixels[2 * i] - pixels[2 * i - 2];
     }
     for (int kind = 0; kind < VIDEO_KINDS; ++kind) stats.card[kind] += took[kind];
-    if (s.draws >= Trial::Many) for (int kind = 0; kind < Trial::Drawn; ++kind) trials[kind].Took(kind, s.tiled >> kind & 1, took[kind]);
+    if (s.weighing) Weighed(s);
+    else if (s.draws >= Trial::Many) for (int kind = 0; kind < Trial::Drawn; ++kind) trials[kind].Took(kind, s.tiled >> kind & 1, took[kind]);
     stats.fragments += c[2 * (Clocks + 2)] - c[2 * Clocks];
     stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
     ++stats.card_frames;
@@ -289,6 +338,9 @@ void Begin() {
     Spent(VIDEO_WAIT);
     if (s.used) Measured(s);
     s.kinds.clear();
+    s.weighed.clear();
+    s.weighing = s.weights && tiles_asked <= 0 && frame % WeighEvery == 5;
+    s.apart = true;
     for (const auto& back : s.backs) GiveBack(back);
     s.backs.clear();
     s.used = false;
@@ -314,6 +366,7 @@ void Begin() {
     s.tiled = 0;
     for (int kind = 0; kind < Trial::Drawn; ++kind) s.tiled |= uint32_t(trials[kind].Next()) << kind;
     stats.tiled = s.tiled;
+    if (s.weighing) s.tiled = 0; // one draw at a time
     if (frame % CompareEvery == 2) seen.clear();
     s.draws = stats.draws;
     Clock(segment);
@@ -994,6 +1047,8 @@ struct Ready {
     std::vector<Kind> kinds; // of each combined sampler, by its place in stage.textures
     bool only_colors = false;    // Video::OnlyColors
     uint64_t resources = 0;  // what there was in the descriptors when it was translated
+    uint64_t name = 0;       // of its file
+    uint32_t bytes = 0;
     DkShader shader, corners; // corners: the third point of a rectangle gives the fourth
     DkShader probe;           // the copy that notes what it gets: Video::Probe
     bool good = false, has_corners = false;
@@ -1001,9 +1056,10 @@ struct Ready {
 };
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Ready>>> ready;
 
-bool Module(const std::string& glsl, int stage, DkShader& out) {
+bool Module(const std::string& glsl, int stage, DkShader& out, Ready* of = nullptr) {
     char path[512];
-    snprintf(path, sizeof path, "%s/%016llx.dksh", folder.c_str(), (unsigned long long)Mix(Hash(glsl.data(), glsl.size()), VIDEO_SHADERS * 4 + stage));
+    const uint64_t name = Mix(Hash(glsl.data(), glsl.size()), VIDEO_SHADERS * 4 + stage);
+    snprintf(path, sizeof path, "%s/%016llx.dksh", folder.c_str(), (unsigned long long)name);
     size_t size = 0;
     void* module = nullptr;
     if (FILE* file = folder.empty() ? nullptr : fopen(path, "rb")) {
@@ -1026,6 +1082,7 @@ bool Module(const std::string& glsl, int stage, DkShader& out) {
     const uint32_t at = code_used, bytes = (uint32_t(size) + DK_SHADER_CODE_ALIGNMENT - 1) & ~(DK_SHADER_CODE_ALIGNMENT - 1);
     if (at + bytes + DK_SHADER_CODE_UNUSABLE_SIZE > CodeBytes) { free(module); Say("sem lugar para mais shaders"); return false; }
     code_used += bytes;
+    if (of) of->name = name, of->bytes = uint32_t(size);
     memcpy(static_cast<uint8_t*>(dkMemBlockGetCpuAddr(code_memory)) + at, module, size);
     free(module);
     DkShaderMaker maker;
@@ -1130,7 +1187,7 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
                           : has("samplerCube") ? Kind::Cube : Kind::Flat);
     }
     r.only_colors = hw == HwStage::Fragment && Video::OnlyColors(r.stage.glsl);
-    r.good = Module(r.stage.glsl, stage, r.shader);
+    r.good = Module(r.stage.glsl, stage, r.shader, &r);
     if (!r.good) ++stats.bad_shaders;
     ++stats.shaders;
     return r.good ? &r : nullptr;
@@ -1194,15 +1251,14 @@ void SetViewport(const Regs& regs, bool& clamp) {
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
 }
-void SetScissor(const Regs& regs, uint32_t width, uint32_t height) {
+DkScissor ScissorOf(const Regs& regs, uint32_t width, uint32_t height) {
     int left = 0, top = 0, right = int(width), bottom = int(height);
     const auto cut = [&](int l, int t, int r, int b) { if (!(l | t | r | b)) return; left = std::max(left, l); top = std::max(top, t); right = std::min(right, r); bottom = std::min(bottom, b); };
     cut(regs.screen_scissor.top_left_x, regs.screen_scissor.top_left_y, regs.screen_scissor.bottom_right_x, regs.screen_scissor.bottom_right_y);
     cut(int(regs.generic_scissor.top_left_x), int(regs.generic_scissor.top_left_y), int(regs.generic_scissor.bottom_right_x), int(regs.generic_scissor.bottom_right_y));
     const auto& own = regs.viewport_scissors[0];
     if (regs.mode_control.vport_scissor_enable) cut(int(own.top_left_x), int(own.top_left_y), int(own.bottom_right_x), int(own.bottom_right_y));
-    const DkScissor scissor = {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
-    dkCmdBufSetScissors(cmd, 0, &scissor, 1);
+    return {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
 }
 void SetState(const Regs& regs, const uint32_t count, Target* const* color, const Target* depth, bool clamp) {
     DkColorState cs;
@@ -1503,6 +1559,93 @@ void BindInputs(const Ready& r, const Regs& regs, uint32_t vertices, uint32_t in
     dkCmdBufBindVtxBufferState(cmd, states, used);
     if (used) dkCmdBufBindVtxBuffers(cmd, 0, buffers, used);
 }
+int fills_asked = 1; // by video_fills
+/* A draw that writes no color and puts the same depth in all there is to draw on, as games do to clear it, is done as a
+ * clear: 4096x4096 pixels take the video card more than a millisecond, and a clear almost nothing. After one it also knows
+ * at once which corners are behind the others. In doubt, false, and it is drawn. The scissors are already set. */
+bool Filled(const Regs& regs, const VideoDraw& draw, const Ready& vertex, const Target* depth, const DkScissor& area, uint32_t first_vertex, int kind) {
+    enum Problem { SHAPE = 1, STATE, STENCIL, SHADER, MEMORY, PLACE };
+    const auto& dc = regs.depth_control;
+    if (!depth || !dc.depth_enable || !dc.depth_write_enable || dc.depth_func != AmdGpu::CompareFunc::Always || draw.count > 6) return false;
+    const auto no = [](Problem why) { ++stats.slow_fills; stats.fill_problem = why; return false; };
+    using P = AmdGpu::PrimitiveType;
+    const bool rectangle = regs.primitive_type == P::RectList, strip = regs.primitive_type == P::TriangleStrip;
+    const uint32_t count = rectangle ? 3 : 4;
+    if (!fills_asked || (!rectangle && !strip && regs.primitive_type != P::QuadList && regs.primitive_type != P::TriangleFan) || draw.count != count || draw.index_size || draw.instances > 1) return no(SHAPE);
+    const auto& pc = regs.polygon_control;
+    const uint32_t clip = reinterpret_cast<const uint32_t*>(&regs)[0xa204], sides = reinterpret_cast<const uint32_t*>(&regs)[0xa205];
+    if (dc.depth_bounds_enable || regs.clipper_control.clip_disable || clip & (0x3f | 1 << 22) || (!rectangle && (pc.cull_front || pc.cull_back)) || sides >> 3 & 3 || sides & 0x3800 || !area.width || !area.height) return no(STATE);
+    uint8_t mask = 0, value = 0;
+    if (HasStencil(regs, depth) && dc.stencil_enable) { // as in SetState
+        const auto& sc = regs.stencil_control;
+        using SF = AmdGpu::StencilFunc;
+        if (dc.stencil_ref_func != AmdGpu::CompareFunc::Always) return no(STENCIL);
+        if (dc.backface_enable && (dc.stencil_bf_func != dc.stencil_ref_func || sc.stencil_fail_back != sc.stencil_fail_front || sc.stencil_zpass_back != sc.stencil_zpass_front ||
+                                   sc.stencil_zfail_back != sc.stencil_zfail_front || memcmp(&regs.stencil_ref_back, &regs.stencil_ref_front, sizeof regs.stencil_ref_front))) return no(STENCIL);
+        const auto& m = regs.stencil_ref_front;
+        const DkStencilOp op = StencilOpOf(sc.stencil_zpass_front);
+        if (op != DkStencilOp_Keep && op != DkStencilOp_Zero && op != DkStencilOp_Replace) return no(STENCIL);
+        if (op != DkStencilOp_Keep && !regs.depth_render_control.stencil_clear_enable) mask = uint8_t(m.stencil_write_mask);
+        const bool own = sc.stencil_fail_front == SF::ReplaceOp || sc.stencil_zpass_front == SF::ReplaceOp || sc.stencil_zfail_front == SF::ReplaceOp;
+        if (op == DkStencilOp_Replace) value = uint8_t(own ? m.stencil_op_val : m.stencil_test_val);
+    }
+    if (vertex.stage.position.terms.empty() || !vertex.fetch) return no(SHADER);
+    const auto& info = *vertex.stage.info;
+    const auto read = [](uint64_t address, float& to) {
+        bool computed = false;
+        outputs.Over(address, 4, [&](auto) { computed = true; });
+        if (computed || !Readable(address, 4)) return false;
+        memcpy(&to, reinterpret_cast<const void*>(uintptr_t(address)), 4);
+        video_reads(address, 4);
+        return true;
+    };
+    const auto constant = [&](uint32_t number, uint32_t index, float& to) {
+        if (number >= info.buffers.size() || info.buffers[number].IsSpecial()) return false;
+        const auto sharp = info.buffers[number].GetSharp(info);
+        return 4 * uint64_t(index) + 4 <= sharp.GetSize() && read(sharp.base_address + 4 * uint64_t(index), to);
+    };
+    const auto& v = regs.viewports[0];
+    const auto& on = regs.viewport_control;
+    const float xo = on.xoffset_enable ? v.xoffset : 0, xs = on.xscale_enable ? v.xscale : 1, yo = on.yoffset_enable ? v.yoffset : 0, ys = on.yscale_enable ? v.yscale : 1;
+    const float zo = on.zoffset_enable ? v.zoffset : 0, zs = on.zscale_enable ? v.zscale : 1;
+    Video::Corner corners[4];
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto input = [&](uint32_t location, uint32_t part, float& to) {
+            for (const auto& a : vertex.fetch->attributes) {
+                if (a.semantic != location) continue;
+                using D = AmdGpu::DataFormat;
+                const auto s = a.GetSharp(info);
+                const D format = s.GetDataFmt();
+                const uint32_t parts = format == D::Format32_32 ? 2 : format == D::Format32_32_32 ? 3 : format == D::Format32_32_32_32 ? 4 : 0;
+                if (!parts || s.GetNumberFmt() != AmdGpu::NumberFormat::Float || a.GetStepRate() != Shader::Gcn::VertexAttribute::InstanceIdType::None) return false;
+                if (part >= parts) { to = part == 3; return true; }
+                const uint64_t at = uint64_t(first_vertex + i) * s.GetStride() + 4 * part;
+                return at + 4 <= s.GetSize() && read(s.base_address + at, to);
+            }
+            return false;
+        };
+        float p[4];
+        if (!vertex.stage.position.Find(p, input, constant)) return no(MEMORY);
+        const float first = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW ? -p[3] : 0;
+        if (rectangle ? p[3] != 1 : !(p[3] > 0)) return no(PLACE);
+        if (!(p[2] >= first) || !(p[2] <= p[3])) return no(PLACE);
+        corners[i] = {xo + xs * p[0] / p[3], yo + ys * p[1] / p[3], zo + zs * p[2] / p[3]};
+    }
+    if (strip) std::swap(corners[2], corners[3]);
+    if (rectangle) {
+        const Video::Corner three[3] = {corners[0], corners[1], corners[2]};
+        if (!Video::Fourth(three, corners)) return no(PLACE);
+    }
+    const float left = float(area.x), top = float(area.y), right = left + float(area.width), bottom = top + float(area.height);
+    const bool seen = xo - std::abs(xs) <= left + .25f && xo + std::abs(xs) >= right - .25f && yo - std::abs(ys) <= top + .25f && yo + std::abs(ys) >= bottom - .25f; // nothing is drawn out of it
+    if (!seen || !Video::Fills(corners, left, top, right, bottom)) return no(PLACE);
+    Doing(kind);
+    dkCmdBufClearDepthStencil(cmd, true, corners[0].z, mask, value);
+    slots[slot].apart = true;
+    ++stats.fills;
+    stats.filled += uint64_t(area.width) * area.height;
+    return true;
+}
 /* False: there is nothing else to do in this draw */
 bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* depth) {
     using Mode = AmdGpu::ColorControl::OperationMode;
@@ -1583,6 +1726,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
         s.commands = Block(CommandBytes, Shared);
         s.ring = Block(RingBytes, Shared);
         s.clocks = Block(16 * (2 * Clocks + 4), Shared); // without it, nothing is measured
+        s.weights = Block(32 * MostWeighed, Shared);
         if (!s.commands || !s.ring) return 0;
     }
     DkQueueMaker queue_maker;
@@ -1701,7 +1845,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
 
     bool clamp;
     SetViewport(regs, clamp);
-    SetScissor(regs, width, height);
+    const DkScissor scissor = ScissorOf(regs, width, height);
+    dkCmdBufSetScissors(cmd, 0, &scissor, 1);
     SetState(regs, count, color, depth, clamp);
 
     Spent(VIDEO_SETUP);
@@ -1712,6 +1857,14 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         if (!first_vertex && vertex->fetch->vertex_offset_sgpr != -1) first_vertex = user[vertex->fetch->vertex_offset_sgpr];
         if (vertex->fetch->instance_offset_sgpr != -1) first_instance = user[vertex->fetch->instance_offset_sgpr];
     }
+    const int kind = !count ? VIDEO_SHADOW : depth ? VIDEO_SCENE : width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL;
+    if (!pixel && !written && Filled(regs, *draw, *vertex, depth, scissor, first_vertex, kind)) {
+        ++stats.drawn;
+        Trace(" prof. %#llx: limpa de uma vez, %ux%u", (unsigned long long)regs.depth_buffer.DepthAddress(), scissor.width, scissor.height);
+        TraceEnd();
+        return;
+    }
+    if (depth) stats.moved += (raw[0xa205] & 0x3800) != 0;
     const uint32_t instances = std::max(draw->instances, 1u), index_bytes = draw->count * draw->index_size;
     uint32_t vertices = draw->count;
     DkGpuAddr index_at = 0;
@@ -1753,7 +1906,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     Spent(VIDEO_TEXTURES);
     BindInputs(*vertex, regs, vertices + first_vertex, instances + first_instance);
     Spent(VIDEO_INPUTS);
-    const int kind = !count ? VIDEO_SHADOW : depth ? VIDEO_SCENE : width * height >= ScreenWidth * ScreenHeight * 3 / 4 ? VIDEO_LARGE : VIDEO_SMALL;
+    if (slots[slot].apart) Weigh({});
     if (draw->index_size) {
         dkCmdBufSetPrimitiveRestart(cmd, regs.enable_primitive_restart, draw->index_size == 4 ? ~0u : 0xffffu);
         dkCmdBufBindIdxBuffer(cmd, draw->index_size == 4 ? DkIdxFormat_Uint32 : DkIdxFormat_Uint16, index_at);
@@ -1762,6 +1915,14 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     } else {
         Doing(kind);
         dkCmdBufDraw(cmd, primitive, draw->count, instances, first_vertex, first_instance);
+    }
+    if (slots[slot].weighing) {
+        const Ready& who = pixel ? *pixel : *vertex;
+        const auto& dc = regs.depth_control;
+        const bool holes = pixel && !pixel->only_colors, writes = depth && dc.depth_enable && dc.depth_write_enable;
+        Weigh({.shader = who.name, .bytes = who.bytes, .textures = uint8_t(who.stage.textures.size()), .kind = uint8_t(kind),
+               .how = uint8_t((regs.blend_control[0].enable ? VIDEO_MIXES : 0) | (holes ? VIDEO_HOLES : 0) | (writes ? VIDEO_WRITES_DEPTH : 0) | (pixel ? 0 : VIDEO_NO_COLORS)),
+               .compare = uint8_t(depth && dc.depth_enable ? uint32_t(dc.depth_func) : 8), .ms = 0, .pixels = 0, .draws = 1, .corners = float(draw->count) * float(instances) / 1000});
     }
     ++stats.drawn;
     stats.fed += fed;
@@ -1795,6 +1956,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto& cs = regs.cs_program;
     Between();
+    slots[slot].apart = true;
     ++stats.dispatches;
     if (setjmp(refused)) return;
     may_refuse = true;
@@ -2001,6 +2163,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
 extern "C" void video_tiles(int always) { tiles_asked = always; }
+extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
 
 extern "C" void video_stop(void) {
@@ -2010,10 +2173,12 @@ extern "C" void video_stop(void) {
     dkQueueDestroy(queue);
     dkCmdBufDestroy(cmd);
     for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
-    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); if (s.clocks) dkMemBlockDestroy(s.clocks); s.clocks = nullptr; for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
+    for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); if (s.clocks) dkMemBlockDestroy(s.clocks); if (s.weights) dkMemBlockDestroy(s.weights); s.clocks = s.weights = nullptr; s.weighed.clear(); for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
     for (DkMemBlock block : {code_memory, table_memory, constant_memory, mark_memory}) dkMemBlockDestroy(block);
     sent = finished = last_clock = 0;
     kept.clear();
+    weights.clear();
+    weighed_frames = 0;
     if (probe_memory) dkMemBlockDestroy(probe_memory);
     probe_memory = nullptr;
     dkDeviceDestroy(device);

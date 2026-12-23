@@ -26,9 +26,21 @@ enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS,
  * large and small: only color, by the size of the surface */
 /* Idle: nothing had been asked yet; screen: waiting for an image of it that is not being shown */
 enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_WORKS, VIDEO_IDLE = VIDEO_WORKS, VIDEO_SCREEN, VIDEO_KINDS };
+/* A pixel shader (or the vertex one of who has none) and what it takes in a frame. Its name is the one of its file */
+enum { VIDEO_MIXES = 1, VIDEO_HOLES = 2, VIDEO_WRITES_DEPTH = 4, VIDEO_NO_COLORS = 8, VIDEO_HEAVIEST = 14 };
+typedef struct {
+    uint64_t shader;
+    uint32_t bytes;
+    uint8_t textures, kind, how, compare; /* how: the bits above; compare: the PS4's number, or 8 without a depth */
+    float ms, pixels, draws, corners;     /* pixels in millions, corners in thousands: the ones that were asked */
+} VideoHeavy;
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
     uint64_t kept_used, kept_bytes, kept_changed, pieces; /* bytes read from the copies that stay, how much they take, and how many changed; pieces of frames sent before their end */
+    uint64_t fills, filled, slow_fills; /* depths cleared by the draw of a rectangle, that became clears; their pixels; and the ones that did not */
+    unsigned fill_problem, moved;       /* why the last one did not: see Filled. moved: draws that ask for their depth to be moved, what is not done */
+    unsigned heavy_turn;                /* how many times these were measured, each one in a few frames */
+    VideoHeavy heaviest[VIDEO_HEAVIEST];
     uint64_t compared, repeated;        /* of those, the ones that were looked at, and the ones that the frame before had */
     uint64_t shaded[VIDEO_KINDS], unshaded; /* pixels that a shader gave colors to; draws whose shader only gave colors that no one writes */
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
@@ -57,6 +69,7 @@ size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 by
 void video_stats(VideoStats *out);
 void video_tiles(int always); /* 1: from the next frame on, drawn in tiles. 0: never. -1, as at the start: what takes less */
 void video_pieces(int always); /* 1: each draw goes alone to the video card. 0: only whole frames. -1, as at the start: when it has little to do */
+void video_fills(int on); /* 0: a rectangle that clears a depth is drawn as any other, to compare */
 void video_stop(void);
 #ifdef __cplusplus
 }

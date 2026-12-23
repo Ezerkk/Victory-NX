@@ -15,6 +15,9 @@ char *shader_translate(const uint32_t *registers, int stage, char *error, size_t
 /* Where the buffer `number` of that stage is in the program's memory, found by the registers and the tables they point at:
  * 0 if there is none. For the tests. */
 uint64_t shader_buffer(const uint32_t *registers, int stage, unsigned number);
+/* The position (x, y, z and w) that the vertex shader gives to a corner, found without running it: 0 if it is not that simple.
+ * inputs: 4 numbers for each location; constants: the ones of its buffer, whichever it is. For the tests. */
+int shader_position(const uint32_t *registers, const float *inputs, const float *constants, float to[4]);
 /* The module for deko3d (free it) of what shader_translate gave, or NULL. The compiler may have something to say of either.
  * In libuam.a; any thread may call it, one at a time is served. */
 void *shader_compile(const char *glsl, int stage, size_t *size, char *messages, size_t messages_size);

@@ -31,7 +31,8 @@ Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já m
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
 - [x] Tradutor de shaders do PS4 para o Switch, testado no console com shaders escritos para isso; os 1.086 que o jogo mostrou no PC, em duas medições, traduzem e compilam
 - [x] Vídeo do jogo com deko3d: menus e lutas (os filmes ainda não)
-- [ ] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela: escritos, falta rodar no console
+- [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
+- [ ] Profundidade limpa de uma vez, em vez de com um retângulo: escrito, falta rodar no console
 - [ ] Uma luta completa
 
 ## Como vai funcionar

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/profile.h"
@@ -247,6 +248,72 @@ void AdaptForUam(Shaders::Stage& stage) {
     }
 }
 
+/* The number of the term for this value, made when there is none, or -1 */
+struct Terms {
+    std::vector<Shaders::Term>& all;
+    std::unordered_map<const Shader::IR::Inst*, int> known;
+    int Part(const Shader::IR::Value& value, u32 which) { // of a vector: the parts of an input are put in the order of its format
+        using Shader::IR::Opcode;
+        const auto* const inst = value.TryInst();
+        if (!inst || which > 3) return -1;
+        if (inst->GetOpcode() == Opcode::CompositeConstructF32x4) return Of(inst->Arg(which));
+        if (inst->GetOpcode() != Opcode::CompositeShuffleF32x4 || !inst->Arg(2 + which).IsImmediate()) return -1;
+        const u32 from = inst->Arg(2 + which).U32();
+        return from > 7 ? -1 : Part(inst->Arg(from / 4), from % 4);
+    }
+    int Of(const Shader::IR::Value& value) {
+        using Shader::IR::Opcode;
+        using Shaders::Term;
+        const auto add = [&](Term term) { all.push_back(term); return all.size() > Shaders::Position::Most ? -1 : int(all.size() - 1); };
+        if (value.IsImmediate()) return value.Type() == Shader::IR::Type::F32 ? add({.kind = Term::Number, .number = value.F32()}) : -1;
+        const auto* const inst = value.Inst();
+        if (const auto it = known.find(inst); it != known.end()) return it->second;
+        int a = -1, b = -1, c = -1, made = -1;
+        const auto of = [&](size_t count) { return (a = Of(inst->Arg(0))) >= 0 && (count < 2 || (b = Of(inst->Arg(1))) >= 0) && (count < 3 || (c = Of(inst->Arg(2))) >= 0); };
+        switch (inst->GetOpcode()) {
+        case Opcode::GetAttribute:
+            if (const auto from = inst->Arg(0).Attribute(); Shader::IR::IsParam(from) && inst->Arg(1).IsImmediate())
+                made = add({.kind = Term::Input, .a = u32(from) - u32(Shader::IR::Attribute::Param0), .b = inst->Arg(1).U32()});
+            break;
+        case Opcode::BitCastF32U32:
+            if (const auto* const read = inst->Arg(0).TryInst(); read && read->GetOpcode() == Opcode::ReadConstBuffer && read->Arg(0).IsImmediate() && read->Arg(1).IsImmediate())
+                made = add({.kind = Term::Constant, .a = read->Arg(0).U32(), .b = read->Arg(1).U32()});
+            break;
+        case Opcode::CompositeExtractF32x4: if (inst->Arg(1).IsImmediate()) made = Part(inst->Arg(0), inst->Arg(1).U32()); break;
+        case Opcode::FPAdd32: if (of(2)) made = add({.kind = Term::Add, .a = u32(a), .b = u32(b)}); break;
+        case Opcode::FPMul32: if (of(2)) made = add({.kind = Term::Multiply, .a = u32(a), .b = u32(b)}); break;
+        case Opcode::FPFma32: if (of(3)) made = add({.kind = Term::MultiplyAdd, .a = u32(a), .b = u32(b), .c = u32(c)}); break;
+        default: break;
+        }
+        known.emplace(inst, made);
+        return made;
+    }
+};
+/* Only when nothing else decides where the corner goes */
+Shaders::Position PositionOf(const Shader::IR::Program& program) {
+    using namespace Shader::IR;
+    Shaders::Position position;
+    const Shaders::Position none;
+    Terms terms{position.terms, {}};
+    u32 found = 0;
+    for (const auto& node : program.syntax_list)
+        if (node.type == AbstractSyntaxNode::Type::If || node.type == AbstractSyntaxNode::Type::Loop) return none;
+    for (const Block* block : program.blocks)
+        for (const Inst& inst : block->Instructions()) {
+            const auto op = inst.GetOpcode();
+            if (op == Opcode::SetAttribute) {
+                const auto to = inst.Arg(0).Attribute();
+                if (IsParam(to)) continue;
+                if (to != Attribute::Position0 || !inst.Arg(2).IsImmediate() || inst.Arg(2).U32() > 3 || found >> inst.Arg(2).U32() & 1) return none;
+                const int term = terms.Of(inst.Arg(1));
+                if (term < 0) return none;
+                position.parts[inst.Arg(2).U32()] = u32(term);
+                found |= 1u << inst.Arg(2).U32();
+            } else if (inst.MayHaveSideEffects() && op != Opcode::Prologue && op != Opcode::Epilogue && op != Opcode::ConditionRef) return none;
+        }
+    return found == 15 ? position : none;
+}
+
 } // namespace
 
 namespace Shaders {
@@ -261,6 +328,7 @@ Stage Translate(const AmdGpu::Regs& regs, HwStage hw) {
     Shader::Pools pools;
     Shader::Backend::Bindings bindings{};
     const auto program = Shader::TranslateProgram(params.code, pools, *stage.info, stage.runtime, TegraProfile());
+    if (hw == HwStage::Vertex) stage.position = PositionOf(program);
     stage.glsl = ToGlsl(Shader::Backend::SPIRV::EmitSPIRV(TegraProfile(), stage.runtime, program, bindings), stage);
     AdaptForUam(stage);
     if (hw != HwStage::Compute) stage.glsl = WithConstants(std::move(stage.glsl), stage.buffers, stage.constants);
@@ -283,6 +351,14 @@ extern "C" uint64_t shader_buffer(const uint32_t* registers, int stage, unsigned
     } catch (...) {
         return 0;
     }
+}
+extern "C" int shader_position(const uint32_t* registers, const float* inputs, const float* constants, float to[4]) {
+    float found[4];
+    const auto made = Shaders::Translate(*reinterpret_cast<const AmdGpu::Regs*>(registers), HwStage::Vertex);
+    const bool good = made.position.Find(found, [&](uint32_t location, uint32_t part, float& number) { number = inputs[4 * location + part]; return true; },
+                                         [&](uint32_t, uint32_t index, float& number) { number = constants[index]; return true; });
+    if (good) std::memcpy(to, found, sizeof found);
+    return good;
 }
 extern "C" char* shader_translate(const uint32_t* registers, int stage, char* error, size_t size) {
     try {

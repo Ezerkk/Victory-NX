@@ -145,5 +145,15 @@ void drawing_report(void) {
         for (int i = 0; i <= VIDEO_SMALL; ++i) printf("%s %s %.2f", i ? "," : "", kinds[i], (double)(s.shaded[i] - before.shaded[i]) / 1e6 / (double)measured);
         printf("; %.1f desenhos por quadro sem o shader das cores, que ninguém gravava\n", frames ? (double)(s.unshaded - before.unshaded) / (double)frames : 0);
     }
+    printf("desenho: %llu limpezas de profundidade por retângulo feitas de uma vez (+%llu), %.1f milhões de pontos (+%.1f); %llu desenhadas (+%llu), a última por %u; %u desenhos com desvio de profundidade, que não é feito\n", SINCE(fills), (double)s.filled / 1e6,
+           (double)(s.filled - before.filled) / 1e6, SINCE(slow_fills), s.fill_problem, s.moved);
+    if (s.heavy_turn != before.heavy_turn)
+        for (int i = 0; i < VIDEO_HEAVIEST && s.heaviest[i].ms >= .1f; ++i) {
+            const VideoHeavy *const h = &s.heaviest[i];
+            printf("pesado: %s, shader %016llx (%u bytes, %u texturas): %.2f ms, %.2f milhões de pixels, %.1f desenhos e %.0f mil pontos por quadro; profundidade %s", kinds[h->kind], (unsigned long long)h->shader, h->bytes, h->textures, (double)h->ms, (double)h->pixels,
+                   (double)h->draws, (double)h->corners, h->compare > 7 ? "não" : "conta ");
+            if (h->compare < 8) printf("%u", h->compare);
+            printf("%s%s%s%s\n", h->how & VIDEO_WRITES_DEPTH ? ", grava" : "", h->how & VIDEO_MIXES ? ", mistura" : "", h->how & VIDEO_HOLES ? ", pode deixar pontos de fora" : "", h->how & VIDEO_NO_COLORS ? ", sem cores" : "");
+        }
     before = s;
 }

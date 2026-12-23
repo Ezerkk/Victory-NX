@@ -28,6 +28,9 @@ clang++ -static -o "$out/pc.exe" "$out/pc.o" "$out/test_shaders.o" out/shaders/p
 clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Ishaders -Ivideo -c tests/shaders/test_corners.cpp -o "$out/test_corners.o"
 clang++ -static -o "$out/corners.exe" "$out/test_corners.o" "$out/test_shaders.o" out/shaders/pc/libshaders.a out/uam/pc/libuam.a
 timeout 60 "$out/corners.exe"
+clang "${flags[@]}" -c tests/shaders/test_position.c -o "$out/test_position.o"
+clang++ -static -o "$out/position.exe" "$out/test_position.o" "$out/test_shaders.o" out/shaders/pc/libshaders.a out/uam/pc/libuam.a
+timeout 60 "$out/position.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ishaders tests/shaders/test_constants.cpp -o "$out/constants.exe"
 timeout 60 "$out/constants.exe"
 rm -f "$out"/*.glsl "$out"/*.dksh "$out"/*.ours
