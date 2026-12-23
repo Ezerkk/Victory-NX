@@ -26,7 +26,7 @@ _Noreturn void boot_stopped(int status) { /* in a thread of the program: the tes
 static volatile u32 cores_seen;
 static void *busy(void *unused) {
     (void)unused;
-    host_thread(700);
+    host_thread(700, "teste");
     for (const u64 end = armGetSystemTick() + armNsToTicks(200000000); armGetSystemTick() < end;)
         __atomic_fetch_or(&cores_seen, 1u << svcGetCurrentProcessorNumber(), __ATOMIC_RELAXED);
     return NULL;
