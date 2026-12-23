@@ -234,6 +234,65 @@ static int screen(void) {
     return 0;
 }
 
+/* A frame that asks to be told when it ends. It only ends after `value` is in label[44]. */
+static int asking_frame(int handle, uint32_t place, uint32_t buffer, uint32_t value) {
+    volatile uint32_t *const label = memory + 0x1000;
+    List list = {memory + place * 0x400, memory + place * 0x400};
+    CHECK(!sceGnmInsertWaitFlipDone(list.at, 7, handle, buffer));
+    list.at += 7;
+    ADD(&list, WAIT, 0x13, LOW(label + 44), HIGH(label), value, ~0u, 10);
+    ADD(&list, WRITE, 0x500, LOW(label + 45), HIGH(label), value);
+    uint32_t *const last = list.at;
+    for (int j = 0; j < 64; ++j) last[j] = 0;
+    last[0] = PACKET(NOP, 63);
+    last[1] = 0x68750781; /* an event, and a value to write */
+    last[2] = LOW(label + 46);
+    last[3] = HIGH(label);
+    last[4] = value;
+    last[5] = 0x28;
+    last[6] = 5;
+    const uint32_t *commands = list.start, size = (uint32_t)(last + 64 - list.start) * 4;
+    CHECK(!sceGnmSubmitAndFlipCommandBuffers(1, &commands, &size, 0, 0, handle, buffer, 1, value) && !sceGnmSubmitDone());
+    return 0;
+}
+/* A program that prepares each frame where the one before is not is told early that it ended, once, and may prepare the
+ * next one meanwhile; the one that writes again where it was is not */
+static int ahead(void) {
+    enum { LEARNING = 80, AGAIN = 6 };
+    Handle queue;
+    Event event;
+    int count;
+    uint32_t time = 5000000, little = 40000, value = 1;
+    volatile uint32_t *const label = memory + 0x1000;
+    CHECK(!sceVideoOutSetFlipRate(1, 0) && !sceKernelCreateEqueue(&queue, "fim") && !sceGnmAddEqEvent(queue, 0x40, 0));
+    label[44] = label[45] = label[46] = 0; /* and the buffer on the screen is the second one */
+    for (; value <= LEARNING; ++value) {
+        CHECK(!asking_frame(1, value % 2, (value + 1) % 2, value));
+        label[44] = value;
+        CHECK(!sceKernelWaitEqueue(queue, &event, 1, &count, &time) && count == 1 && event.id == 0x40 && label[46] == value);
+    }
+    for (int i = 0; i < AGAIN; ++i, ++value) {
+        CHECK(!asking_frame(1, value % 2, (value + 1) % 2, value));
+        CHECK(!sceKernelWaitEqueue(queue, &event, 1, &count, &time) && label[46] == value && label[45] == value - 1); /* it goes on */
+        CHECK(!sceGnmAreSubmitsAllowed());
+        label[44] = value;
+        const uint64_t start = sceKernelGetProcessTime();
+        while (!sceGnmAreSubmitsAllowed() && soon_enough(start)) sceKernelUsleep(100);
+        CHECK(label[45] == value && sceKernelWaitEqueue(queue, &event, 1, &count, &little) == ERROR(60)); /* and only once */
+    }
+    for (int i = 0; i < AGAIN; ++i, ++value) { /* in the same place, which only shows when the second one comes */
+        CHECK(!asking_frame(1, 0, (value + 1) % 2, value));
+        if (i > 1) CHECK(sceKernelWaitEqueue(queue, &event, 1, &count, &little) == ERROR(60) && label[46] == value - 1);
+        label[44] = value;
+        CHECK(!sceKernelWaitEqueue(queue, &event, 1, &count, &time) && label[46] == value);
+        const uint64_t start = sceKernelGetProcessTime();
+        while (!sceGnmAreSubmitsAllowed() && soon_enough(start)) sceKernelUsleep(100);
+        CHECK(label[45] == value);
+    }
+    CHECK(!sceKernelDeleteEqueue(queue) && !sceVideoOutSetFlipRate(1, 1));
+    return 0;
+}
+
 static int sound_and_pad(void) {
     static int16_t silence[256 * 2];
     CHECK(!sceAudioOutInit() && sceAudioOutInit() == (int)0x8026000e);
@@ -344,7 +403,7 @@ int devices(void) {
     memory = place;
     /* The video card of the PS4 has addresses of 40 bits, and programs cut the rest */
     if (HIGH(memory) >> 8 || HIGH(&memory) >> 8) return 1000 + __LINE__;
-    static int (*const parts[])(void) = {queues, gpu, screen, sound_and_pad, films, unfinished};
+    static int (*const parts[])(void) = {queues, gpu, screen, ahead, sound_and_pad, films, unfinished};
     for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
         const int line = parts[i]();
         if (line) return line;

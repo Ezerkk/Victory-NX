@@ -24,7 +24,7 @@ static char problem[160], said[160], problems[900];
 static jmp_buf failed;
 static double milliseconds[2];
 static unsigned compiled[2];
-static double measured[2]; /* ms of the video card by frame, of a scene and of a shadow */
+static double measured[2][2]; /* ms of the video card by frame, of a scene and of a shadow; without tiles and in tiles */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
     va_list arguments;
@@ -315,6 +315,7 @@ static void test_screen(void) {
 
 /* The brightness as a game corrects it, from a texture of 8 bits, from one of 4 and from one of 5 with 1 of alpha, on a surface that goes back to the
  * memory, in the tiles of the PS4 */
+void video_reads(uint64_t address, uint32_t size) { (void)address, (void)size; }
 int video_returns(uint64_t address) { return address >= (uintptr_t)memory && address < (uintptr_t)memory + TEST_MEMORY; }
 static void test_light(void) {
     static uint8_t back[sizeof pixels];
@@ -421,8 +422,9 @@ static void read_depth(const char *what, uint32_t depth, uint32_t width, uint32_
     const uint8_t wanted[2][4] = {{54, 54, 54, 255}, {61, 61, 61, 255}};
     EACH(what, wanted[x >= SIDE / 2]);
 }
-static void measure(void) {
+static void measure(int tiles) {
     enum { WIDE = 1280, HIGH = 768, BYTES = WIDE * HIGH * 4, PICTURE_AT = 0x8000000, DEPTH_AT = 0x9000000, SHADOW_AT = 0xa000000 };
+    video_tiles(tiles);
     for (int kind = 0; kind < 2; ++kind) {
         VideoStats start, end;
         for (int i = 0; i < 9; ++i) { /* the times of a frame are known two later */
@@ -435,7 +437,7 @@ static void measure(void) {
             video_present(PICTURE_AT, WIDE, 720, 0);
         }
         video_stats(&end);
-        measured[kind] = card_time(&start, &end);
+        measured[kind][tiles] = card_time(&start, &end);
         if (kind) read_depth("ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
         else read_depth("ler a profundidade da cena", DEPTH_AT, WIDE, WIDE, 720); /* a part of it: copied */
     }
@@ -460,13 +462,14 @@ static void *run(void *unused) {
         if (strstr(file->d_name, ".dksh")) remove(path);
     }
     if (files) closedir(files);
-    for (volatile int pass = 0; pass < 2; ++pass) { /* the second one finds the shaders in the card */
+    for (volatile int pass = 0; pass < 2; ++pass) { /* the second one finds the shaders in the card, and is drawn in tiles */
         const u64 start = armGetSystemTick();
+        video_tiles(pass);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (!setjmp(failed)) { tests[i](); continue; }
             const size_t size = strlen(problems);
-            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s", size ? " | " : "", problem);
+            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass ? "em blocos: " : "", problem);
             *said = 0;
         }
         if (setjmp(failed)) { video_stop(); break; }
@@ -474,7 +477,7 @@ static void *run(void *unused) {
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
-        if (pass) measure();
+        if (pass) measure(0), measure(1);
         video_stats(&stats);
         if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || stats.refused || *said)
             fail("shaders %u, texturas %u, entradas %u e desenhos %llu que falharam; %s", stats.bad_shaders, stats.bad_textures, stats.bad_inputs,
@@ -500,7 +503,7 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     CHECK_EQ(compiled[1], 0);
-    test_note("11 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms, sombra %.2f ms", compiled[0],
-              milliseconds[0], milliseconds[1], measured[0], measured[1]);
+    test_note("11 tipos de desenho certos; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f)", compiled[0],
+              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1]);
     return 0;
 }

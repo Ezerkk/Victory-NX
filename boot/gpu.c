@@ -60,6 +60,10 @@ static struct { uint64_t submissions, frames, draws, dispatches, unknown; } tota
  * for the screen), in ns; with how many frames in it the program came to wait for its events; and from how many places
  * the frames come, which says how many the program can prepare at the same time */
 static struct { uint64_t idle, held, asked[4]; const uint32_t *places[8]; unsigned place_count; } pace;
+/* Of the queue of graphics: the next work starts a frame; and the packet that tells the program that this one ended, if
+ * that was done at the start (ahead.c) */
+static bool frame_starts = true, early;
+static const uint32_t *told;
 
 const char *gpu_here(void) {
     static _Thread_local char text[48];
@@ -163,11 +167,37 @@ static void run_constants(Queue *q, bool all) {
     }
 }
 
+static bool tells(const Queue *q, uint32_t interrupt) { return interrupt == 1 || interrupt == 2 || (interrupt && q != queues); }
 static void end_event(Queue *q, uint32_t interrupt) { /* 1: only that, 2: and the write was done */
-    if (interrupt == 1 || interrupt == 2 || (interrupt && q != queues)) {
+    if (tells(q, interrupt)) {
         const uint64_t id = q == queues ? GPU_EVENT_END : q->pipe;
         events_trigger(id, EVENT_GRAPHICS, id);
     }
+}
+static void end_frame(Queue *q, const uint32_t *packet) { /* EVENT_WRITE_END and RELEASE_MEMORY, which has one more at the start */
+    const uint32_t *const p = packet + ((*packet >> 8 & 0xff) == RELEASE_MEMORY ? 2 : 1);
+    if ((*packet >> 8 & 0xff) == RELEASE_MEMORY) {
+        write_fence(address_of(p[1], p[2]), p[0] >> 29, p + 3);
+        end_event(q, p[0] >> 24 & 7);
+    } else {
+        write_fence(address_of(p[1], p[2] & 0xffff), p[2] >> 29, p + 3);
+        end_event(q, p[2] >> 24 & 3);
+    }
+}
+/* The packet that tells the program that the frame ended, if there is only one */
+static const uint32_t *find_end(const Queue *q, const uint32_t *packet, uint32_t count) {
+    const uint32_t *const last = packet + count, *found = NULL;
+    while (packet < last) {
+        if (*packet >> 30 == 2) { ++packet; continue; }
+        const uint32_t size = (*packet >> 16 & 0x3fff) + 1, code = *packet >> 8 & 0xff;
+        if (*packet >> 30 != 3 || size >= (size_t)(last - packet)) return NULL;
+        if ((code == EVENT_WRITE_END && size >= 5 && tells(q, packet[3] >> 24 & 3)) || (code == RELEASE_MEMORY && size >= 6 && tells(q, packet[2] >> 24 & 7))) {
+            if (found) return NULL;
+            found = packet;
+        }
+        packet += size + 1;
+    }
+    return found;
 }
 static void occlusion(const uint32_t *p) {
     /* How many pixels passed: the program subtracts the first answer from the second, and here something always did */
@@ -248,6 +278,7 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
             const bool any = flip_first != flip_last;
             flip_first += any;
             pthread_mutex_unlock(&lock);
+            frame_starts = true;
             if (!any) break;
             uint32_t width, height;
             bool bgra;
@@ -289,18 +320,14 @@ static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int d
         case COPY_DATA: if (size >= 5) copy_data(p); break;
         case EVENT_WRITE: if (size >= 3 && (p[0] & 0x3f) == 57 && (p[0] >> 8 & 15) == 1) occlusion(p); break;
         case EVENT_WRITE_END:
-            if (size < 5) break;
-            write_fence(address_of(p[1], p[2] & 0xffff), p[2] >> 29, p + 3);
-            end_event(q, p[2] >> 24 & 3);
+            if (size >= 5 && packet != told) end_frame(q, packet);
             break;
         case EVENT_WRITE_SHADER_END:
             if (size >= 4 && p[2] >> 29 == 2) write_memory(address_of(p[1], p[2] & 0xffff), p + 3, 4);
             else if (size >= 4) from_shared(address_of(p[1], p[2] & 0xffff), p[3] & 0xffff, (size_t)(p[3] >> 16) * 4);
             break;
         case RELEASE_MEMORY:
-            if (size < 6) break;
-            write_fence(address_of(p[2], p[3]), p[1] >> 29, p + 4);
-            end_event(q, p[1] >> 24 & 7);
+            if (size >= 6 && packet != told) end_frame(q, packet);
             break;
         case DMA_DATA: if (size >= 6) copy_dma(p); break;
         case REWIND: wait_memory(q, (uintptr_t)p, 3, 1u << 31, 1u << 31); break;
@@ -341,6 +368,13 @@ static void *run_queue(void *argument) {
         q->constants_done = q->draws_done = 0;
         q->depth = work.constants_size ? 1 : 0;
         q->levels[0] = (Level){work.constants, work.constants + work.constants_size};
+        if (q == queues) {
+            if (frame_starts) early = ahead_next(work.commands);
+            frame_starts = false;
+            ahead_read((uintptr_t)work.commands, work.size * 4);
+            told = early ? find_end(q, work.commands, work.size) : NULL;
+            if (told) end_frame(q, told);
+        }
         run_commands(q, work.commands, work.size, 0);
         run_constants(q, true);
         q->command = 0;
@@ -470,6 +504,7 @@ void gpu_report(void) {
         memset(pace.asked, 0, sizeof pace.asked);
         pace.place_count = 0;
     }
+    ahead_report();
     if (indirect_draws) printf("  %llu desenhos com a conta na memória, que ainda não são feitos\n", (unsigned long long)indirect_draws);
     drawing_report();
 }

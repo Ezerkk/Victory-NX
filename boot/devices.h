@@ -76,6 +76,9 @@ void gpu_ring_bell(uint32_t number, uint32_t next);
 const char *gpu_here(void); /* what the thread that calls is doing for the video card, or NULL */
 void gpu_report(void);
 
+/* ---- Telling the program that a frame ended when it starts (ahead.c) ---- */
+bool ahead_next(const void *commands); /* a frame starts, with these commands. True: the program can be told already */
+void ahead_report(void);
 
 /* ---- What the program asks of the video card, counted (census.c) ---- */
 typedef struct { bool indexed, indirect; uint32_t index_type, instances; } DrawKind;

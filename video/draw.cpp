@@ -147,7 +147,9 @@ void Spent(int part) { // since the last time
     marked = now;
 }
 
+bool tiles; // this frame is drawn in tiles: see Trial
 void Barrier(DkBarrier mode, uint32_t invalidate) { // the video card waits for what came before
+    if (tiles && mode != DkBarrier_None) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
     if (mode == DkBarrier_Full) ++stats.full_barriers;
     else if (mode != DkBarrier_None) ++stats.barriers;
     dkCmdBufBarrier(cmd, mode, invalidate);
@@ -165,12 +167,32 @@ struct Slot {
     std::vector<Back> backs;         // surfaces that go to the program's memory when all is drawn
     DkMemBlock clocks;               // of the video card, 16 bytes each: the time is in the last 8
     std::vector<uint8_t> kinds;      // what was done before each clock
+    bool tiles = false;
+    uint64_t draws = 0;
 };
 constexpr uint32_t Clocks = 1020;    // and then the counters of pixels and corners, at the start and at the end
 Slot slots[Slots];
 uint32_t slot, ring_used;
 uint64_t frame = 1;
 int segment = VIDEO_COPY;
+uint64_t bound_now; // which surfaces the draws are being made on, or 0
+/* Drawing in tiles: the video card keeps what was asked for a while, and does it by pieces of the surface that fit in its
+ * cache. deko3d leaves that off, and what is faster depends on the program. So, when there are many draws, some frames are made
+ * in each way, in turns, and from then on all of them in the one that took less. */
+struct Trial {
+    enum { Many = 300, Turn = 16, Enough = 320 };
+    int asked = -1; // by video_tiles
+    bool over = false, better = false;
+    uint64_t frames = 0;
+    bool Next() const { return asked >= 0 ? asked : over ? better : frames / Turn % 2; }
+    void Took(bool in_tiles, uint64_t time) {
+        if (over || asked >= 0) return;
+        stats.trial_time[in_tiles] += time;
+        ++stats.trial_frames[in_tiles];
+        over = ++frames >= 2 * Enough;
+        better = double(stats.trial_time[1]) / double(std::max<uint64_t>(stats.trial_frames[1], 1)) < .98 * double(stats.trial_time[0]) / double(std::max<uint64_t>(stats.trial_frames[0], 1));
+    }
+} trial;
 void Clock(int kind) { // the work since the last one was of this kind
     Slot& s = slots[slot];
     if (!s.clocks || s.kinds.size() >= Clocks) return;
@@ -191,6 +213,7 @@ void Measured(Slot& s) { // after the video card is done with it
     if (!s.clocks || s.kinds.size() < 2) return;
     const uint64_t* c = static_cast<const uint64_t*>(dkMemBlockGetCpuAddr(s.clocks));
     for (size_t i = 1; i < s.kinds.size(); ++i) stats.card[s.kinds[i]] += dkTimestampToNs(c[2 * i + 1] - c[2 * i - 1]);
+    if (s.draws >= Trial::Many) trial.Took(s.tiles, dkTimestampToNs(c[2 * s.kinds.size() - 1] - c[1]));
     stats.fragments += c[2 * (Clocks + 2)] - c[2 * Clocks];
     stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
     ++stats.card_frames;
@@ -224,6 +247,12 @@ void Begin() {
     dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory), Descriptors);
     dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
     segment = VIDEO_COPY;
+    bound_now = 0;
+    tiles = trial.Next();
+    s.tiles = tiles;
+    stats.tiles = tiles;
+    dkCmdBufTiledCacheOp(cmd, tiles ? DkTiledCacheOp_Enable : DkTiledCacheOp_Disable);
+    s.draws = stats.draws;
     Clock(segment);
     Counters(s, 0);
 }
@@ -231,6 +260,7 @@ void End() {
     Slot& s = slots[slot];
     Clock(segment);
     Counters(s, 2);
+    s.draws = stats.draws - s.draws;
     dkCmdBufSignalFence(cmd, &s.fence, true);
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd));
     dkQueueFlush(queue);
@@ -269,7 +299,9 @@ DkGpuAddr Push(const void* data, uint32_t size) {
 DkGpuAddr PushShared(uint64_t address, uint32_t size) {
     const uint64_t key = Mix(Mix(0, address), size);
     if (const auto found = shared.find(key); found != shared.end()) return found->second;
-    return shared[key] = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
+    const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
+    video_reads(address, size);
+    return shared[key] = at;
 }
 
 /* ---- Descriptors ---- */
@@ -517,6 +549,7 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
     if (const auto found = shared.find(key); found != shared.end()) return found->second;
     const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     if (!at) return at;
+    video_reads(address, size);
     outputs.Over(address, size, [&](auto it) {
         const uint64_t from = std::max(address, it->first), to = std::min(address + size, it->first + it->second.size);
         dkCmdBufCopyBuffer(cmd, it->second.At() + (from - it->first), at + (from - address), uint32_t(to - from));
@@ -624,6 +657,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     dkImageViewDefaults(&view, &t.image);
     if (depth) { DkImageView const* none = nullptr; dkCmdBufBindRenderTargets(cmd, &none, 0, &view); }
     else dkCmdBufBindRenderTarget(cmd, &view, nullptr);
+    bound_now = 0;
     const DkScissor all = {0, 0, width, height};
     dkCmdBufSetScissors(cmd, 0, &all, 1);
     if (depth) dkCmdBufClearDepthStencil(cmd, true, 1.f, 0xff, 0);
@@ -1483,6 +1517,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     traced.clear();
     DkImageView views[MostTargets], depth_view;
     DkImageView const* bound[MostTargets] = {};
+    uint64_t surfaces = 1;
+    const auto also = [&](const Target& t, DkImageFormat format) { surfaces = Mix(Mix(Mix(surfaces, dkImageGetGpuAddr(&t.image)), uint64_t(t.width) << 32 | t.height), uint64_t(t.format) << 32 | uint64_t(format)); };
     for (uint32_t i = 0; i < count; ++i) {
         Target* t = color[i];
         if (!t) t = TargetFor(i + 1, width, height, DkImageFormat_RGBA8_Unorm, FourBytes, false); // deko3d wants none missing: nothing is written there
@@ -1490,6 +1526,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         dkImageViewDefaults(&views[i], &t->image);
         if (color[i]) views[i].format = FormatOf(regs.color_buffers[i].GetDataFmt(), regs.color_buffers[i].GetNumberFmt());
         bound[i] = &views[i];
+        also(*t, views[i].format);
         t->last = serial;
     }
     if (depth) {
@@ -1497,7 +1534,14 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         const auto& dc = regs.depth_control;
         if ((dc.depth_enable && dc.depth_write_enable) || dc.stencil_enable) depth->last = serial;
     }
-    dkCmdBufBindRenderTargets(cmd, bound, count, depth ? &depth_view : nullptr);
+    surfaces = Mix(surfaces, count);
+    if (depth) also(*depth, DkImageFormat_None);
+    if (surfaces != bound_now) { // the video card takes a while to change, even to the same ones
+        if (tiles) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
+        dkCmdBufBindRenderTargets(cmd, bound, count, depth ? &depth_view : nullptr);
+        bound_now = surfaces;
+        ++stats.binds;
+    }
     Spent(VIDEO_SETUP);
     if (!Clears(regs, count, color, depth)) return;
 
@@ -1674,6 +1718,7 @@ static void Show(const DkImage& image, const Target* surface, uint32_t width, ui
     }
     const DkScissor all = {0, 0, ScreenWidth, ScreenHeight};
     dkCmdBufBindRenderTarget(cmd, &to, nullptr);
+    bound_now = 0;
     dkCmdBufSetScissors(cmd, 0, &all, 1);
     dkCmdBufClearColorFloat(cmd, 0, surface ? DkColorMask_A : DkColorMask_RGBA, 0, 0, 0, 1);
 }
@@ -1778,6 +1823,10 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;
     const auto found = targets.find(address);
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && !IsDepth(found->second.format);
+    if (std::exchange(tiles, false)) {
+        dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
+        dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Disable);
+    }
     AskBack();
     if (swapchain) {
         /* The video card starts now: after the image of the screen is asked for, it waits until the screen no longer shows it */
@@ -1822,6 +1871,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 }
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
+extern "C" void video_tiles(int always) { trial.asked = always; }
 
 extern "C" void video_stop(void) {
     End();

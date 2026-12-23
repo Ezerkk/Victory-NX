@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Where the processor's time goes while a program runs. 200 times a second the busiest threads stop for an instant, and
  * where each one was is counted: the function, if it is of the translated program, or 16 bytes of the code around it. It
- * also says how many of those were waiting in a memory barrier (recomp/order.py). Only numbers leave from here. */
+ * also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
+ * same time as another one. Only numbers leave from here. */
 #include "profile.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ static Mutex lock; /* who has it stops nobody */
 static Watched threads[THREADS];
 static int thread_count, chosen[CHOSEN], chosen_count;
 static Place places[PLACES], heavy[PLACES];
-static uint32_t lost;
+static uint32_t lost, turns, together[THREADS][THREADS]; /* in how many turns both were working. [i][i]: that one */
 static X64Function *functions; /* in the order of their code */
 static size_t function_count;
 static uintptr_t code_end;
@@ -54,11 +55,11 @@ static void add(Place *table, uint32_t key, uint32_t count, uint32_t barriers) {
     lost += count;
 }
 static bool is_barrier(uint32_t code) { return (code & 0xfffff0ff) == 0xd50330bf || (code & 0x3ffffc00) == 0x08dffc00; } /* DMB, or LDAR */
-static void note(Watched *w, u64 pc) { /* with the lock */
-    if (pc < (uintptr_t)_start + 4 || pc >= code_end || pc & 3) { ++w->waiting; return; }
+static bool note(Watched *w, u64 pc) { /* with the lock. True: it was working */
+    if (pc < (uintptr_t)_start + 4 || pc >= code_end || pc & 3) { ++w->waiting; return false; }
     const uint32_t *const at = (const uint32_t *)pc;
     const uint32_t svc = 0xd4000001, mask = 0xffe0001f;
-    if ((at[0] & mask) == svc || (at[-1] & mask) == svc) { ++w->waiting; return; } /* in the system: it says one or the other */
+    if ((at[0] & mask) == svc || (at[-1] & mask) == svc) { ++w->waiting; return false; } /* in the system: it says one or the other */
     ++w->seen;
     const bool barrier = is_barrier(at[0]);
     w->barriers += barrier;
@@ -71,6 +72,7 @@ static void note(Watched *w, u64 pc) { /* with the lock */
         ++w->translated;
         add(places, (uint32_t)low, 1, barrier);
     } else add(places, OWN | (uint32_t)((pc - (uintptr_t)_start) >> 4), 1, barrier);
+    return true;
 }
 static void choose(void) { /* with the lock: the ones that worked most since the last time */
     u64 most[CHOSEN] = {0};
@@ -106,7 +108,10 @@ static void *sample(void *unused) {
             svcSetThreadActivity(handles[i], ThreadActivity_Runnable);
         }
         mutexLock(&lock);
-        for (int i = 0; i < count; ++i) if (good[i]) note(&threads[chosen[i]], contexts[i].pc.x);
+        /* `chosen` only changes in this thread */
+        for (int i = 0; i < count; ++i) good[i] = good[i] && note(&threads[chosen[i]], contexts[i].pc.x);
+        for (int i = 0; i < count; ++i) for (int k = 0; k < count; ++k) together[chosen[i]][chosen[k]] += good[i] && good[k];
+        ++turns;
         mutexUnlock(&lock);
     }
     return NULL;
@@ -161,6 +166,7 @@ void profile_report(uint64_t frames, const char *file) {
     static u64 before, frames_before;
     static Watched copy[THREADS];
     static Place now_places[PLACES];
+    static uint32_t both[THREADS][THREADS];
     if (!functions) return;
     const u64 now = armGetSystemTick(), passed = now - before, new_frames = frames - frames_before;
     const bool first = !before;
@@ -178,6 +184,10 @@ void profile_report(uint64_t frames, const char *file) {
     }
     memcpy(now_places, places, sizeof places);
     memset(places, 0, sizeof places);
+    memcpy(both, together, sizeof both);
+    memset(together, 0, sizeof together);
+    const uint32_t looked = turns;
+    turns = 0;
     mutexUnlock(&lock);
     if (first || !new_frames) return;
     const double each = 1e-6 * (double)armTicksToNs(1000000) / 1e6 / (double)new_frames; /* ms by frame of a tick */
@@ -193,6 +203,12 @@ void profile_report(uint64_t frames, const char *file) {
         if (w->seen > 50) printf(" (traduzido %u%%, barreiras %u%%)", w->translated * 100 / w->seen, w->barriers * 100 / w->seen);
         w->told_ticks = 0;
     }
+    printf("\n");
+    printf("ao mesmo tempo, ms por quadro:");
+    const double turn = looked ? (double)passed * each / looked : 0; /* ms by frame that each look stands for */
+    for (int i = 0; i < count; ++i)
+        for (int k = i + 1; k < count; ++k)
+            if (both[i][k] * turn >= 1) printf(" %s e %s %.1f;", copy[i].name, copy[k].name, both[i][k] * turn);
     printf("\n");
     const double rate = (double)new_frames * 1e9 / (double)armTicksToNs(passed);
     if (rate < 4 || rate > 24) return;

@@ -30,6 +30,7 @@ static bool enter(void) { /* with the lock, if it is true */
 
 int shader_can_read(uint64_t address, uint64_t size) { return guest_memory_has((const void *)(uintptr_t)address, size); }
 int video_returns(uint64_t address) { return guest_memory_cached((const void *)(uintptr_t)address); }
+void video_reads(uint64_t address, uint32_t size) { ahead_read(address, size); }
 void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices) {
     if (!enter()) return;
     video_draw(registers, &(VideoDraw){count, instances, index_size, indices});
@@ -109,7 +110,10 @@ void drawing_report(void) {
         printf("desenho: ms por quadro:");
         for (int i = 0; i < VIDEO_PARTS; ++i) printf("%s %s %.1f", i ? "," : "", parts[i], (double)armTicksToNs(s.time[i] - before.time[i]) / 1e6 / (double)frames);
         printf("; %.1f MiB copiados por quadro\n", (double)(s.copied - before.copied) / 1048576 / (double)frames);
-        printf("desenho: barreiras por quadro: %.1f completas, %.1f parciais\n", (double)(s.full_barriers - before.full_barriers) / (double)frames, (double)(s.barriers - before.barriers) / (double)frames);
+        printf("desenho: por quadro: %.1f barreiras completas, %.1f parciais, %.1f trocas de superfície; em blocos: %s", (double)(s.full_barriers - before.full_barriers) / (double)frames,
+               (double)(s.barriers - before.barriers) / (double)frames, (double)(s.binds - before.binds) / (double)frames, s.tiles ? "sim" : "não");
+        for (int i = 0; i < 2; ++i) if (s.trial_frames[i]) printf(", %.2f ms %s em %llu quadros", (double)s.trial_time[i] / 1e6 / (double)s.trial_frames[i], i ? "com" : "sem", (unsigned long long)s.trial_frames[i]);
+        printf("\n");
     }
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {

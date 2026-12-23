@@ -27,13 +27,16 @@ enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS,
 enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_KINDS };
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
-    uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers; /* ns of the video card, in the frames it measured */
+    uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
     uint64_t draws, drawn, dispatches, computed, fed, rewritten, stencil, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
-    unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
+    uint64_t trial_time[2], trial_frames[2]; /* ns of the video card, and frames, without tiles and in tiles */
+    unsigned tiles, targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
 } VideoStats;
 /* From who uses it: does the program's processor read what is drawn here? Small surfaces there go back to its memory, as the
  * PS4 writes them, one frame later. */
 int video_returns(uint64_t address);
+/* To who uses it: this of the program's memory was read for the frame */
+void video_reads(uint64_t address, uint32_t size);
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));
 void video_window(void *window); /* a NWindow, where video_present shows. NULL: nowhere, as at the start */
@@ -48,6 +51,7 @@ void video_written(void); /* the program's memory changed in the middle of a fra
 void video_photo(uint32_t *pixels, const char *all);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
 void video_stats(VideoStats *out);
+void video_tiles(int always); /* 1: from the next frame on, drawn in tiles. 0: never. -1, as at the start: what takes less */
 void video_stop(void);
 #ifdef __cplusplus
 }

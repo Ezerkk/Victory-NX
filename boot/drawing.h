@@ -4,6 +4,7 @@
 #define VICTORY_DRAWING_H
 #include <stdbool.h>
 #include <stdint.h>
+void ahead_read(uint64_t address, uint32_t size); /* ahead.c: who draws tells what of the program's memory it reads for the frame */
 #ifdef DRAWING
 void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices);
 void drawing_dispatch(const uint32_t *registers);
