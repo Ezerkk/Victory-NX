@@ -233,7 +233,7 @@ static int test_draw(int which) {
     dkCmdBufBindDepthStencilState(commands, &depth);
     DkShader const *const pair[] = {&shaders[3], &shaders[which]};
     dkCmdBufBindShaders(commands, DkStageFlag_GraphicsMask, pair, 2);
-    dkCmdBufBindStorageBuffer(commands, DkStage_Vertex, 0, address + CONSTANTS, 16);
+    dkCmdBufBindUniformBuffer(commands, DkStage_Vertex, 2, address + CONSTANTS, 16);
     const DkVtxAttribState attributes[] = {{.bufferId = 0, .offset = 0, .size = DkVtxAttribSize_2x32, .type = DkVtxAttribType_Float},
                                            {.bufferId = 0, .offset = 8, .size = DkVtxAttribSize_4x32, .type = DkVtxAttribType_Float}};
     dkCmdBufBindVtxAttribState(commands, attributes, 2);

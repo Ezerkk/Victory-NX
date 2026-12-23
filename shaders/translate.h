@@ -26,6 +26,7 @@ struct Stage {
     Shader::RuntimeInfo runtime{};
     std::string glsl;
     std::vector<int> buffers; /* the storage buffers in use: their numbers in Info::buffers */
+    std::vector<int> constants; /* the ones that are uniform blocks, with their number + FirstConstants */
     std::vector<Texture> textures;
     std::vector<Image> images;
     std::vector<int> outputs; /* the locations it writes */

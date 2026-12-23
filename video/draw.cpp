@@ -27,6 +27,7 @@
 #include <magic_enum/magic_enum.hpp>
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "constants.h"
 #include "corners.h"
 #include "indices.h"
 #include "outputs.h"
@@ -259,7 +260,10 @@ Room Reserve(uint32_t size) {
 }
 DkGpuAddr Push(const void* data, uint32_t size) {
     const Room room = Reserve(size);
-    if (room.cpu) memcpy(room.cpu, data, size);
+    if (room.cpu) {
+        memcpy(room.cpu, data, size);
+        memset(static_cast<uint8_t*>(room.cpu) + size, 0, -size & 255); // a uniform block ends at a multiple of 256, and what is past the end is 0
+    }
     return room.gpu;
 }
 DkGpuAddr PushShared(uint64_t address, uint32_t size) {
@@ -1134,7 +1138,9 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
         const uint32_t i = turn % count;
         if (i >= DK_NUM_STORAGE_BUFS) continue;
         push.AddOffset(i, 0);
-        if (std::find(r.stage.buffers.begin(), r.stage.buffers.end(), int(i)) == r.stage.buffers.end()) continue;
+        const auto in = [&](const std::vector<int>& all) { return std::find(all.begin(), all.end(), int(i)) != all.end(); };
+        const bool stored = in(r.stage.buffers), constant = in(r.stage.constants);
+        if (!stored && !constant) continue;
         const auto& b = info.buffers[i];
         const bool writes = computes && b.is_written && !b.IsSpecial();
         if (writes != (turn >= count)) continue;
@@ -1154,7 +1160,19 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
             else bytes = 0;
         }
         if (!bytes) { at = Push(from = zero, sizeof zero); bytes = sizeof zero; }
-        dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
+        if (stored) dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
+        if (constant) {
+            const uint32_t some = std::min(bytes, Shaders::ConstantBytes);
+            if (at & (DK_UNIFORM_BUF_ALIGNMENT - 1)) { // in the middle of what the video card computed
+                const Room room = Reserve(some);
+                if (room.gpu) {
+                    dkCmdBufCopyBuffer(cmd, at, room.gpu, some);
+                    Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+                }
+                at = room.gpu;
+            }
+            if (at) dkCmdBufBindUniformBuffer(cmd, stage, Shaders::FirstConstants + i, at, some);
+        }
         if (tracing && stage == DkStage_Fragment && regs.primitive_type == AmdGpu::PrimitiveType::RectList && bytes >= 4) { // the whole screen at once
             const uint32_t some = std::min(bytes / 4, 16u);
             float numbers[16];

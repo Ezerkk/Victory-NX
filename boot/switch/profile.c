@@ -57,7 +57,8 @@ static bool is_barrier(uint32_t code) { return (code & 0xfffff0ff) == 0xd50330bf
 static void note(Watched *w, u64 pc) { /* with the lock */
     if (pc < (uintptr_t)_start + 4 || pc >= code_end || pc & 3) { ++w->waiting; return; }
     const uint32_t *const at = (const uint32_t *)pc;
-    if ((at[-1] & 0xffe0001f) == 0xd4000001) { ++w->waiting; return; } /* after an SVC: in the system */
+    const uint32_t svc = 0xd4000001, mask = 0xffe0001f;
+    if ((at[0] & mask) == svc || (at[-1] & mask) == svc) { ++w->waiting; return; } /* in the system: it says one or the other */
     ++w->seen;
     const bool barrier = is_barrier(at[0]);
     w->barriers += barrier;
