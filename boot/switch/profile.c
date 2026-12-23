@@ -2,19 +2,24 @@
  * Where the processor's time goes while a program runs. 200 times a second the busiest threads stop for an instant, and
  * where each one was is counted: the function, if it is of the translated program, or 16 bytes of the code around it. It
  * also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
- * same time as another one. Only numbers leave from here. */
+ * same time as another one. Only numbers leave from here.
+ *
+ * It also tries two orders of the threads, one in each report, to know which one leaves the busy ones less time ready and
+ * without a core. The first is host_thread's. In the second the ones that sleep most of the time pass ahead of all, and the
+ * busy ones, of the program or not, of the rest. */
 #include "profile.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <switch.h>
 
-enum { THREADS = 128, CHOSEN = 4, PLACES = 1 << 15, WRITTEN = 400 };
+enum { THREADS = 128, CHOSEN = 4, CORES = 4, PLACES = 1 << 15, WRITTEN = 400 };
 #define OWN 0x80000000u
 typedef struct {
     Handle handle;
     char name[32];
-    u64 chosen_ticks, told_ticks;
+    u64 chosen_ticks, told_ticks, told_cores[CORES];
+    s32 usual; /* its priority from host_thread */
     uint32_t seen, waiting, translated, barriers;
 } Watched;
 typedef struct { uint32_t key, count, barriers; } Place; /* key: OWN and the offset / 16, or 1 + the number of the function */
@@ -28,15 +33,20 @@ static X64Function *functions; /* in the order of their code */
 static size_t function_count;
 static uintptr_t code_end;
 
-static u64 ticks_of(Handle handle) {
+static u64 own_ticks; /* of the thread that looks at the others */
+static bool second_order; /* now */
+
+static u64 ticks_in(Handle handle, u64 core) {
     u64 ticks = 0;
-    return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, TickCountInfo_Total)) ? ticks : 0;
+    return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, core)) ? ticks : 0;
 }
+static u64 ticks_of(Handle handle) { return ticks_in(handle, TickCountInfo_Total); }
 void profile_thread(uint32_t handle, const char *name) {
     mutexLock(&lock);
     if (thread_count < THREADS) {
         Watched *w = &threads[thread_count++];
-        *w = (Watched){.handle = handle};
+        *w = (Watched){.handle = handle, .usual = 0x3b};
+        svcGetThreadPriority(&w->usual, handle);
         snprintf(w->name, sizeof w->name, "%s", name);
         w->chosen_ticks = w->told_ticks = ticks_of(handle);
     }
@@ -112,6 +122,7 @@ static void *sample(void *unused) {
         for (int i = 0; i < count; ++i) good[i] = good[i] && note(&threads[chosen[i]], contexts[i].pc.x);
         for (int i = 0; i < count; ++i) for (int k = 0; k < count; ++k) together[chosen[i]][chosen[k]] += good[i] && good[k];
         ++turns;
+        own_ticks = ticks_of(threadGetCurHandle());
         mutexUnlock(&lock);
     }
     return NULL;
@@ -162,8 +173,14 @@ static void save(const char *name) {
     }
     fclose(file);
 }
+static void put_in_order(const Watched *last, int count, u64 passed) { /* with the lock. last: what each one worked until now */
+    for (int i = 0; i < count; ++i) {
+        const bool busy = last[i].told_ticks > passed / 5;
+        svcSetThreadPriority(threads[i].handle, !second_order ? (u32)threads[i].usual : busy ? 0x3a : threads[i].usual <= 0x3a ? 0x39 : 0x3b);
+    }
+}
 void profile_report(uint64_t frames, const char *file) {
-    static u64 before, frames_before;
+    static u64 before, frames_before, own_before;
     static Watched copy[THREADS];
     static Place now_places[PLACES];
     static uint32_t both[THREADS][THREADS];
@@ -180,6 +197,11 @@ void profile_report(uint64_t frames, const char *file) {
         const u64 ticks = ticks_of(w->handle);
         copy[i].told_ticks = ticks > w->told_ticks ? ticks - w->told_ticks : 0;
         w->told_ticks = ticks;
+        for (int core = 0; core < CORES; ++core) {
+            const u64 there = ticks_in(w->handle, (u64)core);
+            copy[i].told_cores[core] = there > w->told_cores[core] ? there - w->told_cores[core] : 0;
+            w->told_cores[core] = there;
+        }
         w->seen = w->waiting = w->translated = w->barriers = 0;
     }
     memcpy(now_places, places, sizeof places);
@@ -188,12 +210,17 @@ void profile_report(uint64_t frames, const char *file) {
     memset(together, 0, sizeof together);
     const uint32_t looked = turns;
     turns = 0;
+    const u64 own = own_ticks - own_before;
+    own_before = own_ticks;
+    const int order = 1 + second_order;
+    second_order = !second_order;
+    put_in_order(copy, count, passed);
     mutexUnlock(&lock);
     if (first || !new_frames) return;
     const double each = 1e-6 * (double)armTicksToNs(1000000) / 1e6 / (double)new_frames; /* ms by frame of a tick */
     u64 total = 0;
     for (int i = 0; i < count; ++i) total += copy[i].told_ticks;
-    printf("processador: %.2f núcleos ocupados; ms por quadro (de %.1f):", (double)total / (double)passed, (double)passed * each);
+    printf("processador: ordem %d, %.2f núcleos ocupados; ms por quadro (de %.1f; medir, %.2f):", order, (double)total / (double)passed, (double)passed * each, (double)own * each);
     for (int shown = 0; shown < 8; ++shown) {
         int most = 0;
         for (int i = 1; i < count; ++i) if (copy[i].told_ticks > copy[most].told_ticks) most = i;
@@ -201,6 +228,8 @@ void profile_report(uint64_t frames, const char *file) {
         if ((double)w->told_ticks * each < 0.5) break;
         printf("%s %s #%d %.1f", shown ? ";" : "", w->name, most, (double)w->told_ticks * each);
         if (w->seen > 50) printf(" (traduzido %u%%, barreiras %u%%)", w->translated * 100 / w->seen, w->barriers * 100 / w->seen);
+        if ((double)w->told_ticks * each > 5) printf(" em cada núcleo %.1f %.1f %.1f %.1f", (double)w->told_cores[0] * each, (double)w->told_cores[1] * each,
+                                                     (double)w->told_cores[2] * each, (double)w->told_cores[3] * each);
         w->told_ticks = 0;
     }
     printf("\n");

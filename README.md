@@ -32,8 +32,8 @@ Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já m
 - [x] Tradutor de shaders do PS4 para o Switch, testado no console com shaders escritos para isso; os 1.086 que o jogo mostrou no PC, em duas medições, traduzem e compilam
 - [x] Vídeo do jogo com deko3d: menus e lutas (os filmes ainda não)
 - [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
-- [ ] Profundidade limpa de uma vez, em vez de com um retângulo: escrito, falta rodar no console
-- [ ] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias: escrito, falta rodar no console
+- [x] Profundidade limpa de uma vez, em vez de com um retângulo
+- [x] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias
 - [ ] Uma luta completa
 
 ## Como vai funcionar

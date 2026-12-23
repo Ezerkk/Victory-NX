@@ -33,6 +33,7 @@
 #include "indices.h"
 #include "fill.h"
 #include "kept.h"
+#include "once.h"
 #include "outputs.h"
 #include "probe.h"
 #include "texture.h"
@@ -324,11 +325,11 @@ void Measured(Slot& s) { // after the video card is done with it
     stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
     ++stats.card_frames;
 }
-std::unordered_map<uint64_t, DkGpuAddr> shared; // what this frame has in the ring already
+Video::Once<DkGpuAddr> shared; // what this frame has in the ring already
 /* Now and then, in two frames in a row: how much of what is copied was the same, in the same place? */
 constexpr uint64_t CompareEvery = 64;
 std::unordered_map<uint64_t, uint64_t> seen;
-std::unordered_map<uint64_t, uint32_t> highest; // of the indices that this frame looked at already
+Video::Once<uint32_t> highest; // of the indices that this frame looked at already
 
 void GiveBack(const Slot::Back& back);
 void Begin() {
@@ -351,8 +352,8 @@ void Begin() {
     s.dead_descriptors.clear();
     s.extra.clear();
     ring_used = 0;
-    shared.clear();
-    highest.clear();
+    shared.Forget();
+    highest.Forget();
     dkCmdBufClear(cmd);
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
     Afresh();
@@ -451,9 +452,9 @@ DkGpuAddr Keep(uint64_t key, uint64_t address, uint32_t size) { // 0: it has to 
 }
 DkGpuAddr PushShared(uint64_t address, uint32_t size) {
     const uint64_t key = Mix(Mix(0, address), size);
-    if (const auto found = shared.find(key); found != shared.end()) return found->second;
+    if (const DkGpuAddr* const found = shared.Find(key)) return *found;
     video_reads(address, size);
-    if (size >= LeastKept) if (const DkGpuAddr at = Keep(key, address, size)) return shared[key] = at;
+    if (size >= LeastKept) if (const DkGpuAddr at = Keep(key, address, size)) return shared.Add(key, at);
     const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     if (frame % CompareEvery < 2) {
         const uint64_t sum = Sample(address, size, 64);
@@ -463,7 +464,7 @@ DkGpuAddr PushShared(uint64_t address, uint32_t size) {
             if (before != seen.end() && before->second == sum) stats.repeated += size;
         } else seen[key] = sum;
     }
-    return shared[key] = at;
+    return shared.Add(key, at);
 }
 
 /* ---- Descriptors ---- */
@@ -708,7 +709,7 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
     if (wait) WaitComputed();
     fed = true;
     const uint64_t key = Mix(Mix(Mix(1, address), size), batch);
-    if (const auto found = shared.find(key); found != shared.end()) return found->second;
+    if (const DkGpuAddr* const found = shared.Find(key)) return *found;
     const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     if (!at) return at;
     video_reads(address, size);
@@ -718,7 +719,7 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
         it->second.used = frame;
     });
     Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
-    return shared[key] = at;
+    return shared.Add(key, at);
 }
 /* Where the video card writes instead of there. What it does not write stays as it was. */
 DkGpuAddr Computed(uint64_t address, uint32_t size) {
@@ -1876,18 +1877,21 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (draw->index_size) {
         if (index_bytes > RingBytes / 4 || !Readable(draw->indices, index_bytes)) { ++stats.skipped; return; }
         const bool strip = regs.enable_primitive_restart;
-        const auto [known, is_new] = highest.try_emplace(Mix(Mix(Mix(2, draw->indices), index_bytes), draw->index_size | uint32_t(strip) << 8));
+        const uint64_t key = Mix(Mix(Mix(2, draw->indices), index_bytes), draw->index_size | uint32_t(strip) << 8);
         index_at = PushShared(draw->indices, index_bytes);
-        if (is_new) {
+        const uint32_t* known = highest.Find(key);
+        if (!known) {
             const void* from = reinterpret_cast<const void*>(uintptr_t(draw->indices));
             const auto same = kept.find(Mix(Mix(0, draw->indices), index_bytes)); // the ones that stay the same are looked at once
             const bool stays = same != kept.end() && same->second.place.chunk && same->second.used == frame;
             const uint32_t kind = draw->index_size | uint32_t(strip) << 8;
-            if (stays && same->second.highest_of == kind) known->second = same->second.highest;
-            else known->second = draw->index_size == 4 ? Video::Highest(static_cast<const uint32_t*>(from), draw->count, strip) : Video::Highest(static_cast<const uint16_t*>(from), draw->count, strip);
-            if (stays) same->second.highest = known->second, same->second.highest_of = kind;
+            uint32_t most;
+            if (stays && same->second.highest_of == kind) most = same->second.highest;
+            else most = draw->index_size == 4 ? Video::Highest(static_cast<const uint32_t*>(from), draw->count, strip) : Video::Highest(static_cast<const uint16_t*>(from), draw->count, strip);
+            if (stays) same->second.highest = most, same->second.highest_of = kind;
+            known = &highest.Add(key, most);
         }
-        vertices = std::min(known->second, 0xffffffu) + 1;
+        vertices = std::min(*known, 0xffffffu) + 1;
     }
     Spent(VIDEO_INDICES);
     BindBuffers(*vertex, regs, DkStage_Vertex, first_instance);
@@ -2115,7 +2119,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     tracing = false;
 }
 /* Something was written in the program's memory in the middle of the frame: what is in the ring may be old */
-extern "C" void video_written(void) { shared.clear(); highest.clear(); }
+extern "C" void video_written(void) { shared.Forget(); highest.Forget(); }
 
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;

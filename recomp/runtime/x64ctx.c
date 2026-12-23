@@ -37,16 +37,28 @@ void x64_set_rflags(X64Ctx *ctx, uint64_t flags) {
     ctx->sf = flags >> 7 & 1; ctx->df = flags >> 10 & 1; ctx->of = flags >> 11 & 1;
 }
 
+/* A program calls the same functions again and again by their addresses, and to look for one among tens of thousands took
+ * 3% of the processor in the game. Here is where each one was, for all the threads: only a number, which is checked. */
+static uint32_t recent[1 << 14];
+
 void x64_dispatch(X64Ctx *ctx, uint64_t address) {
     const uint64_t rva = address - ctx->image_base;
+    uint32_t *const place = &recent[rva * 0x9e3779b97f4a7c15ull >> 50];
+    const uint32_t before = __atomic_load_n(place, __ATOMIC_RELAXED);
+    if (before < ctx->function_count && ctx->functions[before].rva == rva) {
+        ctx->functions[before].run(ctx);
+        return;
+    }
     size_t low = 0, high = ctx->function_count;
     while (low < high) {
         size_t middle = low + (high - low) / 2;
         if (ctx->functions[middle].rva < rva) low = middle + 1;
         else high = middle;
     }
-    if (low < ctx->function_count && ctx->functions[low].rva == rva) ctx->functions[low].run(ctx);
-    else x64_trap(ctx, address, "endereço que não é de uma função");
+    if (low < ctx->function_count && ctx->functions[low].rva == rva) {
+        __atomic_store_n(place, (uint32_t)low, __ATOMIC_RELAXED);
+        ctx->functions[low].run(ctx);
+    } else x64_trap(ctx, address, "endereço que não é de uma função");
 }
 
 void x64_yield(void) {

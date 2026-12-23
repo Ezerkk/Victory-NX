@@ -485,6 +485,7 @@ static void test_fill(void) {
         corners(4, step == 2 ? left : whole, red_color);
         if (step > 2) r[0xa090] = SIDE / 2 | 1u << 31;
         draw(4);
+        if (step == 2 && !strncmp(said, "retângulo de profundidade desenhado", strlen("retângulo de profundidade desenhado"))) *said = 0; /* as it should */
         video_written(); /* the same corners change in the middle of the frame */
         in_front(PLAIN, SEEN, HIDES, STRIP, 0.5f);
         r[0xa090] = 0;

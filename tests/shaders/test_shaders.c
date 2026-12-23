@@ -123,7 +123,8 @@ uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
         return steps;
     }
     if (which == 2) {
-        const float twice = (float)(n & 7) * 2, more = twice + 3, less = 0 - (float)(n & 7); /* zero wins */
+        const float twice = (float)(n & 7) * 2, more = twice + 3; /* zero wins */
+        const float less = n & 7 ? -(float)(n & 7) : 0; /* and not -0, which GCC for the Switch makes of 0 - (float)0 */
         uint32_t bits[3];
         memcpy(bits, &twice, 4);
         memcpy(bits + 1, &more, 4);
