@@ -9,7 +9,8 @@ const ProgramTest programs[] = {
 #include "programs.inc"
 };
 const int program_count = sizeof programs / sizeof *programs;
-const uint64_t recomp_order_send = RVA_order_send, recomp_order_receive = RVA_order_receive;
+const uint64_t recomp_order_send = RVA_order_send, recomp_order_receive = RVA_order_receive,
+               recomp_order_send_data = RVA_order_send_data, recomp_order_receive_data = RVA_order_receive_data;
 _Alignas(64) uint8_t recomp_memory[MEMORY_SIZE];
 
 static uint64_t state;

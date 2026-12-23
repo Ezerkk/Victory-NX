@@ -74,11 +74,15 @@ typedef uint64_t __attribute__((may_alias, aligned(1))) x64_u64;
 
 /* Barriers that recomp/order.py puts in the translated code, so that other threads see its loads and stores in the
  * order x86 promises: what comes after waits for the loads (LOADS), what is stored after waits for the stores
- * (STORES), or both. When a function calls or returns, its loads are done but its stores may still be on their way.
- * So a native function called by translated code starts with X64_ORDER_STORES() and, if it reads memory that other
- * threads write, ends with X64_ORDER_LOADS(). X64_UNORDERED leaves them out, only to measure what they cost. */
+ * (STORES), or both. When a function calls or returns, its stores and its loads of data (the vector registers) may still
+ * be on their way. So a native function called by translated code starts with X64_ORDER_ALL() and, if it reads memory
+ * that other threads write, ends with X64_ORDER_LOADS(). X64_UNORDERED leaves them out, only to measure what they cost. */
 #if defined(X64_ORDER_WATCH) /* tests/recomp/order_watch.c */
 void x64_order_watch(int loads, int stores);
+void x64_order_data(int on); /* are the next accesses of data? */
+void x64_order_loaded(void); /* the last load is one that the rest waits for; the ones before it are not */
+#define X64_DATA(on) x64_order_data(on)
+#define X64_LOADED() x64_order_loaded()
 #define X64_ORDER_LOADS() x64_order_watch(1, 0)
 #define X64_ORDER_STORES() x64_order_watch(0, 1)
 #define X64_ORDER_ALL() x64_order_watch(1, 1)
@@ -96,6 +100,11 @@ void x64_order_watch(int loads, int stores);
 #define X64_ORDER_ALL() X64_ORDER_LOADS()
 #endif
 
+#ifndef X64_DATA
+#define X64_DATA(on) (void)0
+#define X64_LOADED() X64_ORDER_LOADS()
+#endif
+
 /* A load that everything after it waits for. ARM has an instruction for that, which costs about half of a barrier, but
  * it refuses an address that is not a multiple of the size. */
 #if defined(__aarch64__) && !defined(X64_UNORDERED)
@@ -111,7 +120,7 @@ void x64_order_watch(int loads, int stores);
 #define X64_LOAD(bits) \
     static inline uint##bits##_t x64_load##bits(uint64_t address) { \
         const uint##bits##_t value = X64_M##bits(address); \
-        X64_ORDER_LOADS(); \
+        X64_LOADED(); \
         return value; \
     }
 #endif

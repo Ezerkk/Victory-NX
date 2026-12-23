@@ -2,7 +2,7 @@
  * The program's threads: each one is a thread of this system with its own registers (X64Ctx), variables and stack. The
  * rules of each function, its errors and the marks of who waits for what follow runtime_thread.c and runtime_kernel.c
  * of PS4 Core, by HayatoG, which run the original x86 code instead. */
-#include "boot.h"
+#include "devices.h"
 #include "runtime.h"
 #include <pthread.h>
 #include <sched.h>
@@ -12,7 +12,7 @@
 
 #define ERROR(number) ((int32_t)(0x80020000u | (number)))
 enum { NOT_FOUND = 3, DEADLOCK = 11, NO_MEMORY = 12, INVALID = 22, AGAIN = 35 }; /* FreeBSD's numbers */
-enum { KEYS = 256, DESTRUCTOR_ROUNDS = 4, ATTRIBUTES = 0x41545452 };
+enum { KEYS = 256, WAITS = 8, DESTRUCTOR_ROUNDS = 4, ATTRIBUTES = 0x41545452 };
 enum { GUEST_STACK = 1 << 20, GUEST_STACK_LEAST = 64 << 10, PAGE = 0x1000 };
 /* A translated function keeps in this system's stack what the original had in registers: it needs more than the
  * original did, and only the thread's own stack size says how deep it goes. */
@@ -41,6 +41,8 @@ typedef struct Thread {
     const char *volatile waits;
     const void *volatile waits_object;
     char waits_name[32];
+    uint64_t waits_since;
+    struct { const char *kind; uint64_t time, told; } waited[WAITS]; /* in all, by kind */
     struct Thread *next;
 } Thread;
 
@@ -63,9 +65,36 @@ void runtime_wait_begin(const char *kind, const void *object, const char *name, 
     if (!current) return;
     current->waits_object = object;
     snprintf(current->waits_name, sizeof current->waits_name, "%s", name ? name : "");
+    current->waits_since = now_ns();
     current->waits = kind;
 }
-void runtime_wait_end(void) { if (current) current->waits = NULL; }
+void runtime_wait_end(void) {
+    if (!current || !current->waits) return;
+    int i = 0;
+    while (i < WAITS - 1 && current->waited[i].kind && current->waited[i].kind != current->waits) ++i; /* the last one takes the rest */
+    current->waited[i].kind = current->waits;
+    current->waited[i].time += now_ns() - current->waits_since;
+    current->waits = NULL;
+}
+void guest_thread_waits(uint64_t frames) {
+    if (!frames || pthread_mutex_trylock(&lock)) return;
+    const double each = 1e-6 / (double)frames;
+    printf("esperas, ms por quadro:");
+    for (Thread *t = threads; t; t = t->next) {
+        bool named = false;
+        for (int i = 0; i < WAITS && t->waited[i].kind && !t->finished; ++i) {
+            const uint64_t time = t->waited[i].time, now = time - t->waited[i].told;
+            t->waited[i].told = time;
+            if ((double)now * each < 1) continue;
+            printf(" %s%s %.1f", named ? "" : t->name, named ? "," : ":", (double)now * each);
+            printf(" %s", t->waited[i].kind);
+            named = true;
+        }
+        if (named) printf(";");
+    }
+    printf("\n");
+    pthread_mutex_unlock(&lock);
+}
 
 /* The program gives a handle, which may be of something that no longer exists */
 static Thread *find(const void *handle) {

@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * The screen (libSceVideoOut): buffers, the queue of frames that wait to be shown and the 59.94 Hz at which they are.
- * Rules and errors follow core/libraries/videoout of shadPS4. No frame is shown yet. */
+ * The screen (libSceVideoOut): buffers, the queue of frames that wait to be shown and the pace at which they are.
+ * Rules and errors follow core/libraries/videoout of shadPS4, except for two things that make no one wait for nothing:
+ * a frame that comes late is shown when it comes, not at the next refresh of a screen of 59.94 Hz (the real one is of who
+ * draws, drawing.h, and has a pace of its own); and the buffer on the screen is free as soon as there is another frame to
+ * take its place, since who draws made a copy of it. */
 #include "devices.h"
 #include <pthread.h>
 
@@ -26,48 +29,58 @@ _Static_assert(sizeof(Status) == 64, "SceVideoOutFlipStatus");
 uint64_t runtime_process_time_us(void), runtime_read_tsc(void); /* PS4 Core */
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t shown = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t shown = PTHREAD_COND_INITIALIZER, queued = PTHREAD_COND_INITIALIZER;
 static bool open, refreshing;
-static int rate, group_count, previous = -1;
+static int rate, group_count, kept = -1; /* kept: the buffer on the screen, until it is free */
 static struct { const void *memory; bool used; } buffers[SCREEN_BUFFERS];
 static _Alignas(64) uint64_t labels[SCREEN_BUFFERS];
 static Attribute attribute;
 static Status status = {.argument = -1, .buffer = -1};
 static struct { uint32_t buffer; int64_t argument; } queue[PENDING];
 static unsigned first;
-static uint64_t refreshes, first_flip, last_flip;
+static uint64_t started, first_flip, last_flip;
 
-/* Once for each refresh of the screen: the oldest frame of the queue becomes the one on the screen */
+static void let_go(void) { /* with the lock: the one on the screen can be drawn again */
+    if (kept >= 0) __atomic_store_n(&labels[kept], 0, __ATOMIC_RELEASE);
+    kept = -1;
+}
+/* The oldest frame of the queue becomes the one on the screen, if the one before had its time there */
 static void *refresh(void *unused) {
     (void)unused;
     host_thread(0, "tela");
-    for (uint64_t next = now_ns(); !devices_stopping;) {
-        next += REFRESH;
-        const uint64_t now = now_ns();
-        if (now > next + 4 * REFRESH) next = now; /* this system stopped for a while */
-        sleep_until(next);
-        pthread_mutex_lock(&lock);
-        if (++refreshes % (unsigned)(rate + 1) == 0 && status.pending) {
-            const uint32_t buffer = queue[first].buffer;
-            status.argument = queue[first].argument;
-            status.buffer = (int32_t)buffer;
-            status.time = runtime_process_time_us();
-            status.ticks = runtime_read_tsc();
-            ++status.count;
-            --status.pending;
-            --status.from_gpu;
-            first = (first + 1) % PENDING;
-            last_flip = now_ns();
-            if (!first_flip) first_flip = last_flip;
-            if (status.count == 1) printf("primeiro quadro entregue à tela: %ux%u\n", attribute.width, attribute.height);
-            /* The one that left the screen can be drawn again */
-            if (previous >= 0) __atomic_store_n(&labels[previous], 0, __ATOMIC_RELEASE);
-            previous = (int)buffer;
-            pthread_cond_broadcast(&shown);
-        }
-        pthread_mutex_unlock(&lock);
-    }
     pthread_mutex_lock(&lock);
+    started = now_ns();
+    for (uint64_t due = 0; !devices_stopping;) {
+        if (!status.pending) {
+            const struct timespec soon = deadline_after(REFRESH / 1000);
+            pthread_cond_timedwait(&queued, &lock, &soon);
+            continue;
+        }
+        const uint64_t now = now_ns(), time = (uint64_t)(rate + 1) * REFRESH;
+        if (now < due) {
+            pthread_mutex_unlock(&lock);
+            sleep_until(due);
+            pthread_mutex_lock(&lock);
+            continue;
+        }
+        due = now - due < REFRESH ? due + time : now + time; /* a small delay does not change the pace */
+        const uint32_t buffer = queue[first].buffer;
+        status.argument = queue[first].argument;
+        status.buffer = (int32_t)buffer;
+        status.time = runtime_process_time_us();
+        status.ticks = runtime_read_tsc();
+        ++status.count;
+        --status.pending;
+        --status.from_gpu;
+        first = (first + 1) % PENDING;
+        last_flip = now;
+        if (!first_flip) first_flip = last_flip;
+        if (status.count == 1) printf("primeiro quadro entregue à tela: %ux%u\n", attribute.width, attribute.height);
+        let_go();
+        kept = (int)buffer;
+        if (status.pending) let_go();
+        pthread_cond_broadcast(&shown);
+    }
     refreshing = false;
     pthread_cond_broadcast(&shown);
     pthread_mutex_unlock(&lock);
@@ -85,6 +98,8 @@ void video_flip(uint32_t buffer, int64_t argument) {
     queue[place].argument = argument;
     ++status.pending;
     ++status.from_gpu;
+    if (status.pending == 1) let_go();
+    pthread_cond_signal(&queued);
     status.submitted = runtime_read_tsc();
     pthread_mutex_unlock(&lock);
 }
@@ -99,6 +114,7 @@ const void *video_buffer(uint32_t buffer, uint32_t *width, uint32_t *height, boo
     return memory;
 }
 
+uint64_t video_frames(void) { return __atomic_load_n(&status.count, __ATOMIC_RELAXED); }
 void video_report(void) {
     if (!open) return;
     const double seconds = (double)(last_flip - first_flip) / 1e9;
@@ -106,7 +122,7 @@ void video_report(void) {
     const uint64_t time = now_ns(), frames = status.count;
     const double passed = (double)(time - (time_before ? time_before : first_flip)) / 1e9;
     printf("tela: %llu quadros entregues em %llu atualizações (%.1f por segundo; %.1f desde o último aviso), %d na fila\n",
-           (unsigned long long)frames, (unsigned long long)refreshes, seconds > 0 ? (double)(frames - 1) / seconds : 0.0,
+           (unsigned long long)frames, (unsigned long long)((time - started) / REFRESH), seconds > 0 ? (double)(frames - 1) / seconds : 0.0,
            passed > 0 ? (double)(frames - frames_before) / passed : 0.0, status.pending);
     time_before = time;
     frames_before = frames;

@@ -59,13 +59,15 @@ enum { SCREEN_BUFFERS = 16 };
 uint64_t *video_labels(int32_t handle); /* one for each buffer, 1 while it waits or is on the screen; or NULL */
 void video_flip(uint32_t buffer, int64_t argument); /* the video card got to the end of the frame */
 const void *video_buffer(uint32_t buffer, uint32_t *width, uint32_t *height, bool *bgra); /* its memory */
+uint64_t video_frames(void); /* how many were shown */
 void video_report(void);
 
 /* ---- The video card ---- */
 enum { GPU_EVENT_END = 0x40, COMPUTE_PIPES = 7, COMPUTE_QUEUES = 8 };
 enum { NOP_FLIP = 0x68750776 }; /* the mark that gnm.c leaves where the frame ends */
 void gpu_submit(const uint32_t *commands, uint32_t size, const uint32_t *constants, uint32_t constants_size); /* in dwords */
-void gpu_queue_flip(uint32_t buffer, int64_t argument); /* for the next NOP_FLIP, in order */
+void gpu_queue_flip(uint32_t buffer, int64_t argument, const uint32_t *commands); /* for the next NOP_FLIP, in order */
+void gpu_asked(void); /* the program is going to wait for an event */
 void gpu_frame_done(void);
 bool gpu_accepts(void); /* false: the last frame is still running, and the next gpu_submit will wait for it */
 uint32_t gpu_map_ring(uint32_t pipe, const uint32_t *ring, uint32_t size, uint32_t *read_pointer); /* its number, 0: no more */

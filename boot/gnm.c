@@ -235,7 +235,7 @@ static ABI int32_t submit_and_flip(uint32_t count, Lists draws, const uint32_t *
     }
     pthread_mutex_lock(&sending);
     end_frame(end, (uintptr_t)&labels[buffer]);
-    gpu_queue_flip(buffer, argument);
+    gpu_queue_flip(buffer, argument, draws[0]);
     send(count, draws, sizes, constants, constant_sizes);
     pthread_mutex_unlock(&sending);
     return 0;

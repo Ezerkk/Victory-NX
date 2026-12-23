@@ -56,6 +56,10 @@ static uint32_t index_type, instances = 1;
 static uint64_t index_base, indirect_base;
 static uint64_t indirect_draws; /* they are not drawn yet */
 static struct { uint64_t submissions, frames, draws, dispatches, unknown; } total;
+/* Who waits for whom, of the queue of graphics: how long it had nothing to do and how long it waited for memory (which is
+ * for the screen), in ns; with how many frames in it the program came to wait for its events; and from how many places
+ * the frames come, which says how many the program can prepare at the same time */
+static struct { uint64_t idle, held, asked[4]; const uint32_t *places[8]; unsigned place_count; } pace;
 
 const char *gpu_here(void) {
     static _Thread_local char text[48];
@@ -105,6 +109,7 @@ static bool compare(uint32_t function, uint32_t value, uint32_t reference) {
 /* Who writes it may be another queue, the screen or the program */
 static void wait_memory(Queue *q, uint64_t address, uint32_t function, uint32_t reference, uint32_t mask) {
     const uint32_t *const place = (const uint32_t *)(uintptr_t)address;
+    const uint64_t since = q == queues ? now_ns() : 0;
     for (unsigned turns = 0; !devices_stopping && !compare(function, __atomic_load_n(place, __ATOMIC_ACQUIRE) & mask, reference); ++turns) {
         q->wait_value = reference;
         q->wait_mask = mask;
@@ -113,6 +118,7 @@ static void wait_memory(Queue *q, uint64_t address, uint32_t function, uint32_t 
         else sleep_ns(100000);
     }
     q->wait_address = NULL;
+    if (q == queues) pace.held += now_ns() - since;
 }
 
 /* ---- Packets ---- */
@@ -325,7 +331,9 @@ static void *run_queue(void *argument) {
     host_thread(0, "placa de vídeo");
     pthread_mutex_lock(&lock);
     for (;;) {
+        const uint64_t since = now_ns();
         while (!q->count && !devices_stopping) pthread_cond_wait(&work_arrived, &lock);
+        if (q == queues) pace.idle += now_ns() - since;
         if (devices_stopping) break;
         const Work work = q->works[q->first];
         pthread_mutex_unlock(&lock);
@@ -371,8 +379,17 @@ void gpu_submit(const uint32_t *commands, uint32_t size, const uint32_t *constan
     ++total.submissions;
     pthread_mutex_unlock(&lock);
 }
-void gpu_queue_flip(uint32_t buffer, int64_t argument) {
+void gpu_asked(void) {
     pthread_mutex_lock(&lock);
+    const unsigned frames = flip_last - flip_first;
+    ++pace.asked[frames < 3 ? frames : 3];
+    pthread_mutex_unlock(&lock);
+}
+void gpu_queue_flip(uint32_t buffer, int64_t argument, const uint32_t *commands) {
+    pthread_mutex_lock(&lock);
+    unsigned place = 0;
+    while (place < pace.place_count && pace.places[place] != commands) ++place;
+    if (place == pace.place_count && place < sizeof pace.places / sizeof *pace.places) pace.places[pace.place_count++] = commands;
     while (flip_last - flip_first == 64) pthread_cond_wait(&work_done, &lock);
     flips[flip_last % 64].buffer = buffer;
     flips[flip_last++ % 64].argument = argument;
@@ -440,6 +457,18 @@ void gpu_report(void) {
         if (q->count) printf("  fila %d: %u envios, comando %#x", i, q->count, q->command);
         if (q->count && place) printf(", espera %#x em %p (máscara %#x, agora %#x)", q->wait_value, (const void *)place, q->wait_mask, *place);
         if (q->count) printf("\n");
+    }
+    static uint64_t frames_before, idle_before, held_before;
+    const uint64_t frames = total.frames - frames_before;
+    if (frames) {
+        const double each = 1e-6 / (double)frames;
+        printf("placa de vídeo, ms por quadro: %.1f sem trabalho, %.1f esperando a tela; o jogo a esperou com 0, 1, 2 e mais quadros na fila: "
+               "%llu, %llu, %llu, %llu vezes; quadros vindos de %u lugares\n", (double)(pace.idle - idle_before) * each, (double)(pace.held - held_before) * each,
+               (unsigned long long)pace.asked[0], (unsigned long long)pace.asked[1], (unsigned long long)pace.asked[2], (unsigned long long)pace.asked[3],
+               pace.place_count);
+        frames_before = total.frames, idle_before = pace.idle, held_before = pace.held;
+        memset(pace.asked, 0, sizeof pace.asked);
+        pace.place_count = 0;
     }
     if (indirect_draws) printf("  %llu desenhos com a conta na memória, que ainda não são feitos\n", (unsigned long long)indirect_draws);
     drawing_report();

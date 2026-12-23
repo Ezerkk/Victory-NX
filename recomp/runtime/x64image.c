@@ -111,7 +111,7 @@ void x64_call_import(X64Ctx *ctx, const X64Image *image, uint32_t number) {
         else x64_trap(ctx, ctx->image_base + image->size, import->name);
         return;
     }
-    X64_ORDER_STORES();
+    X64_ORDER_ALL();
     if (native->translated) native->translated(ctx);
     else x64_call_native(ctx, native->function);
     X64_ORDER_LOADS();

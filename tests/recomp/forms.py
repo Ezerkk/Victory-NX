@@ -221,7 +221,7 @@ def case(raw, factory, empty=None):
         if not ins.has_lock_prefix and integer.CODE[ins.code] not in ("BSWAP_R16", "LEAVEW"):  # no compiler makes these two
             UNTRANSLATED.add(integer.CODE[ins.code])
         return None
-    if order.small_load(ins) and order.accesses(ins, order.Stack([ins]), lambda rva: False)[0]:
+    if order.small_load(ins) and order.accesses(ins, order.Stack([ins], [[]], 0), None, lambda rva: False)[0]:
         body = order.order_load(body)  # the other kind of load is in the programs
     pointers = small = written = 0
     prepare, argument, displacement = NONE, 0, 0

@@ -134,6 +134,7 @@ static int take(Queue *q, Event *out, int most) {
     return count;
 }
 static ABI int32_t wait_events(int64_t handle, Event *out, int32_t most, int32_t *count, const uint32_t *microseconds) {
+    gpu_asked();
     pthread_mutex_lock(&lock);
     Queue *q = find(handle);
     int32_t result = !q ? ERROR(BAD_HANDLE) : !out ? ERROR(BAD_ADDRESS) : most < 1 ? ERROR(INVALID) : 0;

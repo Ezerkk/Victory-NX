@@ -130,6 +130,10 @@ void boot_progress(void) {
     video_report();
     gpu_report();
     audio_report();
+    static uint64_t told;
+    const uint64_t frames = video_frames();
+    guest_thread_waits(frames - told);
+    told = frames;
 }
 void boot_report(void) {
     if (!image) return;

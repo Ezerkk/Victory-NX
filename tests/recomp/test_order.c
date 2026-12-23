@@ -58,9 +58,10 @@ WORK(work) {
 }
 
 /* How many times the receiver saw old data */
-static uint64_t late(const X64Function *functions, int sender_core, int receiver_core) {
+static uint64_t late(const X64Function *functions, int data, int sender_core, int receiver_core) {
     memset(mailbox, 0, sizeof mailbox);
-    Job send = {functions, recomp_order_send, 0, stacks[0], 0}, receive = {functions, recomp_order_receive, 0, stacks[1], 0};
+    Job send = {functions, data ? recomp_order_send_data : recomp_order_send, 0, stacks[0], 0};
+    Job receive = {functions, data ? recomp_order_receive_data : recomp_order_receive, 0, stacks[1], 0};
     Worker sender, receiver;
     CHECK(start(&receiver, work, &receive, receiver_core));
     const int sending = start(&sender, work, &send, sender_core);
@@ -113,9 +114,10 @@ int main(void) {
     FILE *file = fopen(REPORT, "w");
     static const int cores[PAIRS][2] = {{1, 2}, {2, 1}, {0, 2}};
     uint64_t with = 0, without = 0, time_with = 0, time_without = 0;
-    for (int i = 0; i < PAIRS; ++i) {
-        const uint64_t a = late(x64_functions, cores[i][0], cores[i][1]), b = late(x64_unordered_functions, cores[i][0], cores[i][1]);
-        if (file) fprintf(file, "nucleos %d e %d: atrasadas com barreiras %llu, sem barreiras %llu, de %d\n", cores[i][0], cores[i][1],
+    for (int i = 0; i < 2 * PAIRS; ++i) {
+        const int *const pair = cores[i / 2], data = i % 2;
+        const uint64_t a = late(x64_functions, data, pair[0], pair[1]), b = late(x64_unordered_functions, data, pair[0], pair[1]);
+        if (file) fprintf(file, "nucleos %d e %d, %s: atrasadas com barreiras %llu, sem barreiras %llu, de %d\n", pair[0], pair[1], data ? "vetores" : "inteiros",
                           (unsigned long long)a, (unsigned long long)b, MESSAGES);
         with += a;
         without += b;

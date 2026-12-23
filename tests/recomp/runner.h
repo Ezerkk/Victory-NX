@@ -42,7 +42,7 @@ uint64_t recomp_output_hash(uint64_t result, const uint8_t *output);
 uint64_t recomp_run_program(uint8_t *image, int number, int round, uint8_t *output);
 /* Any function of them, with a stack of STACK_SIZE. False: it did not give the registers back as they were */
 int recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva, uint8_t *stack, void *first, uint64_t second, uint64_t *result);
-extern const uint64_t recomp_order_send, recomp_order_receive;
+extern const uint64_t recomp_order_send, recomp_order_receive, recomp_order_send_data, recomp_order_receive_data;
 extern const X64Function x64_functions[], x64_unordered_functions[]; /* the second without barriers, to compare */
 extern const size_t x64_function_count;
 #endif

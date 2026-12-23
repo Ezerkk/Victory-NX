@@ -63,6 +63,7 @@ uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx, void *argument));
 bool guest_thread_start(const char *name, uint64_t (*work)(X64Ctx *ctx, void *argument), void *argument);
 X64Ctx *guest_context(void); /* of the thread that calls, or NULL */
 void guest_thread_report(void (*describe)(const X64Ctx *ctx));
+void guest_thread_waits(uint64_t frames); /* how long each one waited since the last time, for each of these frames */
 bool guest_memory_has(const void *start, size_t size); /* it is all of the program */
 bool guest_memory_cached(const void *at); /* the program asked for memory there that its processor reads well */
 void guest_memory_report(void);

@@ -157,8 +157,23 @@ static int gpu(void) {
     return 0;
 }
 
+/* The commands of a frame that only waits for its buffer and writes `value` in label[40] */
+static int one_frame(int handle, uint32_t number, uint32_t value) {
+    volatile uint32_t *const label = memory + 0x1000;
+    List list = {memory + number % 2 * 0x400, memory + number % 2 * 0x400};
+    CHECK(!sceGnmInsertWaitFlipDone(list.at, 7, handle, number % 2));
+    list.at += 7;
+    ADD(&list, WRITE, 0x500, LOW(label + 40), HIGH(label), value);
+    uint32_t *const last = list.at;
+    for (int j = 0; j < 64; ++j) last[j] = 0;
+    last[0] = PACKET(NOP, 63);
+    last[1] = 0x68750777;
+    const uint32_t *commands = list.start, size = (uint32_t)(last + 64 - list.start) * 4;
+    CHECK(!sceGnmSubmitAndFlipCommandBuffers(1, &commands, &size, 0, 0, handle, number % 2, 1, number) && !sceGnmSubmitDone());
+    return 0;
+}
 static int screen(void) {
-    enum { FRAMES = 12 };
+    enum { FRAMES = 12, SLOW = 8 };
     static uint32_t attribute[10];
     static void *buffers[2];
     ScreenStatus status;
@@ -197,6 +212,25 @@ static int screen(void) {
     CHECK(status.argument == 1000 + FRAMES - 1 && status.buffer == (FRAMES - 1) % 2 && !status.pending && !status.from_gpu);
     CHECK(label[40] == FRAMES && label[41] == 100 + (FRAMES - 1) / 3 * 3);
     CHECK(sceKernelGetProcessTime() - start >= (FRAMES - 1) * 33000); /* at the pace of the screen */
+
+    /* A frame that comes late is shown at once, and the buffer that it replaces is free at once too. Most of the times:
+     * this system may have something else to do. */
+    int soon = 0, free_soon = 0;
+    for (uint32_t i = 0; i < SLOW; ++i) {
+        const uint32_t number = FRAMES + 2 * i;
+        sceKernelUsleep(41000);
+        const uint64_t before = sceKernelGetProcessTime();
+        CHECK(!one_frame(handle, number, 1000 + number));
+        do { CHECK(!sceVideoOutGetFlipStatus(handle, &status) && soon_enough(start)); sceKernelUsleep(300); } while (status.count <= number);
+        soon += sceKernelGetProcessTime() - before < 8000;
+        const uint64_t again = sceKernelGetProcessTime();
+        CHECK(!one_frame(handle, number + 1, 1001 + number)); /* too early to be shown, but in a buffer that is free */
+        while (label[40] != 1001 + number && soon_enough(start)) sceKernelUsleep(300);
+        free_soon += sceKernelGetProcessTime() - again < 8000;
+        do { CHECK(!sceVideoOutGetFlipStatus(handle, &status) && soon_enough(start)); sceKernelUsleep(300); } while (status.count <= number + 1);
+        CHECK(sceKernelGetProcessTime() - before >= 16000); /* what the first one was late is not added to the pace */
+    }
+    CHECK(soon > SLOW / 2 && free_soon > SLOW / 2);
     return 0;
 }
 

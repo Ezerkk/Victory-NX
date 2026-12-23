@@ -365,6 +365,57 @@ PROGRAM order_receive(Mailbox *box, u64 count) {
     return wrong;
 }
 
+/* The same with what order.py calls data: it goes through the vector registers, to two cache lines, and only
+ * the sign that it is there is ordinary */
+typedef u64 Two __attribute__((vector_size(16)));
+PROGRAM order_send_data(Mailbox *box, u64 count) {
+    for (u64 i = 1; i <= count; ++i) {
+        volatile Two *const to = (volatile Two *)box->data[i & 7];
+        to[0] = (Two){i, i};
+        to[4] = (Two){i, i}; /* another cache line */
+        box->ready = i;
+    }
+    return 0;
+}
+PROGRAM order_receive_data(Mailbox *box, u64 count) {
+    u64 wrong = 0, ready = 0, at = 0;
+    while (ready < count) {
+        at = (at + 1) & 7;
+        ready = box->ready;
+        const volatile Two *const from = (const volatile Two *)box->data[at];
+        const Two far = from[4], near = from[0];
+        wrong += far[0] + 8 <= ready || near[1] + 8 <= ready;
+    }
+    return wrong;
+}
+
+/* A queue where each item is copied with the vector registers and then counted, with part of the stack given away and
+ * more values than registers: what order.py treats in different ways, together */
+typedef struct { Two place; float weight, turn; u64 kind; } Item;
+__attribute__((noinline)) static void put(Item *queue, u64 *count, const Item *item) {
+    queue[*count & 7] = *item;
+    *count += 1;
+}
+PROGRAM data_and_signs(u64 *out, u64 seed) {
+    Item *const queue = (Item *)out, item = {0};
+    u64 *const count = out + 64, *const kinds = out + 65, sum = 0;
+    *count = 0;
+    for (int i = 0; i < 8; ++i) queue[i] = item, kinds[i] = 0;
+    for (u64 i = 0; i < 100; ++i) {
+        const u64 a = next(&seed), b = next(&seed), c = next(&seed), d = next(&seed), e = next(&seed), f = next(&seed);
+        item.place += (Two){a, b};
+        item.weight = (float)(c & 0xffff) * .5f + queue[a & 7].weight * .25f;
+        item.turn = item.weight - (float)(d & 0xff);
+        item.kind = e & 7;
+        put(queue, count, &item);
+        kinds[item.kind] += f >> 40;
+        queue[b & 7].turn = queue[c & 7].weight;
+        kinds[d & 7] ^= *count;
+        sum += (a ^ b) + (c ^ d) * 3 + (e ^ f) * 5;
+    }
+    return sum;
+}
+
 /* Registers that a path changes and another gets from a call, before both meet: the translation keeps them in
  * variables and must not give back an old value. It needs assembly, since C does not rely on what calls leave there. */
 __asm__(".text\n"

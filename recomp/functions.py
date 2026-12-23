@@ -275,6 +275,8 @@ class Program:
             barrier, how = plan[k]
             if how:
                 body = order.order_load(body, how)
+            if order.is_data(ins):
+                body = ["X64_DATA(1);", *body, "X64_DATA(0);"]  # for tests/recomp/order_watch.c
             if barrier:
                 body.insert(0, f"X64_ORDER_{barrier}();")
             next_one = ins.ip + ins.len
