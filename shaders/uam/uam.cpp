@@ -12,7 +12,8 @@
 #include "../shaders.h"
 
 extern int gow3_uam_ldg; // of OlympusPort's UAM: LDG and not LD
-bool uam_single, uam_plain; // of ounce2nx.patch
+extern "C" int gow3_uam_safe_sched; // the same: 1, each instruction waits for all
+bool uam_plain; // of ounce2nx.patch
 
 namespace {
 
@@ -85,7 +86,7 @@ extern "C" void* shader_compile(const char* glsl, int stage, size_t* size, char*
     std::lock_guard<std::mutex> lock(one);
     said.clear();
     gow3_uam_ldg = std::strstr(glsl, SHADER_NEAR) != nullptr;
-    uam_single = std::strstr(glsl, SHADER_PAIRED) == nullptr;
+    gow3_uam_safe_sched = std::strstr(glsl, SHADER_SLOW) != nullptr;
     uam_plain = std::strstr(glsl, SHADER_PLAIN) != nullptr;
     std::vector<uint8_t> module;
     {

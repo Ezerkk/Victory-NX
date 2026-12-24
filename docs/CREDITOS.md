@@ -34,7 +34,7 @@ O que já foi reaproveitado:
 | `shaders/patches/degamma.patch` | Mudança nossa em `ir/passes/resource_patching_pass.cpp` do shadPS4 (sRGB pedido na leitura, feito pela placa quando ela sabe) |
 | `shaders/patches/four_at_once.patch` | Mudança nossa em `backend/spirv/emit_spirv_context_get_set.cpp` do shadPS4 (quatro números de um buffer lidos e gravados de uma vez) |
 | `shaders/uam/uam.cpp` | Adaptado de `switch/uam/gow3_uam.cpp` do OlympusPort, de KaueSantosOFC |
-| `shaders/uam/ounce2nx.patch` | Otimizações e correções do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `tools/shaders/uam/o2n-uam.patch`), de traumzip e contribuidores, para o Mesa (MIT) que vem no UAM; ficou de fora o que é só dos programas do Switch 2 e das ferramentas deles, e entraram as marcas que ligam e desligam cada parte |
+| `shaders/uam/ounce2nx.patch` | Otimizações e correções do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `tools/shaders/uam/o2n-uam.patch`), de traumzip e contribuidores, para o Mesa (MIT) que vem no UAM; ficou de fora o que é só dos programas do Switch 2 e das ferramentas deles, e as mudanças que só aceleram a compilação; entrou a marca que desliga as otimizações, para comparar (versão 0.1.7) |
 | `shaders/uam/patches/` | Do projeto, para o Mesa (MIT) que vem no UAM; a ideia é a do `mul_zero_wins` do próprio Mesa |
 | `shaders/uam/build.sh` | Conforme os `meson.build` do UAM, de fincs, e `tools/uam_build/build_switch.py` do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |

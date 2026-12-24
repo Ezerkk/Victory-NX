@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * The optimizations of Ounce2NX in the shader compiler (shaders/uam/ounce2nx.patch), on the video card: the scenes of
- * tests/uam are drawn with and without them, and with and without two instructions at a time, many times. Every point must
- * be the same always. And how long the card takes with each one. */
+ * tests/uam are drawn with and without them, many times. Each one must be, in every point and always, what the same
+ * instructions give when each waits for all before it: the waits are what the PC cannot run. Between the two there may be
+ * last digits, as a product and a sum may be one instruction, which rounds once. And how long the card takes. */
 #include "../shaders/shaders.h"
 #include "../tests/check.h"
 #include "../tests/uam/random.h"
@@ -25,9 +26,9 @@ static const char conditions[] = {
 #embed "../tests/uam/ps-tests.glsl"
     , 0};
 enum { WIDE = 1280, HIGH = 720, POINTS = WIDE * HIGH, ACROSS = 96, DOWN = 54, LAYERS = 6, TEXELS = 64 };
-enum { LARGE = 2, SCENES = LARGE + 24, WAYS = 4, SAFE = 2, FRAMES = 20, FEW = 2, TEXT = 32 << 10 }; /* scenes: the two above, and ones by chance */
-static const char *const marks[WAYS] = {SHADER_PLAIN SHADER_PAIRED, SHADER_PAIRED, SHADER_PLAIN, ""};
-static const char *const names[WAYS] = {"antigo", "novo com dupla", "antigo sem dupla", "novo"};
+enum { LARGE = 2, SCENES = LARGE + 24, WAYS = 4, SLOW = 2, FRAMES = 20, FEW = 2, TEXT = 32 << 10 }; /* scenes: the two above, and ones by chance; the first ways are the slow ones, of the two that follow */
+static const char *const marks[WAYS] = {SHADER_PLAIN SHADER_SLOW, SHADER_SLOW, SHADER_PLAIN, ""};
+static const char *const names[WAYS] = {"", "", "sem otimizações", "novo"};
 enum { BONES = 0, NUMBERS = 0x1000, IMAGE_AT = 0x2000, SAMPLER_AT = 0x2100, CLOCKS = 0x2200, PICTURE = 0x3000, CORNERS = 0x8000,
        INDICES = CORNERS + 36 * (ACROSS + 1) * (DOWN + 1), DATA = INDICES + 12 * ACROSS * DOWN, CODE = 2 << 20 };
 typedef struct { float place[4]; uint8_t bone[4]; float weight[4]; } Corner;
@@ -230,6 +231,12 @@ static double draw(const DkShader *vertex, const DkShader *pixel) { /* milliseco
     return (double)dkTimestampToNs(clocks[3] - clocks[1]) / 1e6;
 }
 
+static int distance(const uint8_t *a, const uint8_t *b) { /* of two points, in the color that is farther */
+    int far = 0;
+    for (int k = 0; k < 4; ++k) far = abs(a[k] - b[k]) > far ? abs(a[k] - b[k]) : far;
+    return far;
+}
+
 int test_compiler(void) {
     pthread_attr_t attributes;
     pthread_t thread;
@@ -239,8 +246,8 @@ int test_compiler(void) {
     pthread_join(thread, NULL);
     pthread_attr_destroy(&attributes);
     if (*errors) check_failed("compilador", 0, errors, 0, 1);
-    CHECK(sizes[0][1] < sizes[0][0] && sizes[1][1] < sizes[1][0]); /* the marks do something */
-    CHECK(memcmp(modules[0][1], modules[0][3], sizes[0][3]));
+    CHECK(sizes[0][3] < sizes[0][2] && sizes[1][3] < sizes[1][2]); /* the marks do something */
+    CHECK(sizes[0][1] == sizes[0][3] && memcmp(modules[0][1], modules[0][3], sizes[0][3]));
 
     start();
     static DkShader shaders[SCENES + 1][WAYS];
@@ -256,50 +263,57 @@ int test_compiler(void) {
             free(modules[scene][way]), modules[scene][way] = NULL;
         }
     const uint8_t *const seen = dkMemBlockGetCpuAddr(seen_memory);
-    uint8_t *const wanted = malloc(POINTS * 4);
-    CHECK(wanted);
+    uint8_t *const wanted[SLOW] = {malloc(POINTS * 4), malloc(POINTS * 4)}; /* what each one must be */
+    CHECK(wanted[0] && wanted[1]);
     static double took[3][WAYS]; /* the two scenes, and a mean of the ones by chance */
     static uint64_t wrong[WAYS];
+    static int apart, most_apart; /* points where the two are more than a last digit apart */
     static int frames[WAYS], most[WAYS], where[WAYS], drawn, plain_scenes, unsure; /* unsure: the same thing, twice, and not the same image */
     for (int scene = 0; scene < SCENES; ++scene) {
         const int count = scene < LARGE ? FRAMES : FEW, kind = scene < LARGE ? scene : LARGE;
-        draw(&shaders[SCENES][SAFE], &shaders[scene][SAFE]); /* what the others must be */
-        memcpy(wanted, seen, POINTS * 4);
-        draw(&shaders[SCENES][SAFE], &shaders[scene][SAFE]);
-        unsure += memcmp(wanted, seen, POINTS * 4) != 0;
+        for (int way = 0; way < SLOW; ++way) {
+            draw(&shaders[SCENES][way], &shaders[scene][way]);
+            memcpy(wanted[way], seen, POINTS * 4);
+            draw(&shaders[SCENES][way], &shaders[scene][way]);
+            unsure += memcmp(wanted[way], seen, POINTS * 4) != 0;
+        }
+        for (int i = 0; i < POINTS; ++i) {
+            const int far = distance(wanted[0] + 4 * i, wanted[1] + 4 * i);
+            apart += far > 2;
+            if (far > most_apart) most_apart = far;
+        }
         int colors = 0; /* a scene of a single color would say nothing */
-        for (int i = 1; i < POINTS; ++i) colors += memcmp(wanted + 4 * i, wanted, 4) != 0;
+        for (int i = 1; i < POINTS; ++i) colors += memcmp(wanted[1] + 4 * i, wanted[1], 4) != 0;
         plain_scenes += colors < POINTS / 4;
         for (int frame = 0; frame < count; ++frame)
-            for (int way = 0; way < WAYS; ++way) {
+            for (int way = SLOW; way < WAYS; ++way) {
                 took[kind][way] += draw(&shaders[SCENES][way], &shaders[scene][way]) / count / (kind == LARGE ? SCENES - LARGE : 1);
                 ++drawn;
-                if (!memcmp(seen, wanted, POINTS * 4)) continue;
+                if (!memcmp(seen, wanted[way - SLOW], POINTS * 4)) continue;
                 if (!frames[way]++) where[way] = scene;
                 for (int i = 0; i < POINTS; ++i) {
-                    int far = 0;
-                    for (int k = 0; k < 4; ++k) far = abs(seen[4 * i + k] - wanted[4 * i + k]) > far ? abs(seen[4 * i + k] - wanted[4 * i + k]) : far;
+                    const int far = distance(seen + 4 * i, wanted[way - SLOW] + 4 * i);
                     wrong[way] += far > 0;
                     if (far > most[way]) most[way] = far;
                 }
             }
     }
-    free(wanted);
+    free(wanted[0]), free(wanted[1]);
     stop();
     char times[400], bad[500] = "";
-    snprintf(times, sizeof times, "luzes %.2f %.2f %.2f %.2f ms, testes %.2f %.2f %.2f %.2f ms, sorteadas %.2f %.2f %.2f %.2f ms", took[0][0], took[0][1], took[0][2], took[0][3],
-             took[1][0], took[1][1], took[1][2], took[1][3], took[2][0], took[2][1], took[2][2], took[2][3]);
+    snprintf(times, sizeof times, "luzes %.2f %.2f ms, testes %.2f %.2f ms, sorteadas %.2f %.2f ms; entre os dois, até %d de 255 e %d pontos longe",
+             took[0][SLOW], took[0][SLOW + 1], took[1][SLOW], took[1][SLOW + 1], took[2][SLOW], took[2][SLOW + 1], most_apart, apart);
     for (int way = 0; way < WAYS; ++way)
         if (frames[way]) {
             const size_t used = strlen(bad);
             snprintf(bad + used, sizeof bad - used, "%s: %d quadros diferentes, %llu pontos, até %d, desde a cena %d; ", names[way], frames[way], (unsigned long long)wrong[way], most[way], where[way]);
         }
-    if (*bad || unsure) {
+    if (*bad || unsure || apart > POINTS / 1000 * SCENES) {
         char all[900];
         snprintf(all, sizeof all, "%s%d cenas incertas; %s", bad, unsure, times);
         check_failed("compilador", 0, all, 1, 0);
     }
     CHECK_EQ(plain_scenes, 0);
-    test_note("%d quadros de %d cenas, todos iguais; antigo, novo com dupla, antigo sem dupla e novo: %s; compilar %.0f %.0f %.0f %.0f ms", drawn, SCENES, times, compiling[0], compiling[1], compiling[2], compiling[3]);
+    test_note("%d quadros de %d cenas, todos iguais; sem otimizações e novo: %s; compilar %.0f %.0f ms", drawn, SCENES, times, compiling[SLOW], compiling[SLOW + 1]);
     return 0;
 }

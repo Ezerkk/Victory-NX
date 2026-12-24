@@ -3,6 +3,7 @@
  * and with them, and the code of the video card is run here, one instruction at a time, for the same made-up inputs. The
  * numbers of a texture, of the memory and of an input come from where they are read. The codes of the instructions are
  * the ones of UAM's nv50_ir_emit_gm107.cpp. Neighbour pixels and precision are not of here: both sides are run alike.
+ * And the waits (Timing): the card does not see that a result is not there yet, so the code has to say how long to wait.
  *
  * LIST: a file with a GLSL per line; the name starts with vs-, ps- or cs-, or is #NUMBER, one of random.h */
 #include <math.h>
@@ -50,6 +51,12 @@ static uint32_t constant(const Program *g, State *s, int buffer, uint32_t at) {
     if (buffer == 1) { uint32_t v = 0; if (at + 4 <= g->constants_size) memcpy(&v, g->constants + at, 4); return v; }
     return some(mix(mix(s->seed, 77 + (uint32_t)buffer), at));
 }
+/* Where a texture is read. The real ones hardly change with the last digits, that come out different when a product and a sum
+ * are one instruction, which rounds once; whole numbers count as they are. */
+static uint32_t place_in_texture(uint32_t v) {
+    const uint32_t power = v >> 23 & 255;
+    return v << 1 == 0 ? 0 : power == 0 || power == 255 ? v : (v + 0x800) & ~0xfffu;
+}
 static void put(State *s, uint32_t place, uint32_t value) {
     uint32_t i = 0;
     while (i < s->outs && s->wrote[i] != place) ++i;
@@ -59,10 +66,125 @@ static void put(State *s, uint32_t place, uint32_t value) {
 }
 #define BIT(n) ((unsigned)(x >> (n)) & 1)
 #define FIELD(at, size) ((uint32_t)(x >> (at)) & ((1ull << (size)) - 1))
-static int run(const Program *g, State *s) {
+
+/* ---- Is each result there when it is read, and each register free when it is written? ----
+ * With an instruction come the cycles until the next one, the barriers that it waits for, and those that it raises until
+ * its result is there or its registers were read. */
+enum { NO_BARRIER = 6, PLAIN = 6, PREDICATE = 13, NEVER = -1000 };
+typedef struct {
+    int now, ready[256], predicate[8], carry, raised[6];
+    uint8_t coming[256], reading[256]; /* the barrier + 1 of the result that is on its way; those of the ones that have still to read it */
+    bool plain[256];
+    const char *wrong;
+    int blind; /* to see that it notices: 1, as if there were no barriers; 2, as if each took one cycle */
+} Timing;
+static Timing timing;
+static void timing_start(int blind) {
+    memset(&timing, 0, sizeof timing);
+    timing.blind = blind;
+    for (int i = 0; i < 256; ++i) timing.ready[i] = NEVER;
+    for (int i = 0; i < 8; ++i) timing.predicate[i] = NEVER;
+    for (int i = 0; i < 6; ++i) timing.raised[i] = NEVER;
+    timing.carry = NEVER;
+}
+typedef struct { uint8_t in[12], out[4]; int ins, outs, before; bool late, plain; } Use; /* before: how long before it a plain result is made */
+static void takes(Use *w, uint32_t from, uint32_t count) { for (uint32_t i = 0; i < count && from + i < 255; ++i) w->in[w->ins++] = (uint8_t)(from + i); }
+static void gives(Use *w, uint32_t from, uint32_t count) { for (uint32_t i = 0; i < count && from + i < 255; ++i) w->out[w->outs++] = (uint8_t)(from + i); }
+static Use use_of(uint64_t x) {
+    Use w = {.before = PLAIN, .plain = true};
+    const uint32_t top = (uint32_t)(x >> 48), byte = top >> 8, family = top >> 12, d = FIELD(0, 8), a = FIELD(8, 8), b = FIELD(20, 8), c = FIELD(39, 8);
+    const uint32_t words = FIELD(53, 3) == 4 ? 1 : FIELD(53, 3) == 5 ? 2 : 4, few = FIELD(48, 3) == 4 ? 1 : FIELD(48, 3) == 5 ? 2 : 4;
+    if ((top & 0xffc0) == 0x5b00) takes(&w, a, 1), takes(&w, b, 1), takes(&w, c, 1), gives(&w, d, 1); /* XMAD */
+    else if ((top & 0xfec0) == 0x3600 || (top & 0xfe00) == 0x4e00 || (top & 0xff80) == 0x5100) takes(&w, a, 1), takes(&w, c, 1), gives(&w, d, 1);
+    else if (byte == 0x51 || byte == 0x59 || byte == 0x49 || (byte & 0xfe) == 0x32) { /* FFMA */
+        takes(&w, a, 1), takes(&w, c, 1), gives(&w, d, 1);
+        if (byte == 0x59) takes(&w, b, 1);
+    } else if (top >> 4 == 0x508) takes(&w, a, 1), gives(&w, d, 1), w.late = true, w.before = 2; /* MUFU */
+    else if (top >> 4 == 0x50b) {
+    } else if (family == 3 || family == 4 || family == 5) {
+        const uint32_t kind = byte & (family == 3 ? 0xe : 0xf), low = top & 0xf8;
+        const bool alone = kind >= 0xc || (family == 3 && kind == 8) ? low == 0x90 || low == 0x98 || low == 0xa8 || low == 0xb0 || low == 0xb8 : false;
+        const bool tests = (kind == 0xb || (family == 3 && kind == 6)) && ((low & 0xf0) == 0xb0 || (low & 0xf0) == 0x60);
+        if (!alone) takes(&w, a, 1);
+        if (family == 5) takes(&w, b, 1);
+        if ((kind == 0xb || (family == 3 && kind == 6)) && (low & 0xf0) == 0xa0) takes(&w, c, 1);
+        if (!tests) gives(&w, d, 1);
+        w.late = alone && low >= 0xa8;
+        if (w.late) w.before = 2;
+        w.plain = kind == 0xc || (family == 3 && kind == 8);
+    } else if ((top & 0xfff0) == 0x0100) gives(&w, d, 1);
+    else if (byte >> 2 == 3) takes(&w, a, 1), takes(&w, d, 1), gives(&w, d, 1);
+    else if (byte >> 2 == 1 || byte >> 2 == 2 || byte == 0x1e || byte >> 1 == 0x0e) takes(&w, a, 1), gives(&w, d, 1);
+    else {
+        w.late = true;
+        if (byte == 0xe0) takes(&w, a, 1), takes(&w, b, 1), takes(&w, c, 1), gives(&w, d, 1);
+        else if ((top & 0xfff8) == 0xef90) takes(&w, a, 1), gives(&w, d, few), w.before = 4;
+        else if (byte >> 5 == 4) takes(&w, a, 2), gives(&w, d, words), w.before = 2;
+        else if (byte >> 5 == 5) takes(&w, a, 2), takes(&w, d, words), w.before = 2;
+        else if ((top & 0xfff8) == 0xefd8) takes(&w, a, 1), takes(&w, c, 1), gives(&w, d, FIELD(47, 2) + 1);
+        else if ((top & 0xfff8) == 0xeff0) takes(&w, a, 1), takes(&w, c, 1), takes(&w, d, FIELD(47, 2) + 1);
+        else if ((top & 0xfc38) == 0xc038) {
+            takes(&w, a, (FIELD(29, 2) == 3 ? 3 : FIELD(29, 2) + 1) + BIT(28)), takes(&w, b, (FIELD(55, 2) > 1) + BIT(54) + BIT(50));
+            gives(&w, d, (uint32_t)__builtin_popcount(FIELD(31, 4)));
+        } else if ((top & 0xfff8) == 0xf0c8) gives(&w, d, 1);
+        else w.late = false;
+    }
+    return w;
+}
+static void timing_step(uint64_t x, uint32_t schedule, uint32_t results, bool goes) { /* goes: its condition holds; it is waited for anyway */
+    Timing *const t = &timing;
+    const uint32_t top = (uint32_t)(x >> 48), stall = schedule & 15, raises = schedule >> 5 & 7, reads = schedule >> 8 & 7, waits = schedule >> 11 & 63;
+    Use w = use_of(x);
+    if (!goes) w.ins = w.outs = 0;
+    const bool end = (top & 0xfff0) == 0xe300; /* what is given has no more to wait for than its barriers */
+    if (end && goes) takes(&w, 0, results);
+    for (int k = 0; k < 6; ++k) {
+        if (!(waits >> k & 1) || t->blind == 1) continue;
+        if (t->now - t->raised[k] < 2) t->wrong = "barreira ainda não levantada";
+        for (int r = 0; r < 256; ++r) {
+            if (t->coming[r] == k + 1) t->coming[r] = 0;
+            t->reading[r] &= (uint8_t)~(1 << k);
+        }
+    }
+    const bool mark = (top & 0xfff0) == 0xe290 || (top & 0xfff0) == 0xe2a0;
+    const uint32_t family = top >> 12, kind = top >> 8;
+    const bool set = kind == 0x5b || kind == 0x4b || (kind & 0xfe) == 0x36, tests = set && ((top & 0xf0) == 0xb0 || (top & 0xf0) == 0x60);
+    const bool asks = tests || (set && (top & 0xf0) == 0x50) || kind == 0x58 || kind == 0x48 || (kind & 0xfe) == 0x30 ||
+        ((family == 3 || kind == 0x4c || kind == 0x5c) && (kind & 0xc) >= 8 && ((top & 0xf8) == 0x60 || (top & 0xf8) == 0xa0));
+    if ((!mark && FIELD(16, 3) != 7 && t->now < t->predicate[FIELD(16, 3)]) || (goes && asks && FIELD(39, 3) != 7 && t->now < t->predicate[FIELD(39, 3)])) t->wrong = "condição lida cedo";
+    for (int i = 0; i < w.ins; ++i) {
+        const int r = w.in[i];
+        if (t->coming[r]) t->wrong = "resultado lido sem esperar a barreira";
+        else if (!end && t->now < t->ready[r] - (t->plain[r] ? PLAIN - w.before : 0)) t->wrong = "resultado lido cedo";
+    }
+    for (int i = 0; i < w.outs; ++i) {
+        const int r = w.out[i];
+        if (t->coming[r]) t->wrong = "escrito com outro resultado a caminho";
+        if (t->reading[r]) t->wrong = "escrito antes de ser lido";
+    }
+    const bool sum = (top & 0xfef8) == 0x3810 || (top & 0xeff8) == 0x4c10;
+    if (goes && sum && BIT(43) && t->now < t->carry) t->wrong = "sobra da soma lida cedo";
+    if (goes && sum && BIT(47)) t->carry = t->now + PLAIN;
+    if (w.late) {
+        const uint32_t over = reads < 6 ? reads : raises < 6 ? raises : NO_BARRIER; /* when the result is there, the operands were read */
+        for (int i = 0; i < w.ins; ++i) t->reading[w.in[i]] |= (uint8_t)(1 << over);
+        if (raises < 6) t->raised[raises] = t->now;
+        if (reads < 6) t->raised[reads] = t->now;
+    }
+    for (int i = 0; i < w.outs; ++i) {
+        const int r = w.out[i];
+        t->coming[r] = w.late ? (uint8_t)((raises < 6 ? raises : NO_BARRIER) + 1) : 0;
+        t->ready[r] = w.late ? NEVER : t->now + PLAIN, t->plain[r] = w.plain;
+        t->reading[r] = 0;
+    }
+    if (goes && tests) t->predicate[FIELD(3, 3)] = t->predicate[FIELD(0, 3)] = t->now + PREDICATE;
+    t->now += t->blind == 2 ? 1 : (int)stall;
+}
+static int run(const Program *g, State *s, uint32_t results, int blind) {
     struct { bool loop; size_t to; } stack[DEPTH];
     int depth = 0;
     size_t at = 0;
+    timing_start(blind);
     for (int step = 0; step < STEPS; ++step) {
         if (at % 4 == 0) ++at;
         if (at >= g->size) return s->strange = 0, UNKNOWN;
@@ -70,7 +192,9 @@ static int run(const Program *g, State *s) {
         const uint32_t top = (uint32_t)(x >> 48);
         s->r[255] = 0, s->p[7] = true;
         const bool mark = (top & 0xfff0) == 0xe290 || (top & 0xfff0) == 0xe2a0; /* SSY and PBK have no condition */
-        if (!mark && s->p[FIELD(16, 3)] == BIT(19)) continue;
+        const bool goes = mark || s->p[FIELD(16, 3)] != BIT(19);
+        timing_step(x, (uint32_t)(g->code[(at - 1) & ~(size_t)3] >> 21 * ((at - 1) % 4 - 1)) & 0x1fffff, results, goes);
+        if (!goes) continue;
         uint32_t *const d = &s->r[FIELD(0, 8)];
         const uint32_t a = s->r[FIELD(8, 8)], c = s->r[FIELD(39, 8)], imm32 = FIELD(20, 32);
         const size_t target = (size_t)((int64_t)at + ((int32_t)(FIELD(20, 24) << 8) >> 8) / 8);
@@ -215,8 +339,8 @@ static int run(const Program *g, State *s) {
         if ((top & 0xfc38) == 0xc038) { /* TEX: a number for each channel, of all that it is given */
             const uint32_t many = (FIELD(29, 2) == 3 ? 3 : FIELD(29, 2) + 1) + BIT(28), more = (FIELD(55, 2) > 1) + BIT(54) + BIT(50);
             uint32_t h = mix(s->seed, FIELD(36, 13) | FIELD(28, 3) << 16 | FIELD(50, 1) << 20 | FIELD(54, 3) << 21);
-            for (uint32_t i = 0; i < many; ++i) h = mix(h, u(f(s->r[FIELD(8, 8) + i]) + 0.f));
-            for (uint32_t i = 0; i < more; ++i) h = mix(h, u(f(s->r[FIELD(20, 8) + i]) + 0.f));
+            for (uint32_t i = 0; i < many; ++i) h = mix(h, place_in_texture(s->r[FIELD(8, 8) + i]));
+            for (uint32_t i = 0; i < more; ++i) h = mix(h, place_in_texture(s->r[FIELD(20, 8) + i]));
             for (int i = 0, k = 0; i < 4; ++i) if (FIELD(31, 4) >> i & 1) d[k++] = u((float)(mix(h, (uint32_t)i) >> 16) / 65536);
             continue;
         }
@@ -270,6 +394,7 @@ int main(int count, char **arguments) {
     char name[1024];
     const int pixels = count > 2 ? atoi(arguments[2]) : 64;
     FILE *list = count > 1 ? fopen(arguments[1], "r") : NULL;
+    int early = 0, noticed = 0; /* waits that are too short; and is that seen? */
     int shaders = 0, wrong = 0, unknown = 0, slow = 0, killed = 0, near_ones = 0, answers = 0;
     while (list && fgets(name, sizeof name, list)) {
         name[strcspn(name, "\r\n")] = 0;
@@ -281,11 +406,18 @@ int main(int count, char **arguments) {
         void *const a = compile(name, stage, SHADER_PLAIN, &before, &header), *const b = compile(count > 3 ? arguments[3] : name, stage, AFTER, &after, &header_after);
         if (!a || !b) { printf("%s: não compila: %.200s\n", base, messages); return 1; }
         ++shaders;
-        bool bad = false, strange = false, late = false, rounded = false;
+        bool bad = false, strange = false, late = false, rounded = false, soon = false;
+        uint32_t results = 0;
+        if (stage == SHADER_PIXEL) for (uint32_t m = ((const uint32_t *)header)[18]; m; m >>= 4) results += 4;
         for (int i = 0; i < pixels && !bad && !strange; ++i) {
             memset(&one, 0, sizeof one), memset(&other, 0, sizeof other);
             one.seed = other.seed = mix(12345, (uint32_t)i);
-            const int first = run(&before, &one), second = run(&after, &other);
+            if (shaders == 1 && !i)
+                for (int blind = 1; blind <= 2; ++blind) run(&after, &other, results, blind), noticed += timing.wrong != NULL, memset(&other, 0, sizeof other), other.seed = one.seed;
+            const int first = run(&before, &one, results, 0);
+            const char *const plain_wrong = timing.wrong;
+            const int second = run(&after, &other, results, 0);
+            if ((plain_wrong || timing.wrong) && !soon) soon = true, printf("%s: %s: %s\n", base, plain_wrong ? "sem otimizações" : "com otimizações", plain_wrong ? plain_wrong : timing.wrong);
             if (first == UNKNOWN || second == UNKNOWN) { printf("%s: instrução %016llx\n", base, (unsigned long long)(first == UNKNOWN ? one : other).strange); strange = true; continue; }
             if (first == LONG || second == LONG) { late = true; bad = first != second; continue; }
             killed += one.killed;
@@ -312,10 +444,11 @@ int main(int count, char **arguments) {
             }
             if (bad) printf("%s: outra resposta no ponto %d\n", base, i);
         }
-        wrong += bad, unknown += strange, slow += late, near_ones += rounded;
+        early += soon, wrong += bad, unknown += strange, slow += late, near_ones += rounded;
         free(a), free(b);
     }
-    printf("shaders com e sem as otimizações: %d, %d respostas; %d com outra resposta, %d só arredondados, %d com instrução desconhecida, %d longos; %d pontos sem cor\n",
-           shaders, answers, wrong, near_ones, unknown, slow, killed);
-    return !shaders || wrong || unknown;
+    printf("shaders com e sem as otimizações: %d, %d respostas; %d com outra resposta, %d só arredondados, %d com instrução desconhecida, %d longos; %d pontos sem cor; %d com espera curta\n",
+           shaders, answers, wrong, near_ones, unknown, slow, killed, early);
+    if (shaders && noticed != 2) printf("uma espera tirada de propósito não foi vista\n");
+    return !shaders || wrong || unknown || early || noticed != 2;
 }
