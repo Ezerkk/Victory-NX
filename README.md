@@ -6,7 +6,7 @@ Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para 
 
 ## Estado
 
-Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 24 a 30 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz). Os filmes já tocam no PC com um filme feito para teste; no console e no jogo, ainda falta testar.
+Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 24 a 30 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz). O filme de abertura já toca.
 
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
@@ -31,7 +31,7 @@ Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já m
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
 - [x] Tradutor de shaders do PS4 para o Switch, testado no console com shaders escritos para isso; os 1.086 que o jogo mostrou no PC, em duas medições, traduzem e compilam
 - [x] Vídeo do jogo com deko3d: menus e lutas
-- [ ] Filmes, com o decodificador de vídeo do próprio console. Testados só no PC, pelo processador
+- [x] Filmes, com o decodificador de vídeo do próprio console: o de abertura do jogo aparece inteiro no Switch
 - [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
 - [x] Profundidade limpa de uma vez, em vez de com um retângulo
 - [x] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias
