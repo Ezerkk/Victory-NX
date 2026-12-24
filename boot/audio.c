@@ -15,12 +15,13 @@ typedef struct {
     bool open, dry; /* dry: it had something, and that ended */
     uint32_t frames, format, first, count, idle; /* the queue, in frames; for how many blocks it has been empty */
     uint64_t buffers, gaps;
-    float loudest, queue[ROOM][2];
+    float loudest, recent, queue[ROOM][2];
 } Port;
 static Port ports[PORTS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t taken = PTHREAD_COND_INITIALIZER;
 static bool ready, playing, heard; /* heard: there is who plays */
+static float lowest = 1; /* what the limiter came down to since the last report: that much of every sound */
 
 /* The next block of all the ports together. With the lock. */
 static void take(float *sum) {
@@ -55,6 +56,7 @@ static void *play(void *unused) {
         pthread_mutex_unlock(&lock);
         if (sound) {
             mix_finish(block, sum, BLOCK, &limiter);
+            if (limiter < lowest) lowest = limiter;
             host_sound_play(block, BLOCK);
         } else {
             next += (uint64_t)BLOCK * 1000000000 / RATE;
@@ -136,6 +138,7 @@ static ABI int32_t audio_output(int32_t handle, const void *data) {
         for (uint32_t done = 0; done < port->frames; done += BLOCK) {
             const float loudest = mix_down(stereo, (const uint8_t *)data + (size_t)done * size, port->format, BLOCK);
             if (loudest > port->loudest) port->loudest = loudest;
+            if (loudest > port->recent) port->recent = loudest;
             for (uint32_t i = 0; i < BLOCK; ++i) memcpy(port->queue[(port->first + port->count + i) % ROOM], &stereo[2 * i], sizeof *port->queue);
             port->count += BLOCK;
         }
@@ -150,10 +153,14 @@ static ABI int32_t audio_output(int32_t handle, const void *data) {
 }
 
 void audio_report(void) {
-    for (int i = 0; i < PORTS; ++i)
-        if (ports[i].buffers)
-            printf("som: porta %d, %llu envios%s, o mais alto %.3f, faltou som %llu vezes\n", i, (unsigned long long)ports[i].buffers,
-                   heard ? "" : " (ninguém toca)", (double)ports[i].loudest, (unsigned long long)ports[i].gaps);
+    for (int i = 0; i < PORTS; ++i) {
+        if (!ports[i].buffers) continue;
+        printf("som: porta %d, %llu envios%s, o mais alto %.3f (agora %.3f), faltou som %llu vezes\n", i, (unsigned long long)ports[i].buffers,
+               heard ? "" : " (ninguém toca)", (double)ports[i].loudest, (double)ports[i].recent, (unsigned long long)ports[i].gaps);
+        ports[i].recent = 0;
+    }
+    if (heard) printf("som: o limitador deixou no mínimo %.0f%% do volume\n", 100 * (double)lowest);
+    lowest = 1;
 }
 
 const GuestExport guest_audio_exports[] = {GUEST_EXPORT("sceAudioOutInit", audio_init), GUEST_EXPORT("sceAudioOutOpen", audio_open),

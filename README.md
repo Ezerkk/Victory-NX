@@ -6,7 +6,7 @@ Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para 
 
 ## Estado
 
-Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 19 a 26 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz) e sem os filmes.
+Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 24 a 30 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz) e sem os filmes.
 
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
@@ -122,7 +122,7 @@ PASTA/NOME.exe PASTA/image.bin PASTA_DO_PROGRAMA PASTA_DO_USUARIO 60
 
 O último número é o tempo máximo, em segundos. No PC não há imagem: a placa de vídeo percorre os comandos sem desenhar (quem desenha, [video/](video), é só do Switch). Também não há som (quem toca é só o Switch): a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta. No PC, `BOTOES=XXDXS` aperta um botão por segundo (X, O, Q, T, U, D, L, R; S é OPTIONS; `1` é `XXXS`), e `MEDIR=PASTA` conta o que o programa pede da placa de vídeo e guarda os shaders dele nessa pasta, que também não pode ser publicada. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
 
-No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos`. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
+No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos`. Um toque na tela, durante o jogo, deixa a hora no `jogo.txt` com a palavra MARCA, para achar depois o momento de um defeito. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
 
 O `.exe` e o `.nro` contêm o programa traduzido: também não publique.
 

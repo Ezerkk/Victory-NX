@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * The order in which things start follows src/probe.c of PS4 Core, by HayatoG. */
 #include "devices.h"
+#include "files.h"
 #include "runtime.h"
 #include "../src/victory_imports.h"
 #include <inttypes.h>
@@ -25,14 +26,6 @@ static const char *known_name(const char *name) {
     return known ? known : runtime_import_name(name);
 }
 
-/* Says which files the program opens */
-static int32_t (ABI *open_file)(const char *path, int32_t flags, uint32_t mode);
-static ABI int32_t open_and_say(const char *path, int32_t flags, uint32_t mode) {
-    const int32_t result = open_file(path, flags, mode);
-    if (result >= 0) printf("arquivo: %s\n", path);
-    return result;
-}
-
 static int find(const char *name, X64Native *native) {
     for (size_t i = 0; i < image->import_count; ++i) {
         const X64Import *import = &image->imports[i];
@@ -49,10 +42,7 @@ static int find(const char *name, X64Native *native) {
         for (const GuestExport *e = tables[i]; e->name; ++e)
             if (!strcmp(e->name, known)) { native->function = e->function; return 1; }
     native->function = (void (*)(void))runtime_resolve(name, 0);
-    if (known && native->function && !strcmp(known, "sceKernelOpen")) {
-        open_file = (int32_t (ABI *)(const char *, int32_t, uint32_t))native->function;
-        native->function = (void (*)(void))open_and_say;
-    }
+    if (known) native->function = files_watch(known, native->function);
     return native->function != NULL;
 }
 
@@ -77,6 +67,8 @@ bool boot_load(const Boot *boot) {
 }
 
 static uint64_t start_time;
+double boot_seconds(void) { return (double)(now_ns() - start_time) / 1e9; }
+void boot_mark(void) { printf("MARCA de quem joga, aos %.1f s\n", boot_seconds()); }
 static uint64_t work(X64Ctx *ctx, void *unused) {
     (void)unused;
     const uint64_t base = (uintptr_t)memory;
@@ -126,9 +118,10 @@ static void describe(const X64Ctx *ctx) {
 }
 
 void boot_progress(void) {
-    printf("--- aos %llu s, %zu MiB usados\n", (unsigned long long)((now_ns() - start_time) / 1000000000), host_used() >> 20);
+    printf("--- aos %.0f s, %zu MiB usados\n", boot_seconds(), host_used() >> 20);
     video_report();
     gpu_report();
+    files_report();
     audio_report();
     static uint64_t told;
     const uint64_t frames = video_frames();
@@ -139,6 +132,7 @@ void boot_report(void) {
     if (!image) return;
     guest_memory_report();
     runtime_file_report();
+    files_report();
     video_report();
     gpu_report();
     audio_report();

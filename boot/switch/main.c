@@ -201,8 +201,15 @@ int main(void) {
 
     u64 saved = 0;
     bool image = false, text = false; /* what has the screen, and what was asked to have it */
+    hidInitializeTouchScreen();
+    bool touched = false;
     while (appletMainLoop()) {
         padUpdate(&pad);
+        /* A finger on the screen, which the program does not use, marks in the log when something went wrong */
+        HidTouchScreenState touch = {0};
+        const bool touching = hidGetTouchScreenStates(&touch, 1) && touch.count;
+        if (touching && !touched && !atomic_load(&stopped)) boot_mark();
+        touched = touching;
         /* While it runs, each button alone is of the program */
         const u64 buttons = padGetButtonsDown(&pad) ? padGetButtons(&pad) : 0;
         const u64 both = HidNpadButton_Plus | HidNpadButton_Minus, sticks = HidNpadButton_StickL | HidNpadButton_StickR;

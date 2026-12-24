@@ -22,6 +22,8 @@ uint64_t boot_run(void);
 void boot_report(void);
 /* A few lines of it, for who calls from time to time */
 void boot_progress(void);
+double boot_seconds(void); /* since the program started */
+void boot_mark(void); /* who plays saw or heard something wrong now, and says so in the log */
 /* Writes the reason and the report, and calls boot_stopped */
 _Noreturn void boot_stop(const char *format, ...) __attribute__((format(printf, 1, 2)));
 /* A fault of the processor in a thread of the program */
