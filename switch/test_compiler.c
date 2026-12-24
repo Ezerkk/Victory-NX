@@ -246,7 +246,9 @@ int test_compiler(void) {
     pthread_join(thread, NULL);
     pthread_attr_destroy(&attributes);
     if (*errors) check_failed("compilador", 0, errors, 0, 1);
-    CHECK(sizes[0][3] < sizes[0][2] && sizes[1][3] < sizes[1][2]); /* the marks do something */
+    for (int scene = 0; scene < LARGE; ++scene) /* the marks do something; by the sizes, that go up in steps, it may not be seen */
+        for (int way = 1; way < WAYS; ++way)
+            CHECK(sizes[scene][way] != sizes[scene][way - 1] || memcmp(modules[scene][way], modules[scene][way - 1], sizes[scene][way]));
     CHECK(sizes[0][1] == sizes[0][3] && memcmp(modules[0][1], modules[0][3], sizes[0][3]));
 
     start();
