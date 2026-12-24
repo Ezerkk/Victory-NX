@@ -13,10 +13,12 @@
 namespace Shaders {
 using Shader::HwStage;
 
+enum class Kind : uint8_t { Flat, Array, Volume, Cube, Shadow };
 struct Texture {
     int unit;    /* the combined sampler in the GLSL */
     int image;   /* in Info::images */
     int sampler; /* in Info::samplers; -1: read without one */
+    Kind kind;   /* the type of the sampler */
 };
 struct Image { /* written by the shader */
     int unit;
@@ -32,6 +34,7 @@ struct Stage {
     std::vector<Image> images;
     std::vector<int> outputs; /* the locations it writes */
     bool uses_base_instance = false;
+    bool only_colors = false; /* Video::OnlyColors, of a pixel shader */
     Position position; /* of a vertex shader */
 };
 /* The stage that the registers choose. Throws what it cannot translate. */

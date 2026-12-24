@@ -66,6 +66,10 @@ if [[ ! -f $patched/done || -n $(find shaders/patches video/texture.h -newer "$p
     touch "$patched/done"
 fi
 
+# The translations that are in the card are good while nothing of this changes
+made=$({ echo "$COMMIT"; cat shaders/build.sh shaders/*.cpp shaders/*.h shaders/patches/* video/glsl.h | tr -d '\r'; } | sha256sum | cut -c1-16)
+[[ $(cat "$out/made.txt" 2>/dev/null) == "$made" ]] || echo "$made" > "$out/made.txt"
+
 [[ $where == pc ]] || sources+=(video/draw.cpp)
 objects=() built=0
 for source in "${sources[@]}"; do
@@ -73,11 +77,12 @@ for source in "${sources[@]}"; do
     [[ ! -f $patched/${name##*/} ]] || source=$patched/${name##*/}
     object=$out/$(tr '/' '_' <<< "${name%.cpp}").o
     objects+=("$object")
-    [[ $object -nt $source && (($source != shaders/* && $source != video/*) || -z $(find shaders video -name '*.h' -newer "$object")) ]] && continue
+    [[ $object -nt $source && ($source != shaders/saved.cpp || $object -nt $out/made.txt) && (($source != shaders/* && $source != video/*) || -z $(find shaders video -name '*.h' -newer "$object")) ]] && continue
     while (($(jobs -rp | wc -l) >= JOBS)); do wait -n || true; done
     rm -f "$object"
     extra=("${theirs[@]}")
     [[ $source == shaders/* || $source == video/* ]] && extra=(-Wall -Wextra -Werror)
+    [[ $source != shaders/saved.cpp ]] || extra+=("-DSHADERS_MADE=0x${made}ull")
     "$compiler" "${flags[@]}" "${extra[@]}" -c "$source" -o "$object" 2> "${object%.o}.txt" &
     built=$((built + 1))
 done

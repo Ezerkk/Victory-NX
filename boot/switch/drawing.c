@@ -114,6 +114,13 @@ void drawing_report(void) {
            s.replaced, (unsigned long long)(s.image_bytes >> 20));
     static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela tela", "espera pela placa"};
     static const char *const kinds[VIDEO_WORKS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
+    if (s.shaders != before.shaders) {
+        static const char *const makings[VIDEO_MAKINGS] = {"tradução", "cartão", "compilação"};
+        printf("desenho: +%u shaders, %u com a tradução do cartão;", s.shaders - before.shaders, s.recalled - before.recalled);
+        for (int i = 0; i < VIDEO_MAKINGS; ++i)
+            printf(" %s %.0f ms (o mais demorado até agora: %.0f)%s", makings[i], (double)armTicksToNs(s.making[i] - before.making[i]) / 1e6, (double)armTicksToNs(s.slowest[i]) / 1e6, i < VIDEO_MAKINGS - 1 ? "," : ";");
+        printf(" %u não voltaram iguais; no começo o cartão tinha %u traduções e %u módulos, %.1f MiB\n", s.unlike, s.known_translations, s.known_modules, (double)s.known_bytes / 1048576);
+    }
     const uint64_t frames = s.presented - before.presented;
     if (frames) {
         printf("desenho: ms por quadro:");

@@ -37,7 +37,9 @@
 #include "kept.h"
 #include "once.h"
 #include "outputs.h"
+#include "pack.h"
 #include "probe.h"
+#include "saved.h"
 #include "texture.h"
 #include "translate.h"
 #include "trial.h"
@@ -54,6 +56,7 @@ constexpr uint32_t Descriptors = 4096, Samplers = 1024, MostTargets = 8, MostInp
 
 void (*say)(const char*);
 std::string folder; // for the shaders that are ready
+Video::Pack modules, translations; // what is in it: compiled, by the hash of the GLSL; and Shaders::Save, by the key of `ready`
 DkDevice device;
 DkQueue queue;
 DkCmdBuf cmd;
@@ -151,9 +154,13 @@ void Give(const Place& place) {
 std::vector<uint32_t> free_descriptors;
 
 uint64_t marked;
-void Spent(int part) { // since the last time
+uint64_t Now() {
     uint64_t now;
     asm volatile("mrs %0, cntpct_el0" : "=r"(now)); // libnx's armGetSystemTick: its header does not go with the one of the shaders
+    return now;
+}
+void Spent(int part) { // since the last time
+    const uint64_t now = Now();
     if (marked) stats.time[part] += now - marked;
     marked = now;
 }
@@ -1056,6 +1063,7 @@ Texture* TextureFor(const AmdGpu::Image& image) {
 }
 /* What has not been used for a while leaves, when the images take too much */
 void Clean() {
+    if (!(frame % 30)) modules.Settle(), translations.Settle();
     if (!(frame % 30))
         for (auto it = kept.begin(); it != kept.end();) {
             if (it->second.used + (it->second.place.chunk ? 600 : 60) > frame) { ++it; continue; }
@@ -1077,57 +1085,89 @@ void Clean() {
 }
 
 /* ---- Shaders ---- */
-enum class Kind : uint8_t { Flat, Array, Volume, Cube, Shadow };
+using Shaders::Kind;
 struct Ready {
-    Shaders::Stage stage;
-    std::optional<Shader::Gcn::FetchShaderData> fetch;
-    std::vector<Kind> kinds; // of each combined sampler, by its place in stage.textures
-    bool only_colors = false;    // Video::OnlyColors
+    Shaders::Stage stage; // without the GLSL, when it came from the card
+    Shaders::Fetch fetch;
     uint64_t resources = 0;  // what there was in the descriptors when it was translated
-    uint64_t name = 0;       // of its file
+    uint64_t name = 0, near_name = 0; // of the modules
     uint32_t bytes = 0;
     DkShader shader, corners; // corners: the third point of a rectangle gives the fourth
     DkShader near;            // of a computation: SHADER_NEAR
     DkShader probe;           // the copy that notes what it gets: Video::Probe
     bool good = false, has_corners = false;
+    bool waiting = false;     // from the card, and not used yet: without its modules
     int probe_state = 0;      // 1 made, -1 it could not be
 };
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Ready>>> ready;
 
-bool Module(const std::string& glsl, int stage, DkShader& out, Ready* of = nullptr) {
-    char path[512];
-    const uint64_t name = Mix(Hash(glsl.data(), glsl.size()), VIDEO_SHADERS * 4 + stage);
-    snprintf(path, sizeof path, "%s/%016llx.dksh", folder.c_str(), (unsigned long long)name);
-    size_t size = 0;
-    void* module = nullptr;
-    if (FILE* file = folder.empty() ? nullptr : fopen(path, "rb")) {
-        fseek(file, 0, SEEK_END);
-        size = size_t(ftell(file));
-        rewind(file);
-        module = malloc(size ? size : 1);
-        uint32_t magic = 0;
-        if (module && size >= 512 && fread(module, 1, size, file) == size) memcpy(&magic, module, 4);
-        fclose(file);
-        if (magic != 0x48534b44) { free(module); module = nullptr; } // "DKSH"
+/* How long a part of the making of a shader took */
+struct Making {
+    const int part;
+    const uint64_t start = Now();
+    ~Making() {
+        const uint64_t took = Now() - start;
+        stats.making[part] += took;
+        stats.slowest[part] = std::max(stats.slowest[part], took);
     }
-    if (!module) {
-        char messages[256];
-        module = shader_compile(glsl.c_str(), stage, &size, messages, sizeof messages);
-        if (!module) { Say("shader que não compilou: %s", messages); return false; }
-        ++stats.compiled;
-        if (FILE* file = folder.empty() ? nullptr : fopen(path, "wb")) { fwrite(module, 1, size, file); fclose(file); }
-    }
+};
+struct Placed { DkShader shader; uint32_t bytes; };
+std::unordered_map<uint64_t, Placed> placed; // the modules in code_memory: many shaders come out the same
+bool PutCode(uint64_t name, const void* module, size_t size) {
     const uint32_t at = code_used, bytes = (uint32_t(size) + DK_SHADER_CODE_ALIGNMENT - 1) & ~(DK_SHADER_CODE_ALIGNMENT - 1);
-    if (at + bytes + DK_SHADER_CODE_UNUSABLE_SIZE > CodeBytes) { free(module); Say("sem lugar para mais shaders"); return false; }
+    if (at + bytes + DK_SHADER_CODE_UNUSABLE_SIZE > CodeBytes) { Say("sem lugar para mais shaders"); return false; }
     code_used += bytes;
-    if (of) of->name = name, of->bytes = uint32_t(size);
     memcpy(static_cast<uint8_t*>(dkMemBlockGetCpuAddr(code_memory)) + at, module, size);
-    free(module);
     DkShaderMaker maker;
     dkShaderMakerDefaults(&maker, code_memory, at);
-    dkShaderInitialize(&out, &maker);
+    Placed one{{}, uint32_t(size)};
+    dkShaderInitialize(&one.shader, &maker);
     Barrier(DkBarrier_None, DkInvalidateFlags_Shader);
-    return dkShaderIsValid(&out);
+    if (!dkShaderIsValid(&one.shader)) return false;
+    placed.emplace(name, one);
+    return true;
+}
+bool IsModule(const std::vector<uint8_t>& data) { return data.size() >= 512 && !memcmp(data.data(), "DKSH", 4); }
+/* One that is ready: here, or in the card */
+bool Take(uint64_t name, DkShader& out, Ready* of = nullptr) {
+    auto found = placed.find(name);
+    if (found == placed.end()) {
+        const Making making{VIDEO_CARD};
+        std::vector<uint8_t> data = modules.Read(name);
+        if (!IsModule(data)) { // each one had its own file, before
+            char path[512];
+            snprintf(path, sizeof path, "%s/%016llx.dksh", folder.c_str(), (unsigned long long)name);
+            FILE* file = folder.empty() ? nullptr : fopen(path, "rb");
+            if (!file) return false;
+            fseek(file, 0, SEEK_END);
+            data.resize(size_t(std::max(ftell(file), 0l)));
+            rewind(file);
+            const bool whole = fread(data.data(), 1, data.size(), file) == data.size();
+            fclose(file);
+            if (!whole || !IsModule(data)) return false;
+            modules.Add(name, data.data(), data.size());
+        }
+        if (!PutCode(name, data.data(), data.size())) return false;
+        found = placed.find(name);
+    }
+    out = found->second.shader;
+    if (of) of->bytes = found->second.bytes;
+    return true;
+}
+bool Module(const std::string& glsl, int stage, DkShader& out, uint64_t* its_name = nullptr, Ready* of = nullptr) {
+    const uint64_t name = Mix(Hash(glsl.data(), glsl.size()), VIDEO_SHADERS * 4 + stage);
+    if (its_name) *its_name = name;
+    if (Take(name, out, of)) return true;
+    const Making making{VIDEO_COMPILATION};
+    char messages[256];
+    size_t size = 0;
+    void* module = shader_compile(glsl.c_str(), stage, &size, messages, sizeof messages);
+    if (!module) { Say("shader que não compilou: %s", messages); return false; }
+    ++stats.compiled;
+    modules.Add(name, module, size);
+    const bool good = PutCode(name, module, size);
+    free(module);
+    return good && Take(name, out, of);
 }
 Shader::ShaderParams Params(const Regs& regs, HwStage hw) {
     return hw == HwStage::Vertex ? AmdGpu::GetParams(regs.vs_program) : hw == HwStage::Compute ? AmdGpu::GetParams(regs.cs_program) : AmdGpu::GetParams(regs.ps_program);
@@ -1198,20 +1238,64 @@ uint64_t Around(const uint32_t* raw) { // the registers that the translation loo
     hash = Mix(hash, reinterpret_cast<const Regs*>(raw)->IsClipDisabled()); // also true for the rectangles, which need another vertex shader
     return Mix(Mix(Mix(hash, context[0x8e]), context[0x204]), context[0x207]);
 }
+struct Names { uint64_t resources, module, near; }; // before each translation, in the card
+void Remember(uint64_t key, Ready& r, const Regs& regs, HwStage hw) {
+    const auto saved = Shaders::Save(r.stage, r.fetch);
+    Ready again; // what does not come back the same is not kept
+    if (!Shaders::Load(saved.data(), saved.size(), again.stage, again.fetch) || Shaders::Save(again.stage, again.fetch) != saved) { ++stats.unlike; return; }
+    Point(again, regs, hw);
+    Point(r, regs, hw);
+    if (Resources(again) != r.resources || again.stage.info->flattened_ud_buf != r.stage.info->flattened_ud_buf) { ++stats.unlike; return; }
+    const Names names{r.resources, r.name, r.near_name};
+    std::vector<uint8_t> data(sizeof names);
+    memcpy(data.data(), &names, sizeof names);
+    data.insert(data.end(), saved.begin(), saved.end());
+    translations.Add(key, data.data(), data.size());
+}
+void Recall(uint64_t key, std::vector<std::unique_ptr<Ready>>& same) {
+    for (size_t i = 0; i < translations.Count(key); ++i) {
+        const auto data = translations.Read(key, i);
+        Names names;
+        auto r = std::make_unique<Ready>();
+        if (data.size() < sizeof names || !Shaders::Load(data.data() + sizeof names, data.size() - sizeof names, r->stage, r->fetch)) continue;
+        memcpy(&names, data.data(), sizeof names);
+        r->resources = names.resources, r->name = names.module, r->near_name = names.near;
+        r->waiting = true;
+        same.push_back(std::move(r));
+    }
+}
 Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto params = Params(regs, hw);
     const uint32_t* settings = raw + (hw == HwStage::Vertex ? 0x2c4a : hw == HwStage::Compute ? 0x2e12 : 0x2c0a);
-    auto& same = ready[Mix(Mix(Mix(Mix(hw == HwStage::Compute ? Hash(raw + 0x2e07, 12) : Around(raw), params.hash), settings[0]), settings[1]), uint64_t(hw))];
-    for (auto& r : same) {
-        if (!r->good && !r->stage.info) return nullptr; // it will fail again
-        Point(*r, regs, hw);
-        if (Resources(*r) == r->resources) return r->good ? r.get() : nullptr;
+    const uint64_t key = Mix(Mix(Mix(Mix(hw == HwStage::Compute ? Hash(raw + 0x2e07, 12) : Around(raw), params.hash), settings[0]), settings[1]), uint64_t(hw));
+    const auto [place, unknown] = ready.try_emplace(key);
+    auto& same = place->second;
+    if (unknown && translations.Count(key)) {
+        const Making making{VIDEO_CARD};
+        Recall(key, same);
+    }
+    for (auto r = same.begin(); r != same.end(); ++r) {
+        if (!(*r)->good && !(*r)->stage.info) return nullptr; // it will fail again
+        Point(**r, regs, hw);
+        if (Resources(**r) != (*r)->resources) continue;
+        if (!std::exchange((*r)->waiting, false)) return (*r)->good ? r->get() : nullptr;
+        if (Take((*r)->name, (*r)->shader, r->get()) && (hw != HwStage::Compute || Take((*r)->near_name, (*r)->near))) {
+            (*r)->good = true;
+            ++stats.shaders;
+            ++stats.recalled;
+            Ready* const found = r->get(); // before the ones that are still waiting: each draw looks at them in order
+            std::iter_swap(r, std::find_if(same.begin(), r, [](const auto& other) { return other->waiting; }));
+            return found;
+        }
+        same.erase(r); // without its module, it has to be made again
+        break;
     }
     same.push_back(std::make_unique<Ready>());
     Ready& r = *same.back();
     const int stage = hw == HwStage::Vertex ? SHADER_VERTEX : hw == HwStage::Compute ? SHADER_COMPUTE : SHADER_PIXEL;
     try {
+        const Making making{VIDEO_TRANSLATION};
         r.stage = Shaders::Translate(regs, hw);
         if (hw == HwStage::Vertex) r.fetch = Shader::Gcn::ParseFetchShader(*r.stage.info);
         Point(r, regs, hw);
@@ -1222,15 +1306,11 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
         ++stats.bad_shaders;
         return nullptr;
     }
-    for (const auto& t : r.stage.textures) {
-        const std::string name = " tex" + std::to_string(t.unit) + ";";
-        const auto has = [&](const char* type) { return r.stage.glsl.find(type + name) != std::string::npos; };
-        r.kinds.push_back(has("sampler2DShadow") ? Kind::Shadow : has("sampler2DArray") ? Kind::Array : has("sampler3D") ? Kind::Volume
-                          : has("samplerCube") ? Kind::Cube : Kind::Flat);
-    }
-    r.only_colors = hw == HwStage::Fragment && Video::OnlyColors(r.stage.glsl);
-    r.good = Module(r.stage.glsl, stage, r.shader, &r) && (hw != HwStage::Compute || Module(r.stage.glsl + SHADER_NEAR, stage, r.near));
-    if (!r.good) ++stats.bad_shaders;
+    r.good = Module(r.stage.glsl, stage, r.shader, &r.name, &r) && (hw != HwStage::Compute || Module(r.stage.glsl + SHADER_NEAR, stage, r.near, &r.near_name));
+    if (r.good) {
+        const Making making{VIDEO_CARD};
+        Remember(key, r, regs, hw);
+    } else ++stats.bad_shaders;
     ++stats.shaders;
     return r.good ? &r : nullptr;
 }
@@ -1452,7 +1532,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
     const auto& info = *r.stage.info;
     for (size_t i = 0; i < r.stage.textures.size(); ++i) {
         const auto& t = r.stage.textures[i];
-        const Kind kind = r.kinds[i];
+        const Kind kind = t.kind;
         const auto image = info.images[size_t(t.image)].GetSharp(info);
         uint32_t id = 0, sampler = 0;
         const bool degamma = t.sampler >= 0 && info.samplers[size_t(t.sampler)].GetSharp(info).force_degamma && Video::CardDegammas(image.GetDataFmt(), image.GetNumberFmt());
@@ -1758,6 +1838,13 @@ extern "C" void video_window(void* window) {
 extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     say = log;
     folder = shaders ? shaders : "";
+    if (!folder.empty()) {
+        const Making making{VIDEO_CARD};
+        modules.Open((folder + "/modules.pack").c_str(), VIDEO_SHADERS);
+        translations.Open((folder + "/translations.pack").c_str(), Shaders::TranslatorVersion());
+        stats.known_modules = unsigned(modules.Things()), stats.known_translations = unsigned(translations.Things());
+        stats.known_bytes = modules.Bytes() + translations.Bytes();
+    }
     DkDeviceMaker device_maker;
     dkDeviceMakerDefaults(&device_maker);
     device_maker.cbDebug = Complain;
@@ -1880,7 +1967,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
      * work for nothing */
     uint32_t written = 0;
     for (uint32_t i = 0; i < count; ++i) if (color[i]) written |= regs.color_target_mask.GetMask(i) & regs.color_shader_mask.GetMask(i);
-    if (pixel && !written && pixel->only_colors) { pixel = nullptr; ++stats.unshaded; }
+    if (pixel && !written && pixel->stage.only_colors) { pixel = nullptr; ++stats.unshaded; }
     const bool rectangle = regs.primitive_type == P::RectList;
     if (rectangle && !vertex->has_corners) {
         if (!Module(Video::Corners(vertex->stage.outputs), SHADER_GEOMETRY, vertex->corners)) { ++stats.skipped; return; }
@@ -1946,6 +2033,8 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (pixel) BindTextures(*pixel, DkStage_Fragment, color, count, depth);
     if (pixel && tell_program && tracing && !whole.empty()) {
         if (!pixel->probe_state) {
+            if (pixel->stage.glsl.empty()) // it came from the card
+                try { pixel->stage.glsl = Shaders::Translate(regs, HwStage::Fragment).glsl; } catch (const std::exception&) {}
             const std::string copy = pixel->stage.buffers.size() < ProbeBinding ? Video::Probe(pixel->stage.glsl, ProbeBinding) : std::string();
             pixel->probe_state = !copy.empty() && Module(copy, SHADER_PIXEL, pixel->probe) ? 1 : -1;
         }
@@ -1972,7 +2061,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (slots[slot].weighing) {
         const Ready& who = pixel ? *pixel : *vertex;
         const auto& dc = regs.depth_control;
-        const bool holes = pixel && !pixel->only_colors, writes = depth && dc.depth_enable && dc.depth_write_enable;
+        const bool holes = pixel && !pixel->stage.only_colors, writes = depth && dc.depth_enable && dc.depth_write_enable;
         Weigh({.shader = who.name, .bytes = who.bytes, .textures = uint8_t(who.stage.textures.size()), .kind = uint8_t(kind),
                .how = uint8_t((regs.blend_control[0].enable ? VIDEO_MIXES : 0) | (holes ? VIDEO_HOLES : 0) | (writes ? VIDEO_WRITES_DEPTH : 0) | (pixel ? 0 : VIDEO_NO_COLORS)),
                .compare = uint8_t(depth && dc.depth_enable ? uint32_t(dc.depth_func) : 8), .ms = 0, .pixels = 0, .draws = 1, .corners = float(draw->count) * float(instances) / 1000});
@@ -2245,6 +2334,9 @@ extern "C" void video_stop(void) {
     textures.clear();
     metas.clear();
     ready.clear();
+    placed.clear();
+    modules.Close();
+    translations.Close();
     samplers.clear();
     serial = 1;
     waited = 0;

@@ -39,6 +39,7 @@ typedef struct {
 } VideoHeavy;
 /* Why a rectangle that puts a depth everywhere is drawn and not a clear: what it is made of, the settings around it, the
  * stencil, a vertex shader that is not simple, memory that could not be read, or where its corners are */
+enum { VIDEO_TRANSLATION, VIDEO_CARD, VIDEO_COMPILATION, VIDEO_MAKINGS }; /* of a shader; VIDEO_CARD: to read from it and to write in it */
 enum { VIDEO_FILL_SHAPE, VIDEO_FILL_STATE, VIDEO_FILL_STENCIL, VIDEO_FILL_SHADER, VIDEO_FILL_MEMORY, VIDEO_FILL_PLACE, VIDEO_FILL_PROBLEMS };
 typedef struct {
     uint64_t time[VIDEO_PARTS], copied; /* ticks of the system; bytes for the video card to read */
@@ -56,6 +57,10 @@ typedef struct {
     uint64_t near_time[2], near_frames[2]; /* of the computations: with SHADER_NEAR in the second */
     int nearer;                         /* which of them was chosen, or -1 while it is not */
     int tiled[VIDEO_KINDS];             /* the side of the tiles that was chosen, 0 for none, or -1 while it is not */
+    uint64_t making[VIDEO_MAKINGS], slowest[VIDEO_MAKINGS]; /* ticks to make the shaders ready, and of the one that took the longest */
+    unsigned recalled, unlike;          /* shaders whose translation came from the card; and translations that did not come back the same, and were not kept */
+    unsigned known_translations, known_modules; /* in the card at the start */
+    uint64_t known_bytes;
     unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
 } VideoStats;
 /* From who uses it: does the program's processor read what is drawn here? Small surfaces there go back to its memory, as the

@@ -4,6 +4,7 @@
 // (AdaptForUam) of OlympusPort, by KaueSantosOFC; the runtime info is shadPS4's PipelineCache::BuildRuntimeInfo.
 #include "translate.h"
 #include "constants.h"
+#include "glsl.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -206,7 +207,7 @@ std::string ToGlsl(std::vector<u32>&& spirv, Shaders::Stage& stage) {
         const u32 image = glsl.get_decoration(c.image_id, spv::DecorationBinding);
         const bool sampled = glsl.has_decoration(c.sampler_id, spv::DecorationBinding);
         const u32 sampler = sampled ? glsl.get_decoration(c.sampler_id, spv::DecorationBinding) : 0;
-        const Shaders::Texture texture{int(stage.textures.size()), int(image - buffers), sampled ? int(sampler - buffers - images) : -1};
+        const Shaders::Texture texture{int(stage.textures.size()), int(image - buffers), sampled ? int(sampler - buffers - images) : -1, Shaders::Kind::Flat};
         stage.textures.push_back(texture);
         glsl.set_name(c.combined_id, "tex" + std::to_string(texture.unit));
         glsl.set_decoration(c.combined_id, spv::DecorationBinding, texture.unit);
@@ -365,6 +366,12 @@ Stage Translate(const AmdGpu::Regs& regs, HwStage hw) {
     /* shadPS4 asks for a product and a sum to be rounded each one by itself. Only a position has to come out the same in two
      * shaders; a color can be done by the instruction that does both. */
     if (hw == HwStage::Fragment) ReplaceAll(stage.glsl, "precise ", "");
+    for (auto& t : stage.textures) {
+        const std::string name = " tex" + std::to_string(t.unit) + ";";
+        const auto has = [&](const char* type) { return stage.glsl.find(type + name) != std::string::npos; };
+        t.kind = has("sampler2DShadow") ? Kind::Shadow : has("sampler2DArray") ? Kind::Array : has("sampler3D") ? Kind::Volume : has("samplerCube") ? Kind::Cube : Kind::Flat;
+    }
+    stage.only_colors = hw == HwStage::Fragment && Video::OnlyColors(stage.glsl);
     return stage;
 }
 

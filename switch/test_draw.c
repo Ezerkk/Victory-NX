@@ -24,7 +24,8 @@ static char problem[160], said[160], problems[900];
 static jmp_buf failed;
 enum { PASSES = VIDEO_WAYS + 1 }; /* one for each way of drawing, and one with each draw alone */
 static double milliseconds[PASSES];
-static unsigned compiled[PASSES];
+static unsigned compiled[PASSES], translated[PASSES], unlike;
+static double making[2][VIDEO_MAKINGS]; /* ms, in the first pass and in the second */
 static double measured_fill[2]; /* and to clear 4096x4096 with the draw of a rectangle, 24 times: as any other, and at once */
 static double measured[3][VIDEO_WAYS]; /* ms of the video card by frame, of a scene, of a shadow and of layers of smoke; in each way */
 
@@ -668,7 +669,7 @@ static void *run(void *unused) {
     for (struct dirent *file; files && (file = readdir(files));) {
         char path[400];
         snprintf(path, sizeof path, "%s/%s", folder, file->d_name);
-        if (strstr(file->d_name, ".dksh")) remove(path);
+        if (strstr(file->d_name, ".dksh") || strstr(file->d_name, ".pack")) remove(path);
     }
     if (files) closedir(files);
     for (volatile int pass = 0; pass < PASSES; ++pass) { /* the ones after the first find the shaders in the card, and are drawn in tiles of each size; in the last one each draw goes alone */
@@ -688,6 +689,9 @@ static void *run(void *unused) {
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
+        translated[pass] = stats.shaders - stats.recalled;
+        unlike += stats.unlike;
+        for (int i = 0; pass < 2 && i < VIDEO_MAKINGS; ++i) making[pass][i] = (double)armTicksToNs(stats.making[i]) / 1e6;
         if (pass == 1) {
             for (int way = 0; way < VIDEO_WAYS; ++way) measure(way);
             for (int way = 0; way < 4; ++way) measure_computing(way);
@@ -718,9 +722,10 @@ int test_draw(void) {
     pthread_attr_destroy(&attributes);
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
-    for (int pass = 1; pass < PASSES; ++pass) CHECK_EQ(compiled[pass], 0);
-    test_note("16 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
-              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
+    for (int pass = 1; pass < PASSES; ++pass) { CHECK_EQ(compiled[pass], 0); CHECK_EQ(translated[pass], 0); }
+    CHECK_EQ(unlike, 0);
+    test_note("16 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+              milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;
 }

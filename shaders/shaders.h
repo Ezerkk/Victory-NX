@@ -18,6 +18,9 @@ uint64_t shader_buffer(const uint32_t *registers, int stage, unsigned number);
 /* The position (x, y, z and w) that the vertex shader gives to a corner, found without running it: 0 if it is not that simple.
  * inputs: 4 numbers for each location; constants: the ones of its buffer, whichever it is. For the tests. */
 int shader_position(const uint32_t *registers, const float *inputs, const float *constants, float to[4]);
+/* Translates, puts it in bytes as for the card (saved.h), and reads it again: how many bytes, or 0 if anything came back
+ * different. For the tests. */
+size_t shader_saved(const uint32_t *registers, int stage);
 /* fma() with this third number, of almost nothing, is a product where zero wins: zero, also with infinity or what is not a
  * number. shader_compile() has one instruction for it; in any other compiler, only those two are different. */
 #define ZERO_WINS 0x00800001u
