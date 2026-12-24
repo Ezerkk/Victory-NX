@@ -1,0 +1,23 @@
+Of Victory-Nx, to resource_patching_pass.cpp of shadPS4 (GPL-2.0-or-later). A sampler that asks for sRGB: three powers for
+each reading of a texture, in the shader, are left only to the formats that the Switch's video card does not convert.
+--- a/resource_patching_pass.cpp
++++ b/resource_patching_pass.cpp
+@@ -13,6 +13,7 @@
+ #include "shader_recompiler/ir/program.h"
+ #include "shader_recompiler/ir/reinterpret.h"
+ #include "shader_recompiler/profile.h"
++#include "texture.h"
+ #include "video_core/amdgpu/resource.h"
+ 
+ namespace Shader::Optimization {
+@@ -835,7 +836,9 @@
+     }();
+ 
+     auto converted = ApplyReadNumberConversionVec4(ir, texel, image.GetNumberConversion());
+-    if (sampler.force_degamma && image.GetNumberFmt() != AmdGpu::NumberFormat::Srgb) {
++    // Victory-Nx: the video card does it while it reads, when there is such a format; see BindTextures in draw.cpp
++    if (sampler.force_degamma && image.GetNumberFmt() != AmdGpu::NumberFormat::Srgb &&
++        (is_msaa || !Video::CardDegammas(image.GetDataFmt(), image.GetNumberFmt()))) {
+         converted = ApplyForceDegamma(ir, texel);
+     }
+     inst.ReplaceUsesWith(converted);

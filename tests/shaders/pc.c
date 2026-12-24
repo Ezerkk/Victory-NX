@@ -67,6 +67,19 @@ int main(int count, char **arguments) {
     uint32_t *const light = test_shader_draw(6);
     for (int turn = 0; turn < 6; ++turn) /* the first ones are looked at twice */
         if (shader_buffer(light, SHADER_PIXEL, 0) != (uintptr_t)memory + TEST_LIGHT) { printf("a tabela de constantes não foi lida (%d)\n", turn); bad = 1; break; }
+    /* a sampler that asks for sRGB: the shader computes it only for what the video card does not convert by itself */
+    static const struct { const char *name; uint32_t data, number; int computed; } kinds[] = {{"RGBA8", 10, 0, 0}, {"RGBA8 já sRGB", 10, 9, 0}, {"BC1", 35, 0, 0}, {"BC3", 37, 0, 0}, {"5_6_5", 16, 0, 0}, {"R8", 1, 0, 1}, {"BC5", 39, 0, 1}, {"RGBA16 real", 12, 7, 1}};
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; ++i)
+        for (int asked = 0; asked < 2; ++asked) {
+            char error[256] = "";
+            uint32_t *const r = test_shader_draw(5);
+            r[TEST_PIXEL_DATA + 1] = (r[TEST_PIXEL_DATA + 1] & 0xfffff) | kinds[i].data << 20 | kinds[i].number << 26;
+            r[TEST_PIXEL_DATA + 8] |= (uint32_t)asked << 20;
+            char *glsl = shader_translate(r, SHADER_PIXEL, error, sizeof error);
+            const int computed = glsl && (strstr(glsl, "pow(") || strstr(glsl, "exp2("));
+            if (!glsl || computed != (asked && kinds[i].computed)) { printf("sRGB pedido na leitura, %s: contas no shader %d, pedido %d %s\n", kinds[i].name, computed, asked, error); bad = 1; }
+            free(glsl);
+        }
     char messages[128];
     size_t size = 1;
     if (shader_compile("#version 430\nvoid main() { nothing(); }\n", SHADER_PIXEL, &size, messages, sizeof messages) || size || !strstr(messages, "nothing")) {

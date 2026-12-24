@@ -22,10 +22,11 @@ static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
 static char problem[160], said[160], problems[900];
 static jmp_buf failed;
-static double milliseconds[3];
-static unsigned compiled[3];
+enum { PASSES = VIDEO_WAYS + 1 }; /* one for each way of drawing, and one with each draw alone */
+static double milliseconds[PASSES];
+static unsigned compiled[PASSES];
 static double measured_fill[2]; /* and to clear 4096x4096 with the draw of a rectangle, 24 times: as any other, and at once */
-static double measured[2][2]; /* ms of the video card by frame, of a scene and of a shadow; without tiles and in tiles */
+static double measured[3][VIDEO_WAYS]; /* ms of the video card by frame, of a scene, of a shadow and of layers of smoke; in each way */
 
 static _Noreturn void __attribute__((format(printf, 1, 2))) fail(const char *format, ...) {
     va_list arguments;
@@ -137,6 +138,39 @@ static void blocks_of(const char *what, int across, int down) { /* how many bloc
 static void test_blocks(void) {
     blocks_of("textura de blocos", 4, 4);
     blocks_of("textura de blocos baixa", 16, 8); /* deko3d alone would store it in another way than the one the card reads */
+}
+/* The sampler asks for a texture that does not say so to be read as sRGB: by the video card, or, for the last one (only red),
+ * in the shader. Then the same pixels without it, and from what was drawn. */
+static uint8_t from_srgb(int value) {
+    const double v = value / 255.0;
+    return (uint8_t)lround(255 * (v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)));
+}
+static void shades(uint32_t surface, uint32_t at, uint32_t pitch, uint32_t mode, uint32_t format, int degamma) {
+    begin(PICTURE, surface, RECTANGLES);
+    const uint64_t place = at ? at >> 8 : ((uintptr_t)memory + TEST_FREE) >> 8;
+    const uint32_t words[5] = {(uint32_t)place, (uint32_t)(place >> 32) | format << 20, 15 | 15 << 14, 4 | 5 << 3 | 6 << 6 | (format == 1 ? 1 : 7) << 9 | mode << 20 | 9u << 28, (pitch - 1) << 13};
+    memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+    r[TEST_PIXEL_DATA + 8] |= (uint32_t)degamma << 20;
+    r[TEST_PIXEL_DATA + 10] = 0; /* the nearest */
+    picture_corners(SIDE / 16, SIDE / 16);
+    draw(3);
+    look(surface);
+}
+static void test_gamma(void) {
+    enum { SHADES = 0xf000000, DRAWN = 0xf100000 };
+    uint8_t *const to = memory + TEST_FREE;
+    for (int i = 0; i < 256; ++i) memcpy(to + 4 * i, (const uint8_t[]){(uint8_t)i, (uint8_t)(255 - i), (uint8_t)(i * 7), (uint8_t)(128 + i / 2)}, 4);
+#define SHADE() ((y & 15) * 16 + (x & 15))
+    shades(SHADES, 0, 16, 8, 10, 1);
+    EACH("textura lida como sRGB", (const uint8_t[]){from_srgb(SHADE()), from_srgb(255 - SHADE()), from_srgb((uint8_t)(SHADE() * 7)), (uint8_t)(128 + SHADE() / 2)});
+    shades(SHADES, 0, 16, 8, 10, 0);
+    EACH("a mesma textura sem sRGB", (const uint8_t[]){(uint8_t)SHADE(), (uint8_t)(255 - SHADE()), (uint8_t)(SHADE() * 7), (uint8_t)(128 + SHADE() / 2)});
+    shades(DRAWN, SHADES, SIDE, 14, 10, 1);
+    EACH("superfície lida como sRGB", (const uint8_t[]){from_srgb(SHADE()), from_srgb(255 - SHADE()), from_srgb((uint8_t)(SHADE() * 7)), (uint8_t)(128 + SHADE() / 2)});
+    for (int i = 0; i < 256; ++i) to[i / 16 * 64 + i % 16] = (uint8_t)i; /* linear rows have at least 64 bytes */
+    shades(SHADES, 0, 64, 8, 1, 1);
+    EACH("textura lida como sRGB pelo shader", (const uint8_t[]){from_srgb(SHADE()), 0, 0, 255});
+#undef SHADE
 }
 /* Four corners with indices, and half of a color over another */
 static void test_mixing(void) {
@@ -502,7 +536,7 @@ static void test_fill(void) {
 
 /* How long the video card takes with surfaces as large as the ones of a game: 24 layers with depth, each one nearer, on what
  * the screen has, and read at the end; and 24 with depth alone on 4096x4096, as a shadow */
-static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t side_y, int layer) {
+static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t side_y, int layer, bool smoke) {
     begin(PLAIN, surface, STRIP);
     if (!surface) r[0xa08e] = r[0xa08f] = r[0xa202] = 0;
     r[0xa00d] = r[0xa091] = r[0xa095] = side_x | side_y << 16;
@@ -516,7 +550,11 @@ static void large(uint32_t surface, uint32_t depth, uint32_t side_x, uint32_t si
     const float x = (float)side_x / 2, y = (float)side_y / 2, values[6] = {x, x, -y, y, 0, 0.9f - 0.03f * (float)(layer % 24)};
     memcpy(r + 0xa10f, values, sizeof values);
     if (!layer) r[0xa000] = 1, real(0xa00b, 1); /* a clear one to start with */
-    if (layer == 23) r[0xa095] = side_x / 2 | side_y << 16, r[0xa292] = 2; /* the nearest only on the left half */
+    if (smoke) { /* all in front, and each one over the others */
+        r[0xa200] = 1 << 1 | 1 << 4;
+        r[0xa1e0] = 4 | 5 << 8 | 1u << 30;
+        real(0xa114, 0.5f);
+    } else if (layer == 23) r[0xa095] = side_x / 2 | side_y << 16, r[0xa292] = 2; /* the nearest only on the left half */
     draw(4);
 }
 static double card_time(const VideoStats *from, const VideoStats *to) {
@@ -542,19 +580,21 @@ static void read_depth(const char *what, uint32_t depth, uint32_t width, uint32_
 static void measure(int tiles) {
     enum { WIDE = 1280, HIGH = 768, BYTES = WIDE * HIGH * 4, PICTURE_AT = 0x8000000, DEPTH_AT = 0x9000000, SHADOW_AT = 0xa000000 };
     video_tiles(tiles);
-    for (int kind = 0; kind < 2; ++kind) {
+    for (int kind = 0; kind < 3; ++kind) {
         VideoStats start, end;
         for (int i = 0; i < 9; ++i) { /* the times of a frame are known two later */
             if (i == 4) video_stats(&start);
-            corners(4, whole, green_color);
+            corners(4, whole, kind == 2 ? (const float[]){0, 1, 0, 0.25f} : green_color);
             for (int layer = 0; layer < 24; ++layer) {
-                if (kind) large(0, SHADOW_AT, 4096, 4096, layer);
-                else large(PICTURE_AT, DEPTH_AT, WIDE, HIGH, layer);
+                if (kind == 2) large(PICTURE_AT, DEPTH_AT, WIDE, HIGH, layer, true);
+                else if (kind) large(0, SHADOW_AT, 4096, 4096, layer, false);
+                else large(PICTURE_AT, DEPTH_AT, WIDE, HIGH, layer, false);
             }
             video_present(PICTURE_AT, WIDE, 720, 0);
         }
         video_stats(&end);
         measured[kind][tiles] = card_time(&start, &end);
+        if (kind == 2) continue;
         if (kind) read_depth("ler a profundidade da sombra", SHADOW_AT, 4096, 4096, 4096);
         else read_depth("ler a profundidade da cena", DEPTH_AT, WIDE, WIDE, 720); /* a part of it: copied */
     }
@@ -582,7 +622,7 @@ static void measure(int tiles) {
     if (size != BYTES || wrong) fail("superfície grande: %zu bytes, %zu pontos errados; %s", size, wrong, said);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -595,10 +635,10 @@ static void *run(void *unused) {
         if (strstr(file->d_name, ".dksh")) remove(path);
     }
     if (files) closedir(files);
-    for (volatile int pass = 0; pass < 3; ++pass) { /* the second one finds the shaders in the card, and is drawn in tiles; in the third each draw goes alone */
+    for (volatile int pass = 0; pass < PASSES; ++pass) { /* the ones after the first find the shaders in the card, and are drawn in tiles of each size; in the last one each draw goes alone */
         const u64 start = armGetSystemTick();
-        video_tiles(pass == 1);
-        video_pieces(pass == 2 ? 1 : -1);
+        video_tiles(pass < VIDEO_WAYS ? pass : 0);
+        video_pieces(pass == VIDEO_WAYS ? 1 : -1);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (!setjmp(failed)) { tests[i](); continue; }
@@ -611,8 +651,8 @@ static void *run(void *unused) {
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
-        if (pass == 1) measure(0), measure(1);
-        if (pass == 2 && !stats.pieces) fail("nenhum pedaço foi mandado antes do fim");
+        if (pass == 1) for (int way = 0; way < VIDEO_WAYS; ++way) measure(way);
+        if (pass == VIDEO_WAYS && !stats.pieces) fail("nenhum pedaço foi mandado antes do fim");
         video_stats(&stats);
         if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || stats.refused || *said)
             fail("shaders %u, texturas %u, entradas %u e desenhos %llu que falharam; %s", stats.bad_shaders, stats.bad_textures, stats.bad_inputs,
@@ -637,9 +677,9 @@ int test_draw(void) {
     pthread_attr_destroy(&attributes);
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
-    CHECK_EQ(compiled[1], 0);
-    CHECK_EQ(compiled[2], 0);
-    test_note("14 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; cena %.2f ms (em blocos %.2f), sombra %.2f ms (em blocos %.2f); limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f", compiled[0],
-              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[1][0], measured[1][1], measured_fill[0], measured_fill[1]);
+    for (int pass = 1; pass < PASSES; ++pass) CHECK_EQ(compiled[pass], 0);
+    test_note("15 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f", compiled[0],
+              milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
+              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1]);
     return 0;
 }

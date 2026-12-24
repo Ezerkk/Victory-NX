@@ -38,6 +38,7 @@
 #include "probe.h"
 #include "texture.h"
 #include "translate.h"
+#include "trial.h"
 #include "video.h"
 #include "video_core/amdgpu/resource.h"
 
@@ -155,7 +156,7 @@ void Spent(int part) { // since the last time
     marked = now;
 }
 
-bool tiles; // what is asked now is drawn in tiles: see Trial
+int tiles; // how what is asked now is drawn: 0 without tiles, or which of Sides
 void Barrier(DkBarrier mode, uint32_t invalidate) { // the video card waits for what came before
     if (tiles && mode != DkBarrier_None) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
     if (mode == DkBarrier_Full) ++stats.full_barriers;
@@ -175,7 +176,7 @@ struct Slot {
     std::vector<Back> backs;         // surfaces that go to the program's memory when all is drawn
     DkMemBlock clocks;               // of the video card, 16 bytes each: the time is in the last 8
     std::vector<uint8_t> kinds;      // what was done before each clock
-    uint32_t tiled = 0; // which kinds, a bit each
+    uint8_t ways[VIDEO_KINDS] = {}; // of each kind of work, as `tiles`
     DkMemBlock weights;              // a clock and the counter of pixels after each draw, in some frames
     std::vector<VideoHeavy> weighed; // and which draw that was. Without a shader: something else
     bool weighing = false, apart = false; // apart: the last thing was not a draw
@@ -188,26 +189,18 @@ uint64_t frame = 1;
 int segment = VIDEO_COPY;
 uint64_t bound_now; // which surfaces the draws are being made on, or 0
 /* Drawing in tiles: the video card keeps what was asked for a while, and does it by pieces of the surface that fit in its
- * cache. deko3d leaves that off, and what is faster depends on the work. So, in the frames with many draws, each kind of
- * drawing is made in both ways, in turns, and from then on in the one that took less. */
+ * cache. deko3d leaves that off, and what is faster, also the size of the pieces, depends on the work. So, in the frames with
+ * many draws, each kind of drawing is made in all the ways, in turns, and from then on in the one that took less. */
 int tiles_asked = -1; // by video_tiles
-struct Trial {
-    enum { Many = 300, Turn = 16, Enough = 320, Drawn = VIDEO_SMALL + 1 };
-    bool over = false, better = false;
-    bool Next() const { return tiles_asked >= 0 ? tiles_asked : over ? better : frame / Turn % 2; }
-    void Took(int kind, bool in_tiles, uint64_t time) {
-        if (over || tiles_asked >= 0 || !time) return;
-        uint64_t *const times = stats.trial_time[kind], *const frames = stats.trial_frames[kind];
-        times[in_tiles] += time;
-        over = ++frames[in_tiles] >= Enough && frames[!in_tiles] >= Enough;
-        if (over) better = double(times[1]) / double(frames[1]) < .98 * double(times[0]) / double(frames[0]);
-    }
-} trials[Trial::Drawn];
-void Tiled(bool on) {
-    if (on == tiles) return;
+constexpr uint16_t Sides[VIDEO_WAYS] = VIDEO_SIDES;
+constexpr int Drawn = VIDEO_SMALL + 1, ManyDraws = 300;
+Video::Trial<VIDEO_WAYS> trials[Drawn];
+void Tiled(int way) {
+    if (way == tiles) return;
     if (tiles) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
-    dkCmdBufTiledCacheOp(cmd, on ? DkTiledCacheOp_Enable : DkTiledCacheOp_Disable);
-    tiles = on;
+    if (way) dkCmdBufSetTileSize(cmd, Sides[way], Sides[way]);
+    dkCmdBufTiledCacheOp(cmd, way ? DkTiledCacheOp_Enable : DkTiledCacheOp_Disable);
+    tiles = way;
 }
 void Clock(int kind) { // the work since the last one was of this kind
     Slot& s = slots[slot];
@@ -240,8 +233,8 @@ void Between() { // two draws
     if (!pieces_asked || (pieces_asked < 0 && (asked < LeastPiece || asked % 8))) return;
     while (finished < sent && Mark(finished)) ++finished;
     if (pieces_asked < 0 && sent - finished > 1) return; // it has enough
-    const bool was = tiles;
-    Tiled(false);
+    const int was = tiles;
+    Tiled(0);
     Clock(segment);
     Send();
     Afresh();
@@ -253,10 +246,10 @@ void Between() { // two draws
 }
 void Doing(int kind) {
     if (kind == segment) return;
-    Tiled(false); // its end is still of the one before
+    Tiled(0); // its end is still of the one before
     Clock(segment);
     segment = kind;
-    Tiled(slots[slot].tiled >> kind & 1);
+    Tiled(slots[slot].ways[kind]);
 }
 /* Which shaders take the time of the video card */
 constexpr uint32_t WeighEvery = 32, MostWeighed = 2000, WeighFrames = 8;
@@ -320,7 +313,12 @@ void Measured(Slot& s) { // after the video card is done with it
     }
     for (int kind = 0; kind < VIDEO_KINDS; ++kind) stats.card[kind] += took[kind];
     if (s.weighing) Weighed(s);
-    else if (s.draws >= Trial::Many) for (int kind = 0; kind < Trial::Drawn; ++kind) trials[kind].Took(kind, s.tiled >> kind & 1, took[kind]);
+    else if (s.draws >= ManyDraws && tiles_asked < 0)
+        for (int kind = 0; kind < Drawn; ++kind) {
+            trials[kind].Took(s.ways[kind], took[kind]);
+            memcpy(stats.trial_time[kind], trials[kind].time, sizeof trials[kind].time);
+            memcpy(stats.trial_frames[kind], trials[kind].frames, sizeof trials[kind].frames);
+        }
     stats.fragments += c[2 * (Clocks + 2)] - c[2 * Clocks];
     stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
     ++stats.card_frames;
@@ -362,12 +360,13 @@ void Begin() {
     dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
     segment = VIDEO_COPY;
     bound_now = 0;
-    tiles = false;
+    tiles = 0;
     dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Disable);
-    s.tiled = 0;
-    for (int kind = 0; kind < Trial::Drawn; ++kind) s.tiled |= uint32_t(trials[kind].Next()) << kind;
-    stats.tiled = s.tiled;
-    if (s.weighing) s.tiled = 0; // one draw at a time
+    for (int kind = 0; kind < Drawn; ++kind) {
+        const int way = tiles_asked >= 0 ? tiles_asked : trials[kind].Way(frame);
+        stats.tiled[kind] = trials[kind].best < 0 && tiles_asked < 0 ? -1 : Sides[way];
+        s.ways[kind] = s.weighing ? 0 : uint8_t(way); // to weigh, one draw at a time
+    }
     if (frame % CompareEvery == 2) seen.clear();
     s.draws = stats.draws;
     Clock(segment);
@@ -375,7 +374,7 @@ void Begin() {
 }
 void End() {
     Slot& s = slots[slot];
-    Tiled(false);
+    Tiled(0);
     Clock(segment);
     Counters(s, 2);
     s.draws = stats.draws - s.draws;
@@ -628,6 +627,17 @@ DkImageFormat FormatOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { // DkImag
     case DF::FormatBc5: return sign ? DkImageFormat_RG_BC5_Snorm : DkImageFormat_RG_BC5_Unorm;
     case DF::FormatBc7: return linear ? DkImageFormat_RGBA_BC7_Unorm : DkImageFormat_RGBA_BC7_Unorm_sRGB;
     default: return DkImageFormat_None;
+    }
+}
+DkImageFormat Degammed(DkImageFormat f) { // the same bits, read as sRGB: what Video::CardDegammas says there is
+    switch (f) {
+    case DkImageFormat_RGBA8_Unorm: return DkImageFormat_RGBA8_Unorm_sRGB;
+    case DkImageFormat_BGRA8_Unorm: return DkImageFormat_BGRA8_Unorm_sRGB;
+    case DkImageFormat_RGBA_BC1: return DkImageFormat_RGBA_BC1_sRGB;
+    case DkImageFormat_RGBA_BC2: return DkImageFormat_RGBA_BC2_sRGB;
+    case DkImageFormat_RGBA_BC3: return DkImageFormat_RGBA_BC3_sRGB;
+    case DkImageFormat_RGBA_BC7_Unorm: return DkImageFormat_RGBA_BC7_Unorm_sRGB;
+    default: return f;
     }
 }
 bool MakeImage(DkImage& image, Place& place, DkImageType type, DkImageFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t levels, uint32_t flags) {
@@ -1132,11 +1142,14 @@ uint64_t Resources(const Ready& r) {
         if (v.swizzle_enable) x |= uint64_t(v.index_stride) << 48 | uint64_t(v.element_size) << 50;
         hash = Mix(hash, x);
     }
+    bool degamma = false;
+    for (const auto& s : info.samplers) degamma |= s.GetSharp(info).force_degamma.Value() != 0;
     for (const auto& i : info.images) {
         const auto image = i.GetSharp(info);
         if (!image) { hash = Mix(hash, 0x6e6f6e65); continue; }
         uint64_t x = uint64_t(image.GetViewType(i.is_array)) | uint64_t(AmdGpu::IsInteger(image.GetNumberFmt())) << 8 | uint64_t(i.is_written) << 9 | uint64_t(image.IsCube()) << 10
                      | uint64_t(image.GetNumberConversion()) << 11 | uint64_t(i.NumBindings(info)) << 16;
+        if (degamma) x |= uint64_t(Video::CardDegammas(image.GetDataFmt(), image.GetNumberFmt())) << 48;
         x |= i.is_written ? order(image.DstSelect()) << 32 : uint64_t(image.GetNumberFmt() == AmdGpu::NumberFormat::Srgb) << 32;
         hash = Mix(hash, x);
     }
@@ -1414,7 +1427,8 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
         const Kind kind = r.kinds[i];
         const auto image = info.images[size_t(t.image)].GetSharp(info);
         uint32_t id = 0, sampler = 0;
-        const uint64_t look = Mix(Mix(Hash(&image, sizeof image), uint64_t(kind)), 1);
+        const bool degamma = t.sampler >= 0 && info.samplers[size_t(t.sampler)].GetSharp(info).force_degamma && Video::CardDegammas(image.GetDataFmt(), image.GetNumberFmt());
+        const uint64_t look = Mix(Mix(Hash(&image, sizeof image), uint64_t(kind)), degamma ? 2 : 1);
         const auto view_type = [&](DkImageView& view) {
             view.type = kind == Kind::Array ? DkImageType_2DArray : kind == Kind::Volume ? DkImageType_3D : kind == Kind::Cube ? DkImageType_Cubemap : DkImageType_2D;
             if (kind == Kind::Flat || kind == Kind::Shadow) view.layerCount = 1;
@@ -1443,6 +1457,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 dkImageViewDefaults(&view, &target.image);
                 const DkImageFormat format = FormatOf(image.GetDataFmt(), image.GetNumberFmt());
                 if (!IsDepth(target.format) && format != DkImageFormat_None && ShapeOf(image.GetDataFmt(), image.GetNumberFmt()) == found->second.shape) view.format = format;
+                if (degamma) view.format = Degammed(view.format ? view.format : target.format);
                 SetSwizzle(view, image.DstSelect());
                 view_type(view);
                 made = Describe(view);
@@ -1459,6 +1474,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 const bool small = Video::Widened(image.GetDataFmt()); // Decode already put the colors in order: DstSelect would change it again
                 SetSwizzle(view, small ? AmdGpu::CompMapping{CS(image.dst_sel_x), CS(image.dst_sel_y), CS(image.dst_sel_z), CS(image.dst_sel_w)} : image.DstSelect());
                 view_type(view);
+                if (degamma) view.format = Degammed(own->format);
                 made = Describe(view);
             }
             id = made;
@@ -2171,7 +2187,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 }
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
-extern "C" void video_tiles(int always) { tiles_asked = always; }
+extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? always : 0; }
 extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
 

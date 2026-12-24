@@ -35,6 +35,14 @@ inline bool Widened(AmdGpu::DataFormat f) {
     return f == DF::Format4_4_4_4 || f == DF::Format5_6_5 || f == DF::Format1_5_5_5 || f == DF::Format5_5_5_1;
 }
 
+// A sampler may ask for textures that do not say so to be read as sRGB. These ones the video card can read that way, and the
+// shader has nothing to do: the translator (shaders/patches/degamma.patch) and draw.cpp both ask here.
+inline bool CardDegammas(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) {
+    using DF = AmdGpu::DataFormat;
+    return n == AmdGpu::NumberFormat::Unorm &&
+           (d == DF::Format8_8_8_8 || d == DF::FormatBc1 || d == DF::FormatBc2 || d == DF::FormatBc3 || d == DF::FormatBc7 || Widened(d));
+}
+
 // Rows of pixels to where the PS4 would have them. bits: of a pixel.
 bool Store(uint64_t address, AmdGpu::TileMode mode, uint32_t bits, uint32_t pitch, uint32_t height, uint32_t swizzle, uint32_t columns, uint32_t lines, const uint8_t* rows);
 

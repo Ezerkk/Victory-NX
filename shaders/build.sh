@@ -53,12 +53,13 @@ while IFS= read -r source; do sources+=("$source"); done < <(find "$gpu/shadps4/
 
 # Later corrections of shadPS4 and our own, in copies
 patched=$out/patched
-if [[ ! -f $patched/done || -n $(find shaders/patches -newer "$patched/done") ]]; then
+if [[ ! -f $patched/done || -n $(find shaders/patches video/texture.h -newer "$patched/done") ]]; then
     rm -rf "$patched"
     mkdir -p "$patched"
     for name in control_flow_graph structured_control_flow translate/vector_alu; do
         tr -d '\r' < "$gpu/shadps4/shader_recompiler/frontend/$name.cpp" > "$patched/${name##*/}.cpp"
     done
+    tr -d '\r' < "$gpu/shadps4/shader_recompiler/ir/passes/resource_patching_pass.cpp" > "$patched/resource_patching_pass.cpp"
     tr -d '\r' < "$shim/xbyak_interp.cpp" > "$patched/xbyak_interp.cpp"
     for change in shaders/patches/*.patch; do patch -s -p1 -d "$patched" < "$change"; done
     touch "$patched/done"

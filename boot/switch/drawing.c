@@ -123,8 +123,11 @@ void drawing_report(void) {
         printf("\ndesenho: por quadro: %.1f barreiras completas, %.1f parciais, %.1f trocas de superfície; em blocos:", (double)(s.full_barriers - before.full_barriers) / (double)frames,
                (double)(s.barriers - before.barriers) / (double)frames, (double)(s.binds - before.binds) / (double)frames);
         for (int i = 0; i <= VIDEO_SMALL; ++i) {
-            printf("%s %s %s", i ? ";" : "", kinds[i], s.tiled >> i & 1 ? "sim" : "não");
-            for (int k = 0; k < 2; ++k) if (s.trial_frames[i][k]) printf(", %.2f ms %s em %llu", (double)s.trial_time[i][k] / 1e6 / (double)s.trial_frames[i][k], k ? "com" : "sem", (unsigned long long)s.trial_frames[i][k]);
+            static const int sides[VIDEO_WAYS] = VIDEO_SIDES;
+            printf("%s %s ", i ? ";" : "", kinds[i]);
+            if (s.tiled[i] < 0) printf("a escolher");
+            else printf(s.tiled[i] ? "de %d" : "não", s.tiled[i]);
+            for (int k = 0; k < VIDEO_WAYS; ++k) if (s.trial_frames[i][k]) printf(", %d: %.2f ms em %llu", sides[k], (double)s.trial_time[i][k] / 1e6 / (double)s.trial_frames[i][k], (unsigned long long)s.trial_frames[i][k]);
         }
         printf("\n");
     }
