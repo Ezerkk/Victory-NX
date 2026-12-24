@@ -3,6 +3,7 @@
  * upload, descriptors, uniforms and the swap chain. */
 #include "graphics.h"
 #include "page.h"
+#include "commands.h"
 #include <deko3d.h>
 #include <stdio.h>
 #include <string.h>
@@ -165,7 +166,7 @@ uint32_t *graphics_page(void) { return dkMemBlockGetCpuAddr(pixel_memory); }
 
 void graphics_update_page(void) {
     dkQueueWaitIdle(queue); /* the previous upload may still be using the commands */
-    dkCmdBufClear(upload_commands);
+    commands_clear(upload_commands);
     DkImageView view;
     dkImageViewDefaults(&view, &page_image);
     DkCopyBuf source = {dkMemBlockGetGpuAddr(pixel_memory), 0, 0};
@@ -187,8 +188,8 @@ void graphics_frame(float seconds) {
 void graphics_stop(void) {
     dkQueueWaitIdle(queue);
     dkQueueDestroy(queue);
-    dkCmdBufDestroy(upload_commands);
-    dkCmdBufDestroy(commands);
+    commands_destroy(upload_commands);
+    commands_destroy(commands);
     dkSwapchainDestroy(swapchain);
     DkMemBlock blocks[] = {frame_memory, page_memory, pixel_memory, upload_command_memory, command_memory, data_memory, code_memory};
     for (unsigned i = 0; i < sizeof blocks / sizeof *blocks; ++i) dkMemBlockDestroy(blocks[i]);

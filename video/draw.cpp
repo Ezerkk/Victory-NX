@@ -27,6 +27,7 @@
 #include <magic_enum/magic_enum.hpp>
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "commands.h"
 #include "constants.h"
 #include "corners.h"
 #include "glsl.h"
@@ -361,7 +362,7 @@ void Begin() {
     ring_used = 0;
     shared.Forget();
     highest.Forget();
-    dkCmdBufClear(cmd);
+    commands_clear(cmd);
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
     Afresh();
     asked = 0;
@@ -2211,7 +2212,7 @@ extern "C" void video_stop(void) {
     video_window(nullptr);
     dkQueueWaitIdle(queue);
     dkQueueDestroy(queue);
-    dkCmdBufDestroy(cmd);
+    commands_destroy(cmd);
     for (auto& chunk : chunks) dkMemBlockDestroy(chunk->block);
     for (Slot& s : slots) { dkMemBlockDestroy(s.commands); dkMemBlockDestroy(s.ring); if (s.clocks) dkMemBlockDestroy(s.clocks); if (s.weights) dkMemBlockDestroy(s.weights); s.clocks = s.weights = nullptr; s.weighed.clear(); for (DkMemBlock block : s.extra) dkMemBlockDestroy(block); s.extra.clear(); s.backs.clear(); s.dead.clear(); s.dead_descriptors.clear(); s.used = false; }
     for (DkMemBlock block : {code_memory, table_memory, constant_memory, mark_memory}) dkMemBlockDestroy(block);

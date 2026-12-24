@@ -3,6 +3,7 @@
  * and every pixel that they draw. First as devkitPro's uam made them on the PC, and then translated and compiled here. */
 #include "../tests/shaders/test_shaders.h"
 #include "../tests/check.h"
+#include "commands.h"
 #include <deko3d.h>
 #include <malloc.h>
 #include <math.h>
@@ -278,8 +279,67 @@ static int test_draw(int which) {
     return 0;
 }
 
+/* What deko3d asks for while many computations are written, frame after frame, and nothing is sent: video/commands.h */
+enum { FRAMES = 50, COMPUTATIONS = 70, MOST = 4096 };
+static void *asked[MOST]; /* what was not given back */
+static int asked_count, still;
+static DkResult ask(void *unused, size_t alignment, size_t size, void **out) {
+    (void)unused;
+    const size_t least = alignment < 16 ? 16 : alignment;
+    *out = asked_count < MOST ? memalign(least, (size + least - 1) & ~(least - 1)) : NULL;
+    if (!*out) return DkResult_OutOfMemory;
+    asked[asked_count++] = *out;
+    ++still;
+    return DkResult_Success;
+}
+static void give_back(void *unused, void *what) {
+    (void)unused;
+    for (int i = 0; what && i < asked_count; ++i)
+        if (asked[i] == what) { asked[i] = NULL; --still; break; }
+    free(what);
+}
+static int test_pieces(int *lost) {
+    for (int corrected = 0; corrected < 2; ++corrected) {
+        asked_count = still = 0;
+        DkDeviceMaker device_maker;
+        dkDeviceMakerDefaults(&device_maker);
+        device_maker.cbDebug = complain;
+        device_maker.cbAlloc = ask;
+        device_maker.cbFree = give_back;
+        device = dkDeviceCreate(&device_maker);
+        command_memory = block(BLOCK, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        const DkGpuAddr some = dkMemBlockGetGpuAddr(command_memory);
+        DkCmdBufMaker maker;
+        dkCmdBufMakerDefaults(&maker, device);
+        const int before = still;
+        commands = dkCmdBufCreate(&maker);
+        dkCmdBufAddMemory(commands, command_memory, 0, BLOCK);
+        int first = 0;
+        for (int frame = 0; frame < FRAMES; ++frame) {
+            for (int i = 0; i < COMPUTATIONS; ++i) {
+                for (uint32_t k = 0; k < 4; ++k) dkCmdBufBindStorageBuffer(commands, DkStage_Compute, k, some, 256);
+                dkCmdBufDispatchCompute(commands, 1, 1, 1);
+            }
+            dkCmdBufFinishList(commands);
+            if (corrected) commands_clear(commands); else dkCmdBufClear(commands);
+            if (!frame) first = asked_count;
+        }
+        const int more = asked_count - first;
+        if (corrected) commands_destroy(commands); else dkCmdBufDestroy(commands);
+        const int left = still - before;
+        dkMemBlockDestroy(command_memory);
+        dkDeviceDestroy(device);
+        for (int i = 0; i < asked_count; ++i) free(asked[i]);
+        if (corrected) { CHECK_EQ(more, 0); CHECK_EQ(left, 0); }
+        else { CHECK(more > 0 && left > 0); *lost = more / (FRAMES - 1); }
+    }
+    return 0;
+}
+
 int test_gpu(void) {
     _Static_assert(PIXELS + DRAWN <= BLOCK, "data");
+    int lost = 0;
+    if (test_pieces(&lost)) return 1;
     if (test_translator()) return 1;
     for (int i = 0; i < 3; ++i) {
         origin = i > 1 ? "daqui, pelo cache de perto" : i ? "daqui" : "do PC";
@@ -292,7 +352,7 @@ int test_gpu(void) {
         free((void *)from_here[i].code);
     }
     free(memory);
-    test_note("%d feitos aqui: traduzir %.0f ms, compilar %.0f ms; %d contas e %d pontos certos", SHADERS, translating, compiling,
-              3 * 4 * NUMBERS, 3 * 2 * SIDE * SIDE);
+    test_note("%d feitos aqui: traduzir %.0f ms, compilar %.0f ms; %d contas e %d pontos certos; o deko3d sozinho perde %d KiB em cada %d contas, e agora nenhum", SHADERS, translating, compiling,
+              3 * 4 * NUMBERS, 3 * 2 * SIDE * SIDE, lost, COMPUTATIONS);
     return 0;
 }

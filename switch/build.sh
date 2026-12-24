@@ -5,6 +5,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 source switch/flags.sh
+bash switch/check_deko3d.sh "$DKP/libnx/lib/libdeko3dd.a"
 version=$(git describe --always --dirty 2>/dev/null || echo dev)
 out=out/switch
 source boot/sources.sh

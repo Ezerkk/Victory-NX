@@ -6,6 +6,7 @@ cd -- "$(dirname -- "$0")/../.."
 folder=$1 name=$2
 DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 source switch/flags.sh
+bash switch/check_deko3d.sh "$DKP/libnx/lib/libdeko3d.a"
 version=$(git describe --always --dirty 2>/dev/null || echo dev)
 [[ -z ${LDAR:-} ]] || version+="-ldar" # recomp/compile.sh
 source boot/sources.sh
