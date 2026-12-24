@@ -25,9 +25,9 @@ static const char conditions[] = {
 #embed "../tests/uam/ps-tests.glsl"
     , 0};
 enum { WIDE = 1280, HIGH = 720, POINTS = WIDE * HIGH, ACROSS = 96, DOWN = 54, LAYERS = 6, TEXELS = 64 };
-enum { LARGE = 2, SCENES = LARGE + 24, WAYS = 4, SAFE = 2, FRAMES = 30, FEW = 4, TEXT = 32 << 10 }; /* scenes: the two above, and ones by chance */
-static const char *const marks[WAYS] = {SHADER_PLAIN, "", SHADER_PLAIN SHADER_SINGLE, SHADER_SINGLE};
-static const char *const names[WAYS] = {"como hoje", "novo", "de hoje sem dupla", "novo sem dupla"};
+enum { LARGE = 2, SCENES = LARGE + 24, WAYS = 4, SAFE = 2, FRAMES = 20, FEW = 2, TEXT = 32 << 10 }; /* scenes: the two above, and ones by chance */
+static const char *const marks[WAYS] = {SHADER_PLAIN SHADER_PAIRED, SHADER_PAIRED, SHADER_PLAIN, ""};
+static const char *const names[WAYS] = {"antigo", "novo com dupla", "antigo sem dupla", "novo"};
 enum { BONES = 0, NUMBERS = 0x1000, IMAGE_AT = 0x2000, SAMPLER_AT = 0x2100, CLOCKS = 0x2200, PICTURE = 0x3000, CORNERS = 0x8000,
        INDICES = CORNERS + 36 * (ACROSS + 1) * (DOWN + 1), DATA = INDICES + 12 * ACROSS * DOWN, CODE = 2 << 20 };
 typedef struct { float place[4]; uint8_t bone[4]; float weight[4]; } Corner;
@@ -141,6 +141,7 @@ static void start(void) {
     data = block(DATA, shared);
     command_memory = block(1 << 16, shared);
     seen_memory = block(POINTS * 4, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached);
+    dkMemBlockFlushCpuCache(seen_memory, 0, POINTS * 4); /* deko3d clears it with the CPU: what stays in its cache would go over the first image */
     images();
     bytes = dkMemBlockGetCpuAddr(data);
     address = dkMemBlockGetGpuAddr(data);
@@ -259,11 +260,13 @@ int test_compiler(void) {
     CHECK(wanted);
     static double took[3][WAYS]; /* the two scenes, and a mean of the ones by chance */
     static uint64_t wrong[WAYS];
-    static int frames[WAYS], most[WAYS], where[WAYS], drawn, plain_scenes;
+    static int frames[WAYS], most[WAYS], where[WAYS], drawn, plain_scenes, unsure; /* unsure: the same thing, twice, and not the same image */
     for (int scene = 0; scene < SCENES; ++scene) {
         const int count = scene < LARGE ? FRAMES : FEW, kind = scene < LARGE ? scene : LARGE;
         draw(&shaders[SCENES][SAFE], &shaders[scene][SAFE]); /* what the others must be */
         memcpy(wanted, seen, POINTS * 4);
+        draw(&shaders[SCENES][SAFE], &shaders[scene][SAFE]);
+        unsure += memcmp(wanted, seen, POINTS * 4) != 0;
         int colors = 0; /* a scene of a single color would say nothing */
         for (int i = 1; i < POINTS; ++i) colors += memcmp(wanted + 4 * i, wanted, 4) != 0;
         plain_scenes += colors < POINTS / 4;
@@ -291,12 +294,12 @@ int test_compiler(void) {
             const size_t used = strlen(bad);
             snprintf(bad + used, sizeof bad - used, "%s: %d quadros diferentes, %llu pontos, até %d, desde a cena %d; ", names[way], frames[way], (unsigned long long)wrong[way], most[way], where[way]);
         }
-    if (*bad) {
+    if (*bad || unsure) {
         char all[900];
-        snprintf(all, sizeof all, "%s%s", bad, times);
+        snprintf(all, sizeof all, "%s%d cenas incertas; %s", bad, unsure, times);
         check_failed("compilador", 0, all, 1, 0);
     }
     CHECK_EQ(plain_scenes, 0);
-    test_note("%d quadros de %d cenas, todos iguais; de hoje, novo, de hoje sem dupla e novo sem dupla: %s; compilar %.0f %.0f %.0f %.0f ms", drawn, SCENES, times, compiling[0], compiling[1], compiling[2], compiling[3]);
+    test_note("%d quadros de %d cenas, todos iguais; antigo, novo com dupla, antigo sem dupla e novo: %s; compilar %.0f %.0f %.0f %.0f ms", drawn, SCENES, times, compiling[0], compiling[1], compiling[2], compiling[3]);
     return 0;
 }

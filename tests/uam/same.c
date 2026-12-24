@@ -13,7 +13,7 @@
 #include "../../shaders/shaders.h"
 #include "random.h"
 #ifndef AFTER
-#define AFTER SHADER_SINGLE
+#define AFTER ""
 #endif
 int shader_can_read(uint64_t a, uint64_t s) { (void)a; (void)s; return 0; }
 

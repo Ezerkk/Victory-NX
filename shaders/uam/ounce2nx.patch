@@ -1745,7 +1745,7 @@ diff -ruN a/mesa-imported/codegen/nv50_ir_target_gm107.cpp b/mesa-imported/codeg
  TargetGM107::canDualIssue(const Instruction *a, const Instruction *b) const
  {
 +   // Victory-Nx: Ounce2NX saw wrong pixels and vertices out of place with these pairs on the console, and never makes
-+   // them. Here the shader says it (SHADER_SINGLE), to compare.
++   // them. Here they are only made if the shader asks (SHADER_PAIRED), to compare: they were slower.
 +   if (uam_single)
 +      return false;
 +

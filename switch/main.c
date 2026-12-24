@@ -63,7 +63,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Programa que usa o sistema como um jogo", test_boot, WAITING, ""},
     {"Shaders do PS4 na placa de vídeo do Switch", test_gpu, WAITING, ""},
     {"Desenhos pedidos como no PS4", test_draw, WAITING, ""},
-    {"Compilador de shaders, de hoje e novo", test_compiler, WAITING, ""},
+    {"Compilador de shaders, antigo e novo", test_compiler, WAITING, ""},
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
 };
 enum { TESTS = sizeof tests / sizeof *tests };
