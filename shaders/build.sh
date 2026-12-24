@@ -65,7 +65,7 @@ if [[ ! -f $patched/done || -n $(find shaders/patches video/texture.h -newer "$p
     touch "$patched/done"
 fi
 
-[[ $where == pc ]] || sources+=(video/draw.cpp)
+[[ $where == pc ]] || sources+=(video/draw.cpp video/launch.cpp)
 objects=() built=0
 for source in "${sources[@]}"; do
     name=${source#"$olympus"/}

@@ -129,7 +129,9 @@ void drawing_report(void) {
             else printf(s.tiled[i] ? "de %d" : "não", s.tiled[i]);
             for (int k = 0; k < VIDEO_WAYS; ++k) if (s.trial_frames[i][k]) printf(", %d: %.2f ms em %llu", sides[k], (double)s.trial_time[i][k] / 1e6 / (double)s.trial_frames[i][k], (unsigned long long)s.trial_frames[i][k]);
         }
-        printf("\n");
+        printf("; contas começadas %s", !s.launches_work ? "só pelo deko3d" : s.launched < 0 ? "a escolher" : s.launched ? "direto" : "pelo deko3d");
+        for (int k = 0; k < 2; ++k) if (s.launch_frames[k]) printf(", %s: %.2f ms em %llu", k ? "direto" : "deko3d", (double)s.launch_time[k] / 1e6 / (double)s.launch_frames[k], (unsigned long long)s.launch_frames[k]);
+        printf(" (cada uma sozinha: %.1f e %.1f us)\n", s.launch_ns[0] / 1e3, s.launch_ns[1] / 1e3);
     }
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {

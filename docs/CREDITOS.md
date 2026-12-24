@@ -27,6 +27,7 @@ O que já foi reaproveitado:
 | `shaders/support.cpp` | Adaptado de `switch_log.cpp`, `switch_fs_stubs.cpp` e `switch_boost_throw.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC |
 | `video/texture.cpp` | Adaptado de `switch/gpulib/shim/gow3_texture.cpp` do OlympusPort, de KaueSantosOFC, que segue `tiling.comp` e `image_info.cpp` do shadPS4 |
 | `video/draw.cpp`, `video/corners.h` | Adaptados de `gow3_render.cpp`, `gow3_render_dk.cpp` e `gow3_render_common.cpp` (`switch/gpulib/shim` do OlympusPort, de KaueSantosOFC), com as regras do shadPS4 |
+| `video/launch.h` | Os campos que descrevem um cálculo seguem `compute_qmd.h`, `driver_constbuf.h` e `gpu_compute.cpp` do [deko3d](https://github.com/devkitPro/deko3d), de fincs (zlib) |
 | `shaders/patches/control_flow.patch` | Correções do shadPS4, commit `620a7e1` |
 | `shaders/patches/user_data.patch` | Correção nossa em `switch/gpulib/shim/xbyak_interp.cpp` do OlympusPort, de KaueSantosOFC |
 | `shaders/patches/max_f64.patch` | Mudança nossa em `frontend/translate/vector_alu.cpp` do shadPS4 (V_MAX_F64 com inteiros de 32 bits) |

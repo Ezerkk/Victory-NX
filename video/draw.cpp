@@ -33,6 +33,7 @@
 #include "indices.h"
 #include "fill.h"
 #include "kept.h"
+#include "launch.h"
 #include "once.h"
 #include "outputs.h"
 #include "probe.h"
@@ -179,6 +180,7 @@ struct Slot {
     uint8_t ways[VIDEO_KINDS] = {}; // of each kind of work, as `tiles`
     DkMemBlock weights;              // a clock and the counter of pixels after each draw, in some frames
     std::vector<VideoHeavy> weighed; // and which draw that was. Without a shader: something else
+    uint8_t launch = 0;              // who starts the computations
     bool weighing = false, apart = false; // apart: the last thing was not a draw
     uint64_t draws = 0;
 };
@@ -195,6 +197,10 @@ int tiles_asked = -1; // by video_tiles
 constexpr uint16_t Sides[VIDEO_WAYS] = VIDEO_SIDES;
 constexpr int Drawn = VIDEO_SMALL + 1, ManyDraws = 300;
 Video::Trial<VIDEO_WAYS> trials[Drawn];
+/* Who starts the computations: deko3d, or us (launch.h). Chosen in the same way */
+int launches_asked = -1; // by video_launches
+Video::Trial<2> launches;
+Video::Job* job; // the one that is being made by us
 void Tiled(int way) {
     if (way == tiles) return;
     if (tiles) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
@@ -312,6 +318,11 @@ void Measured(Slot& s) { // after the video card is done with it
         stats.shaded[s.kinds[i]] += pixels[2 * i] - pixels[2 * i - 2];
     }
     for (int kind = 0; kind < VIDEO_KINDS; ++kind) stats.card[kind] += took[kind];
+    if (!s.weighing && s.draws >= ManyDraws && launches_asked < 0 && stats.launches_work) {
+        launches.Took(s.launch, took[VIDEO_COMPUTE]);
+        memcpy(stats.launch_time, launches.time, sizeof launches.time);
+        memcpy(stats.launch_frames, launches.frames, sizeof launches.frames);
+    }
     if (s.weighing) Weighed(s);
     else if (s.draws >= ManyDraws && tiles_asked < 0)
         for (int kind = 0; kind < Drawn; ++kind) {
@@ -367,6 +378,9 @@ void Begin() {
         stats.tiled[kind] = trials[kind].best < 0 && tiles_asked < 0 ? -1 : Sides[way];
         s.ways[kind] = s.weighing ? 0 : uint8_t(way); // to weigh, one draw at a time
     }
+    const bool choosing = launches_asked < 0 && launches.best < 0;
+    s.launch = !stats.launches_work ? 0 : launches_asked >= 0 ? uint8_t(launches_asked) : uint8_t(launches.Way(frame));
+    stats.launched = stats.launches_work && choosing ? -1 : s.launch;
     if (frame % CompareEvery == 2) seen.clear();
     s.draws = stats.draws;
     Clock(segment);
@@ -1381,7 +1395,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
             else bytes = 0;
         }
         if (!bytes) { at = Push(from = zero, sizeof zero); bytes = sizeof zero; }
-        if (stored) dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
+        if (stored) { if (job) job->Storage(i, at, bytes); else dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes); }
         if (constant) {
             const uint32_t some = std::min(bytes, Shaders::ConstantBytes);
             if (at & (DK_UNIFORM_BUF_ALIGNMENT - 1)) { // in the middle of what the video card computed
@@ -1392,7 +1406,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
                 }
                 at = room.gpu;
             }
-            if (at) dkCmdBufBindUniformBuffer(cmd, stage, Shaders::FirstConstants + i, at, some);
+            if (at) { if (job) job->Uniform(Shaders::FirstConstants + i, at, some); else dkCmdBufBindUniformBuffer(cmd, stage, Shaders::FirstConstants + i, at, some); }
         }
         if (tracing && stage == DkStage_Fragment && regs.primitive_type == AmdGpu::PrimitiveType::RectList && bytes >= 4) { // the whole screen at once
             const uint32_t some = std::min(bytes / 4, 16u);
@@ -1405,7 +1419,9 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
     if (computes) { // in the ring: what is pushed only waits for the draws
         uint8_t numbers[256] = {};
         memcpy(numbers, &push, sizeof push);
-        dkCmdBufBindUniformBuffer(cmd, stage, 0, Push(numbers, sizeof numbers), sizeof numbers);
+        const DkGpuAddr at = Push(numbers, sizeof numbers);
+        if (job) job->Uniform(0, at, sizeof numbers);
+        else dkCmdBufBindUniformBuffer(cmd, stage, 0, at, sizeof numbers);
         return;
     }
     const uint32_t index = stage == DkStage_Vertex ? 0 : 1;
@@ -1759,7 +1775,17 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     queue_maker.commandMemorySize = 2 << 20;
     queue_maker.flushThreshold = 256 << 10;
     queue_maker.maxConcurrentComputeJobs = 1024;
+    queue_maker.perWarpScratchMemorySize = Video::Program::Scratch;
     queue = dkQueueCreate(&queue_maker);
+    static int works = -1; // it is enough to look once
+    static double ns[2];
+    if (works < 0) {
+        const char* problem = nullptr;
+        works = Video::LaunchWorks(ns, problem);
+        if (!works) Say("os cálculos ficam com o deko3d: %s", problem ? problem : "");
+    }
+    stats.launches_work = works;
+    memcpy(stats.launch_ns, ns, sizeof ns);
     Begin();
     Video::Decoded one; // the descriptor 0: where there is no texture
     one.width = one.height = one.levels = 1;
@@ -1983,7 +2009,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     Between();
     slots[slot].apart = true;
     ++stats.dispatches;
-    if (setjmp(refused)) return;
+    if (setjmp(refused)) { job = nullptr; return; }
     may_refuse = true;
     struct Done { ~Done() { may_refuse = false; } } done;
     Ready* r = cs.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute) : nullptr;
@@ -2010,12 +2036,29 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     if (tell) Say("%s", traced.c_str() + 1);
     if (!groups[0] || !groups[1] || !groups[2] || !r->stage.images.empty()) return;
     if (computed_at != serial) { WaitComputed(); computed_at = serial; } // a draw may still be reading where it writes
-    DkShader const* const shader = &r->shader;
-    dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
-    BindBuffers(*r, regs, DkStage_Compute, 0);
-    BindTextures(*r, DkStage_Compute, nullptr, 0, nullptr);
-    Doing(VIDEO_COMPUTE);
-    dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
+    Video::Program program;
+    static_assert(sizeof program <= sizeof r->shader);
+    memcpy(&program, &r->shader, sizeof program);
+    if (slots[slot].launch && program.Fits() && r->stage.textures.empty() && groups[1] < 1 << 16 && groups[2] < 1 << 16) {
+        Video::Job ours(program, groups);
+        job = &ours;
+        BindBuffers(*r, regs, DkStage_Compute, 0);
+        job = nullptr;
+        const Room room = Reserve(Video::JobRoom);
+        if (!room.gpu) return;
+        ours.Lives(room.gpu);
+        memcpy(room.cpu, &ours, sizeof ours);
+        Doing(VIDEO_COMPUTE);
+        const Video::Launch launch(room.gpu);
+        dkCmdBufReplayCmds(cmd, launch.words, uint32_t(std::size(launch.words)));
+    } else {
+        DkShader const* const shader = &r->shader;
+        dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
+        BindBuffers(*r, regs, DkStage_Compute, 0);
+        BindTextures(*r, DkStage_Compute, nullptr, 0, nullptr);
+        Doing(VIDEO_COMPUTE);
+        dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
+    }
     ++stats.computed;
     TraceEnd();
 }
@@ -2188,6 +2231,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
 extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? always : 0; }
+extern "C" void video_launches(int always) { launches_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
 

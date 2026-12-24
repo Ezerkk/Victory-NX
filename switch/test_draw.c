@@ -157,7 +157,7 @@ static void shades(uint32_t surface, uint32_t at, uint32_t pitch, uint32_t mode,
     look(surface);
 }
 static void test_gamma(void) {
-    enum { SHADES = 0xf000000, DRAWN = 0xf100000 };
+    enum { SHADES = 0xf000000, DRAWN = 0xf100000, ALONE = 0xf200000 };
     uint8_t *const to = memory + TEST_FREE;
     for (int i = 0; i < 256; ++i) memcpy(to + 4 * i, (const uint8_t[]){(uint8_t)i, (uint8_t)(255 - i), (uint8_t)(i * 7), (uint8_t)(128 + i / 2)}, 4);
 #define SHADE() ((y & 15) * 16 + (x & 15))
@@ -168,7 +168,7 @@ static void test_gamma(void) {
     shades(DRAWN, SHADES, SIDE, 14, 10, 1);
     EACH("superfície lida como sRGB", (const uint8_t[]){from_srgb(SHADE()), from_srgb(255 - SHADE()), from_srgb((uint8_t)(SHADE() * 7)), (uint8_t)(128 + SHADE() / 2)});
     for (int i = 0; i < 256; ++i) to[i / 16 * 64 + i % 16] = (uint8_t)i; /* linear rows have at least 64 bytes */
-    shades(SHADES, 0, 64, 8, 1, 1);
+    shades(ALONE, 0, 64, 8, 1, 1); /* not SHADES: who read 16x16 of it left it with that size */
     EACH("textura lida como sRGB pelo shader", (const uint8_t[]){from_srgb(SHADE()), 0, 0, 255});
 #undef SHADE
 }
@@ -622,6 +622,27 @@ static void measure(int tiles) {
     if (size != BYTES || wrong) fail("superfície grande: %zu bytes, %zu pontos errados; %s", size, wrong, said);
 }
 
+/* As many small computations in a frame as the game asks for, started in both ways */
+static double measured_computing[2], alone[2];
+static void measure_computing(int way) {
+    enum { MANY = 88, COUNT = 64 };
+    VideoStats start, end;
+    memset(memory + TEST_FREE, 0, 0x6000);
+    video_launches(way);
+    video_pieces(0);
+    quiet = true;
+    for (int i = 0; i < 24; ++i) {
+        if (i == 4) video_stats(&start);
+        for (uint32_t k = 0; k < MANY; ++k) video_dispatch(test_shader_dispatch(HALF, TEST_FREE, TEST_FREE + 0x400 + k * COUNT * 4, COUNT));
+        video_present(0, SIDE, SIDE, 0);
+    }
+    quiet = false;
+    video_stats(&end);
+    video_pieces(-1);
+    const uint64_t frames = end.card_frames - start.card_frames;
+    measured_computing[way] = frames ? (double)(end.card[VIDEO_COMPUTE] - start.card[VIDEO_COMPUTE]) / 1e6 / (double)frames : 0;
+}
+
 static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
@@ -639,6 +660,7 @@ static void *run(void *unused) {
         const u64 start = armGetSystemTick();
         video_tiles(pass < VIDEO_WAYS ? pass : 0);
         video_pieces(pass == VIDEO_WAYS ? 1 : -1);
+        video_launches(pass & 1);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (!setjmp(failed)) { tests[i](); continue; }
@@ -651,7 +673,11 @@ static void *run(void *unused) {
         VideoStats stats;
         video_stats(&stats);
         compiled[pass] = stats.compiled;
-        if (pass == 1) for (int way = 0; way < VIDEO_WAYS; ++way) measure(way);
+        if (pass == 1) {
+            for (int way = 0; way < VIDEO_WAYS; ++way) measure(way);
+            for (int way = 0; way < 2; ++way) measure_computing(way);
+            memcpy(alone, stats.launch_ns, sizeof alone);
+        }
         if (pass == VIDEO_WAYS && !stats.pieces) fail("nenhum pedaço foi mandado antes do fim");
         video_stats(&stats);
         if (stats.bad_shaders || stats.bad_textures || stats.bad_inputs || stats.skipped || stats.refused || *said)
@@ -678,8 +704,8 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     for (int pass = 1; pass < PASSES; ++pass) CHECK_EQ(compiled[pass], 0);
-    test_note("15 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f", compiled[0],
+    test_note("15 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas pelo deko3d %.2f ms e direto %.2f, cada uma sozinha %.1f e %.1f us", compiled[0],
               milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
-              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1]);
+              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], alone[0] / 1e3, alone[1] / 1e3);
     return 0;
 }
