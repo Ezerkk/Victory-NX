@@ -27,6 +27,7 @@
 #include <magic_enum/magic_enum.hpp>
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "changes.h"
 #include "commands.h"
 #include "constants.h"
 #include "corners.h"
@@ -968,9 +969,11 @@ struct Texture {
     DkImageType type = DkImageType_2D;
     uint32_t levels = 1, slices = 1;
     uint64_t address = 0, span = 0, sum = 0, quick = 0, checked = 0, used = 0;
+    uint32_t news = 0; // Changes::Of(address) when it was read
     std::unordered_map<uint64_t, uint32_t> descriptors;
     bool bad = false;
 };
+Video::Changes changes; // by video_changed
 std::unordered_map<uint64_t, Texture> textures;
 Texture white;
 /* In photos asked by hand, the draws with a texture read after a drawn surface that is not the first of the draw (on
@@ -1003,6 +1006,15 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     if (t.place.chunk) {
         if (t.checked == frame || !Readable(t.address, t.span)) return &t;
         t.checked = frame;
+        if (const uint32_t news = changes.Of(t.address); news != t.news) {
+            t.news = news;
+            Video::Decoded again;
+            if (Video::Decode(image, true, 2048, again)) Upload(t, again);
+            t.quick = Sample(t.address, t.span, Few);
+            t.sum = Sample(t.address, t.span, Many);
+            ++stats.reloaded;
+            return &t;
+        }
         const uint64_t quick = Sample(t.address, t.span, Few);
         if (quick == t.quick && (frame + (t.address >> 12)) % 16) return &t; // and once in a while a better look
         const uint64_t sum = Sample(t.address, t.span, Many);
@@ -1014,6 +1026,7 @@ Texture* TextureFor(const AmdGpu::Image& image) {
         ++stats.reloaded;
         return &t;
     }
+    t.news = changes.Of(image.Address()); // before it is read: what comes in the meantime is new again
     Video::Decoded d;
     const bool small = Video::Widened(image.GetDataFmt()); // Decode makes it larger
     t.format = small ? (image.GetNumberFmt() == AmdGpu::NumberFormat::Srgb ? DkImageFormat_RGBA8_Unorm_sRGB : DkImageFormat_RGBA8_Unorm) // as shadPS4, also for Uint
@@ -2149,6 +2162,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     photo = nullptr;
     tracing = false;
 }
+extern "C" void video_changed(uint64_t address, uint64_t size) { changes.Tell(address, size); }
 /* Something was written in the program's memory in the middle of the frame: what is in the ring may be old */
 extern "C" void video_written(void) { shared.Forget(); highest.Forget(); }
 

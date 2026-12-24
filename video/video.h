@@ -71,6 +71,9 @@ void video_draw(const uint32_t *registers, const VideoDraw *draw);
 void video_dispatch(const uint32_t *registers); /* how many groups is also in them */
 void video_fill(uint64_t address, uint64_t size); /* the program filled this memory: it is how it clears a surface */
 int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra); /* the end of the frame. 0: nothing was drawn there */
+/* All of this memory is new, as the pictures of a film are: the textures there are read again, without looking for what
+ * changed. This one may be called at any time, by any thread. */
+void video_changed(uint64_t address, uint64_t size);
 void video_written(void); /* the program's memory changed in the middle of a frame */
 /* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say`;
  * every draw of it also goes to the file `all`, if it is not NULL */

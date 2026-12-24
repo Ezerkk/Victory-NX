@@ -13,6 +13,7 @@ bash tests/recomp/build.sh & recomp=$! # the translated programs, and the answer
 bash tests/boot/build.sh # the one that uses the system
 wait "$recomp"
 bash tests/shaders/build.sh
+bash tests/film/build.sh --make
 bash shaders/build.sh switch & translator=$!
 bash shaders/uam/build.sh switch
 wait "$translator"
@@ -46,15 +47,16 @@ for test in recomp order ps4; do compile "tests/recomp/test_$test.c" "test_$test
 # The system around the program of tests/boot
 for source in "${core_sources[@]}"; do compile "$source" "core_$(basename "${source%.c}")" "${switch_core_flags[@]}"; done
 for source in "${boot_sources[@]}" "${switch_sources[@]}"; do
-    compile "$source" "boot_$(basename "${source%.c}")" "${translated[@]}" "${boot_flags[@]}" "${switch_flags[@]}" -Dx64_trap=boot_trap
+    compile "$source" "boot_$(basename "${source%.c}")" "${translated[@]}" "${boot_flags[@]}" "${switch_films_flags[@]}" "${switch_flags[@]}" -Dx64_trap=boot_trap
 done
 for source in out/boot/game/*.c; do compile "$source" "game_$(basename "${source%.c}")" "${translated[@]}" "${generated[@]}" -Iout/boot/game; done
+compile tests/test_film.c test_film "${switch_films_flags[@]}" --embed-dir=out
 compile tests/boot/test_boot.c test_boot "${translated[@]}" "${switch_flags[@]}" --embed-dir=out
 for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
-    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
+    out/shaders/switch/libshaders.a out/uam/switch/libuam.a "${switch_films_libraries[@]}" -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
 "$DKP/tools/bin/nacptool" --create "Victory-Nx" "Ezerkk" "$version" "$out/victory-nx.nacp"
 "$DKP/tools/bin/elf2nro" "$out/victory-nx.elf" "$out/victory-nx.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" \
     --nacp="$out/victory-nx.nacp" --romfsdir="$out/romfs"

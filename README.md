@@ -6,7 +6,7 @@ Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para 
 
 ## Estado
 
-Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 24 a 30 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz) e sem os filmes.
+Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 24 a 30 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz). Os filmes já tocam no PC com um filme feito para teste; no console e no jogo, ainda falta testar.
 
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
@@ -30,7 +30,8 @@ Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já m
 - [x] Desenhos, com um teste de pontos (texturas, misturas, profundidade, recortes) que passou no console
 - [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
 - [x] Tradutor de shaders do PS4 para o Switch, testado no console com shaders escritos para isso; os 1.086 que o jogo mostrou no PC, em duas medições, traduzem e compilam
-- [x] Vídeo do jogo com deko3d: menus e lutas (os filmes ainda não)
+- [x] Vídeo do jogo com deko3d: menus e lutas
+- [ ] Filmes, com o decodificador de vídeo do próprio console. Testados só no PC, pelo processador
 - [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
 - [x] Profundidade limpa de uma vez, em vez de com um retângulo
 - [x] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias
@@ -120,15 +121,23 @@ bash boot/build.sh PASTA NOME    # gera PASTA/NOME.exe e PASTA/NOME.nro
 PASTA/NOME.exe PASTA/image.bin PASTA_DO_PROGRAMA PASTA_DO_USUARIO 60
 ```
 
-O último número é o tempo máximo, em segundos. No PC não há imagem: a placa de vídeo percorre os comandos sem desenhar (quem desenha, [video/](video), é só do Switch). Também não há som (quem toca é só o Switch): a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta. No PC, `BOTOES=XXDXS` aperta um botão por segundo (X, O, Q, T, U, D, L, R; S é OPTIONS; `1` é `XXXS`), e `MEDIR=PASTA` conta o que o programa pede da placa de vídeo e guarda os shaders dele nessa pasta, que também não pode ser publicada. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
+O último número é o tempo máximo, em segundos. No PC não há imagem: a placa de vídeo percorre os comandos sem desenhar (quem desenha, [video/](video), é só do Switch). Também não há som (quem toca é só o Switch): a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta (com `FILMS=1` na montagem e o FFmpeg do MSYS2, ele é decodificado, também sem aparecer). No PC, `BOTOES=XXDXS` aperta um botão por segundo (X, O, Q, T, U, D, L, R; S é OPTIONS; `1` é `XXXS`), e `MEDIR=PASTA` conta o que o programa pede da placa de vídeo e guarda os shaders dele nessa pasta, que também não pode ser publicada. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
 
-No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos`. Um toque na tela, durante o jogo, deixa a hora no `jogo.txt` com a palavra MARCA, para achar depois o momento de um defeito. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt`. Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
+No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos`. Um toque na tela, durante o jogo, deixa a hora no `jogo.txt` com a palavra MARCA, para achar depois o momento de um defeito. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt` (o da vez anterior, em `jogo-anterior.txt`). Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
 
 O `.exe` e o `.nro` contêm o programa traduzido: também não publique.
 
+### Filmes
+
+Quem lê e decodifica os filmes é o FFmpeg ([boot/film.c](boot/film.c)): no Switch, com o decodificador de vídeo do console. Cada quadro aparece na sua hora, e os que atrasam são pulados. O som do próprio filme toca só se o programa não tocar outro ao mesmo tempo. O teste cria um filme com o número de cada quadro escrito nele, e precisa do FFmpeg do MSYS2 (`mingw-w64-clang-x86_64-ffmpeg`); sem ele, é pulado.
+
+```sh
+bash tests/film/build.sh
+```
+
 ### Programa de teste no Switch
 
-Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`), e do que os testes do tradutor e dos shaders precisam. Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
+Precisa do devkitPro com devkitA64, libnx, deko3d e uam (grupo `switch-dev`), do pacote `switch-ffmpeg`, e do que os testes do tradutor e dos shaders precisam. Se ele não estiver em `C:\devkitPro`, indique a pasta em `DEVKITPRO_DIR`.
 
 ```sh
 bash switch/build.sh    # gera out/switch/victory-nx.nro

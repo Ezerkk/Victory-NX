@@ -23,7 +23,7 @@ compile() { # source, more flags
     objects+=("$object")
 }
 for source in "${core_sources[@]}"; do compile "$source" "${switch_core_flags[@]}"; done
-drawing=(-DDRAWING -Ivideo -Ishaders)
+drawing=(-DDRAWING -Ivideo -Ishaders "${switch_films_flags[@]}")
 for source in "${boot_sources[@]}" "${switch_sources[@]}" boot/switch/drawing.c; do compile "$source" "${translated[@]}" "${boot_flags[@]}" "${switch_flags[@]}" "${drawing[@]}"; done
 compile boot/switch/main.c "${translated[@]}" "${boot_flags[@]}" "${drawing[@]}" "-DGAME_IMAGE=${name}_image" "-DVERSION=\"$version\""
 for source in switch/{demand,demand_switch,page}.c switch/demand_entry.S; do compile "$source"; done
@@ -32,7 +32,7 @@ for source in "$folder"/*.c recomp/runtime/*.c; do objects+=("$folder/obj/$(base
 printf '%s\n' "${objects[@]}" > "$out/objects.txt" # a game has too many for one command line
 # libdeko3d does not check how the API is used, thousands of times in a frame: switch/build.sh has the one that does.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -Wl,--gc-sections "${arch[@]}" "@$out/objects.txt" \
-    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" -ldeko3d -lnx -lstdc++ -lm -o "$out/$name.elf"
+    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" "${switch_films_libraries[@]}" -ldeko3d -lnx -lstdc++ -lm -o "$out/$name.elf"
 cp "$folder/image.bin" "$out/romfs/image.bin"
 "$DKP/tools/bin/nacptool" --create "Victory-Nx: $name" "Ezerkk" "$version" "$out/$name.nacp"
 "$DKP/tools/bin/elf2nro" "$out/$name.elf" "$folder/$name.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" --nacp="$out/$name.nacp" --romfsdir="$out/romfs"

@@ -17,6 +17,7 @@ O que já foi reaproveitado:
 | `recomp/runtime/` | `x64ctx.c`, `x64ctx.h` e `x64simd.h` adaptados do OlympusPort, de KaueSantosOFC |
 | `boot/guest_thread.c`, `boot/guest_memory.c`, `boot/boot.c` | Comportamento e códigos de erro conforme `port/src` do ps4_core, de HayatoG. O restante do sistema é o próprio ps4_core, compilado do submódulo sem mudanças |
 | `boot/events.c`, `boot/video.c`, `boot/movie.c` | Comportamento, estruturas e códigos de erro conforme `src/core/libraries` do shadPS4 (`kernel/equeue`, `videoout` e `avplayer`) |
+| `boot/film.c` | Uso do decodificador do console conforme `src/runtime_videodec.c` do OlympusPort, de KaueSantosOFC; tamanhos e tempos dos quadros conforme `avplayer` do shadPS4 |
 | `boot/gnm.c` | Pacotes que cada função escreve conforme `gnmdriver.cpp` e `gnmdriver_init.h`, em `src/core/libraries/gnmdriver` do shadPS4 |
 | `boot/gpu.c` | Ideia de percorrer os comandos sem desenhar conforme `switch/source/hle_gnm.c` do OlympusPort, de KaueSantosOFC; pacotes conforme `src/video_core/amdgpu` do shadPS4 |
 | `boot/census.c` | Registradores e cabeçalho dos shaders conforme `src/video_core/amdgpu` do shadPS4 |
@@ -62,6 +63,8 @@ O OlympusPort também deriva do SpartanPort e traz partes do [GOW3rehooked](http
 O bbport pede que quem reutilizar seu código mantenha os avisos e o arquivo `NOTICE`, e informe a origem com link para o repositório.
 
 O programa do Switch usa [devkitA64 e libnx](https://github.com/switchbrew/libnx) (ISC; a fonte da tela vem da libnx) e [deko3d](https://github.com/devkitPro/deko3d) (zlib), de fincs, Switchbrew e devkitPro.
+
+Os filmes são lidos e decodificados pelo [FFmpeg](https://ffmpeg.org), dos desenvolvedores do FFmpeg, no pacote `switch-ffmpeg` do devkitPro, com o decodificador do console (nvtegra) de averne e o [dav1d](https://code.videolan.org/videolan/dav1d) (BSD-2-Clause), da VideoLAN. Esse pacote é montado como GPL-3.0-or-later. O código daqui continua GPL-2.0-or-later, que aceita a combinação, mas um `.nro` compilado com ele só pode ser distribuído nos termos da GPL 3. Junto vão mbedTLS (Apache-2.0 ou GPL-2.0-or-later), libssh2 (BSD-3-Clause), bzip2 e zlib.
 
 O tradutor lê as instruções com o [iced-x86](https://github.com/icedland/iced) (MIT), de 0xd4d e contribuidores, que cada pessoa instala à parte.
 

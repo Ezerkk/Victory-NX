@@ -54,6 +54,7 @@ static void *play(void *unused) {
         take(sum);
         pthread_cond_broadcast(&taken);
         pthread_mutex_unlock(&lock);
+        movie_sound(sum, BLOCK);
         if (sound) {
             mix_finish(block, sum, BLOCK, &limiter);
             if (limiter < lowest) lowest = limiter;

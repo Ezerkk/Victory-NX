@@ -22,11 +22,18 @@ CASES = [(None, 0, ["o programa terminou: 0", "primeiro quadro entregue à tela:
          ("l", 4, ["o tempo acabou: 2", "thread 'principal': rodando", "threads que já terminaram: 0"]),
          ("s", 7, ["o sistema encerrou o programa: 7"]),
          ("f", 0, ["o sistema encerrou o programa: "])]
+film = sys.argv[4] if len(sys.argv) > 4 else None
+if film:
+    CASES[0][2].extend(["filme: /app0/filme.mp4: h264, 1920x1080, 30.00 quadros por segundo, 3.0 s; som: aac, 2 canais, 44100 Hz", "filme: /app0/filme.mp4: 90 quadros decodificados, "])
+else:
+    CASES[0][2].append("filme: /app0/filme.mp4: tela preta")
 shutil.rmtree(folder, ignore_errors=True)
 game, user = folder / "jogo", folder / "usuario"
 (game / "pasta").mkdir(parents=True)
 size = 3 << 20
 (game / "dados.bin").write_bytes(bytes((i * 7 + (i >> 8)) & 255 for i in range(size)))
+if film:
+    shutil.copy(film, game / "filme.mp4")
 for mode, status, expected in CASES:
     if mode:
         (game / "modo.txt").write_text(mode)

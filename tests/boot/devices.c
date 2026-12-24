@@ -339,10 +339,17 @@ static void notice(void *object, int number, int source, void *data) {
     (void)source; (void)data;
     if (object == memory && number < 4) __atomic_fetch_add(&notices[number], 1, __ATOMIC_SEQ_CST);
 }
+static int given; /* places for pictures, one after the other */
+static uint32_t *place_of(int number) { return memory + 0x20000 + number * 0x100000; }
 static void *allocate(void *object, uint32_t alignment, uint32_t size) {
-    return object == memory && alignment <= 0x4000 && size < 4 << 20 ? memory + 0x20000 : 0;
+    return object == memory && alignment <= 0x4000 && size <= 4 << 20 && given < 2 ? place_of(given++) : 0;
 }
-static void release(void *object, void *place) { freed += object == memory && place == memory + 0x20000; }
+static void release(void *object, void *place) { freed += object == memory && (place == place_of(0) || (given > 1 && place == place_of(1))); }
+static int written(const uint8_t *light) { /* the number of a picture of tests/film/make.py */
+    int number = 0;
+    for (int bar = 0; bar < 8; ++bar) number = number << 1 | (light[300 * 1920 + bar * 240 + 120] > 120);
+    return number;
+}
 static int films(void) {
     static struct {
         void *object;
@@ -366,17 +373,30 @@ static int films(void) {
     while (!notices[2] && soon_enough(start)) sceKernelUsleep(1000);
     CHECK(notices[2] == 1 && sceAvPlayerStreamCount(film) == 1 && !sceAvPlayerGetStreamInfo(film, 0, stream) && stream[0] == 0 && stream[2] == 1920);
     CHECK(!sceAvPlayerEnableStream(film, 0) && sceAvPlayerIsActive(film) == 1 && !sceAvPlayerStart(film) && notices[3] == 1);
-    int pictures = 0;
+    /* Where there is no one to decode it, it is half a second of black */
+    const bool black = *(uint64_t *)&stream[6] == 500;
+    CHECK(black || (*(uint64_t *)&stream[6] == 3000 && stream[3] == 1088));
+    int pictures = 0, last = -1;
+    void *before = 0;
     while (sceAvPlayerIsActive(film) && soon_enough(start)) {
         if (sceAvPlayerGetVideoDataEx(film, picture)) {
+            const uint8_t *const place = *(const uint8_t *const *)picture;
             ++pictures;
-            CHECK(*(void **)picture == memory + 0x20000 && picture[6] == 1920 && *(uint8_t *)(memory + 0x20000) == 16);
+            CHECK((place == (void *)place_of(0) || place == (void *)place_of(1)) && picture[6] == 1920 && picture[7] == 1088);
+            if (black) CHECK(*place == 16);
+            else {
+                const int number = written(place);
+                CHECK(number > last && number < 90 && place != before); /* the last one may still be on its way to the screen */
+                CHECK((int)*(uint64_t *)&picture[4] == number * 1000 / 30);
+                last = number;
+                before = (void *)place;
+            }
         }
         sceKernelUsleep(2000);
     }
-    CHECK(pictures >= 5 && pictures <= 16);
+    CHECK(black ? pictures >= 5 && pictures <= 16 : pictures >= 60 && last == 89);
     while (!notices[1] && soon_enough(start)) sceKernelUsleep(1000);
-    CHECK(notices[1] == 1 && !sceAvPlayerStop(film) && !sceAvPlayerClose(film) && freed == 1);
+    CHECK(notices[1] == 1 && !sceAvPlayerStop(film) && !sceAvPlayerClose(film) && freed == given && given == (black ? 1 : 2));
     return 0;
 }
 
@@ -399,7 +419,7 @@ void bad_command(void) { /* the video card is told to write where there is nothi
 
 int devices(void) {
     void *place = 0;
-    if (sceKernelMapFlexibleMemory(&place, 8 << 20, 0x33, 0)) return 1000;
+    if (sceKernelMapFlexibleMemory(&place, 12 << 20, 0x33, 0)) return 1000;
     memory = place;
     /* The video card of the PS4 has addresses of 40 bits, and programs cut the rest */
     if (HIGH(memory) >> 8 || HIGH(&memory) >> 8) return 1000 + __LINE__;

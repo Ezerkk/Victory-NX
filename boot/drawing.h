@@ -14,6 +14,7 @@ bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
 void drawing_report(void);
 uint64_t drawing_frames(void);      /* how many were shown */
+void drawing_changed(uint64_t address, uint64_t size); /* all of this is new: a picture of a film. From any thread */
 void drawing_written(void);         /* the program's memory changed in the middle of a frame */
 void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720; and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
@@ -26,6 +27,7 @@ static inline void drawing_dispatch(const uint32_t *registers) { (void)registers
 static inline void drawing_fill(uint64_t address, uint64_t size) { (void)address, (void)size; }
 static inline void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) { (void)surface, (void)width, (void)height, (void)bgra; }
 static inline void drawing_report(void) {}
+static inline void drawing_changed(uint64_t address, uint64_t size) { (void)address, (void)size; }
 static inline void drawing_written(void) {}
 enum { DEVICE_STACK = 256 << 10 };
 #endif

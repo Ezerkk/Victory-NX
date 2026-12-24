@@ -172,6 +172,19 @@ static void test_gamma(void) {
     EACH("textura lida como sRGB pelo shader", (const uint8_t[]){from_srgb(SHADE()), 0, 0, 255});
 #undef SHADE
 }
+/* A picture of a film where only one point is another, one that is not among those looked at: who made it says it is new */
+static void test_changed(void) {
+    enum { FILM = 0xf400000 };
+    uint8_t *const to = memory + TEST_FREE;
+    for (int i = 0; i < 16 * 64; ++i) memcpy(to + 4 * i, blue, 4);
+    for (int turn = 0; turn < 4; ++turn) {
+        const uint8_t *const color = turn & 1 ? red : turn ? green : blue;
+        memcpy(to + 4 * (64 + 2), color, 4);
+        video_changed((uintptr_t)to, 16 * 64 * 4);
+        shades(FILM, 0, 64, 8, 10, 0);
+        EACH("quadro novo no mesmo lugar", (x & 15) == 2 && (y & 15) == 1 ? color : blue);
+    }
+}
 /* Four corners with indices, and half of a color over another */
 static void test_mixing(void) {
     static const uint16_t order[] = {0, 1, 3, 2};
@@ -645,7 +658,7 @@ static void measure_computing(int way) {
     measured_computing[way] = frames ? (double)(end.card[VIDEO_COMPUTE] - start.card[VIDEO_COMPUTE]) / 1e6 / (double)frames : 0;
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma, test_changed};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -706,7 +719,7 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     for (int pass = 1; pass < PASSES; ++pass) CHECK_EQ(compiled[pass], 0);
-    test_note("15 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+    test_note("16 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
               milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;

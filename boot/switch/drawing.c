@@ -79,6 +79,7 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
     if (last) atomic_store(&photo_step, 4);
     pthread_mutex_unlock(&lock);
 }
+void drawing_changed(uint64_t address, uint64_t size) { video_changed(address, size); }
 void drawing_written(void) {
     if (state != WORKS) return;
     pthread_mutex_lock(&lock);

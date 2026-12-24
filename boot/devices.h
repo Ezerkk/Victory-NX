@@ -93,4 +93,5 @@ bool host_try(void (*work)(void *), void *argument); /* in a thread of its own. 
 void pad_report(void);
 void audio_report(void);
 void movie_report(void);
+void movie_sound(float *sum, uint32_t frames); /* adds the sound of the film, two channels at 48 kHz, if no one else plays */
 #endif

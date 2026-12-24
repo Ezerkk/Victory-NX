@@ -12,6 +12,9 @@ extern const X64Image game_image;
 static const uint8_t image_bytes[] = {
 #embed "boot/game/image.bin"
 };
+static const uint8_t film_bytes[] = {
+#embed "film/filme.mp4"
+};
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 static volatile bool stopped;
@@ -55,6 +58,8 @@ int test_boot(void) {
     for (int i = 0; i < 4; ++i) mkdir(folders[i], 0777);
     remove(FOLDER "/jogo/modo.txt");
     CHECK(write_file(FOLDER "/jogo/dados.bin", 3 << 20, true));
+    FILE *film = fopen(FOLDER "/jogo/filme.mp4", "wb");
+    CHECK(film && fwrite(film_bytes, 1, sizeof film_bytes, film) == sizeof film_bytes && !fclose(film));
     /* What the program prints says where it is, if it stops there */
     FILE *output = freopen(FOLDER "/saida.txt", "w", stdout);
     CHECK(output != NULL);
@@ -73,6 +78,7 @@ int test_boot(void) {
     CHECK(stopped);
     remove(FOLDER "/jogo/modo.txt");
     remove(FOLDER "/jogo/dados.bin");
+    remove(FOLDER "/jogo/filme.mp4");
     if (test_cores()) return 1;
     test_note("threads, memória, arquivos e relógios como no PS4; %d núcleos usados", __builtin_popcount(cores_seen));
     return 0;

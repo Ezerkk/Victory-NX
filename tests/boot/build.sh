@@ -37,5 +37,13 @@ for part in module game devices; do clang "${guest[@]}" -c "tests/boot/$part.c" 
     --import "module=$out/module.so" --real "$out/names.inc"
 "$PY" recomp/recomp.py "$out/game.elf" "$out/game" --with "$out/module.elf" --name game
 
+# With the films, if there is who decodes them
+film=()
+if bash tests/film/build.sh --check >/dev/null; then
+    bash tests/film/build.sh --make
+    export FILMS=1
+    film=(out/film/filme.mp4)
+    PATH=$(dirname -- "$(command -v ffmpeg || echo "$local_tools/msys64/clang64/bin/ffmpeg")"):$PATH # its libraries, before Git's
+fi
 PC_ONLY=1 bash boot/build.sh "$out/game" game
-"$PY" -I tests/boot/run.py "$out/game/game.exe" "$out/game/image.bin" "$out/run"
+"$PY" -I tests/boot/run.py "$out/game/game.exe" "$out/game/image.bin" "$out/run" "${film[@]}"

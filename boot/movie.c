@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * The films (libSceAvPlayer). They are not decoded yet: each one is half a second of a black picture, so that the
- * program goes through the same steps. The steps, the notices and the structures follow core/libraries/avplayer of
- * shadPS4. */
+ * The films (libSceAvPlayer), as the program asks for them; film.c decodes them. One that cannot be read, or anywhere
+ * without FFmpeg, is half a second of a black picture, so that the program goes through the same steps. The steps, the
+ * notices and the structures follow core/libraries/avplayer of shadPS4. */
 #include "devices.h"
+#include "film.h"
+#include "runtime.h"
 #include <pthread.h>
 
 enum { BAD_ARGUMENT = (int32_t)0x806a0001, FAILED = (int32_t)0x806a0002 };
 enum { STOPPED = 1, READY = 2, PLAYING = 3 }; /* the notices that the program gets */
 enum { WIDTH = 1920, HEIGHT = 1080, STORED_HEIGHT = 1088, PICTURE = WIDTH * STORED_HEIGHT * 3 / 2 };
-enum { LENGTH = 500, FRAME = 33 }; /* milliseconds */
+enum { LENGTH = 500, FRAME = 33 }; /* milliseconds, of a black one */
+enum { FEW = 2, MANY = 16 };       /* places for pictures, whatever the program asks for */
 
 typedef struct {
     struct { uint64_t object, allocate, release, allocate_texture, release_texture; } memory;
@@ -43,18 +46,53 @@ typedef struct {
     Setup setup;
     char path[256];
     bool has_source, ready, playing, stopped, told_stop, loop, closing, gone;
-    uint64_t start, next_frame, picture;
+    uint64_t start, next_frame, pictures[MANY];
+    unsigned turn;
+    Film *film; /* NULL: a black one */
+    FilmInfo info;
     X64Ctx *watcher;
 } Player;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static unsigned films;
 
-static void tell(const Player *p, uint32_t notice) {
+static void notify(const Player *p, uint32_t notice) {
     if (p->setup.events.notice) x64_call(guest_context(), p->setup.events.notice, 4, (const uint64_t[]){p->setup.events.object, notice, 0, 0});
 }
 static uint64_t passed(const Player *p) { return (now_ns() - p->start) / 1000000; }
-static bool active(const Player *p) { return p->has_source && !p->stopped && (!p->playing || p->loop || passed(p) < LENGTH); }
+static bool active(const Player *p) { return p->has_source && !p->stopped && (!p->playing || p->loop || passed(p) < p->info.length); }
+
+/* The one that is heard: the last one that started. The program has no way to ask for the sound of a film, so it may play
+ * it by itself, from another file: when it is not silent, the film is. */
+static pthread_mutex_t heard_lock = PTHREAD_MUTEX_INITIALIZER;
+static Player *heard;
+static uint32_t loud_frames;
+static bool quiet;
+static void hear(Player *p) {
+    pthread_mutex_lock(&heard_lock);
+    heard = p;
+    loud_frames = 0;
+    quiet = false;
+    pthread_mutex_unlock(&heard_lock);
+}
+static void no_longer_hear(const Player *p) {
+    pthread_mutex_lock(&heard_lock);
+    if (heard == p) heard = NULL;
+    pthread_mutex_unlock(&heard_lock);
+}
+void movie_sound(float *sum, uint32_t frames) {
+    pthread_mutex_lock(&heard_lock);
+    if (heard && !heard->stopped && !quiet) {
+        float loudest = 0;
+        for (uint32_t i = 0; i < 2 * frames; ++i) loudest = sum[i] > loudest ? sum[i] : -sum[i] > loudest ? -sum[i] : loudest;
+        if (loudest > 0.002f) loud_frames += frames;
+        if (loud_frames >= 48000) { /* a whole second: not only a button */
+            quiet = true;
+            printf("filme: o jogo já toca um som durante ele; a faixa de som do filme fica calada\n");
+        } else film_sound(heard->film, sum, frames);
+    }
+    pthread_mutex_unlock(&heard_lock);
+}
 static bool begin(Player *p) {
     pthread_mutex_lock(&lock);
     const bool good = p->ready;
@@ -65,8 +103,38 @@ static bool begin(Player *p) {
         p->stopped = p->told_stop = false;
     }
     pthread_mutex_unlock(&lock);
-    if (good) tell(p, PLAYING);
+    if (good && p->film) {
+        film_start(p->film);
+        if (film_has_sound(p->film)) hear(p);
+    }
+    if (good) notify(p, PLAYING);
     return good;
+}
+
+static void open_source(Player *p) {
+    char here[1024];
+    p->info = (FilmInfo){.width = WIDTH, .height = HEIGHT, .wide = WIDTH, .high = STORED_HEIGHT, .pitch = WIDTH, .size = PICTURE, .length = LENGTH};
+#ifdef FILMS
+    if (!runtime_file_translate(p->path, here, sizeof here)) p->film = film_open(here, &p->info);
+#else
+    (void)here;
+#endif
+    const FilmInfo *i = &p->info;
+    if (!p->film) { printf("filme: %s: tela preta\n", p->path); return; }
+    printf("filme: %s: %s, %ux%u, %.2f quadros por segundo, %.1f s; som: %s, %u canais, %u Hz\n", p->path, i->codec, i->width, i->height, i->rate,
+           (double)i->length / 1000, *i->sound_codec ? i->sound_codec : "nenhum", i->sound_channels, i->sound_rate);
+}
+static void close_source(Player *p) {
+    if (!p->film) return;
+    no_longer_hear(p);
+    FilmStats s;
+    film_stats(p->film, &s);
+    printf("filme: %s: %llu quadros decodificados, %llu mostrados, %llu atrasados, %s; ms por quadro: decodificar %.1f (o pior %.1f), copiar %.1f%s\n", p->path,
+           (unsigned long long)s.decoded, (unsigned long long)s.shown, (unsigned long long)s.late, s.hard ? "pelo decodificador do console" : "pelo processador",
+           s.decoded ? (double)s.decode_ns / 1e6 / (double)s.decoded : 0, (double)s.longest_ns / 1e6, s.shown ? (double)s.copy_ns / 1e6 / (double)s.shown : 0,
+           s.failed ? "; PAROU no meio" : "");
+    film_close(p->film);
+    p->film = NULL;
 }
 
 /* The notices that do not come from what the program asks: the film is ready, and it ended */
@@ -77,11 +145,18 @@ static uint64_t watch(X64Ctx *ctx, void *argument) {
     while (!p->closing) {
         uint32_t notice = 0;
         const struct timespec soon = deadline_after(5000);
-        if (p->has_source && !p->ready) { p->ready = true; notice = READY; }
+        if (p->has_source && !p->ready) {
+            pthread_mutex_unlock(&lock); /* no one else looks at the film until it is ready */
+            open_source(p);
+            pthread_mutex_lock(&lock);
+            if (p->film) film_loop(p->film, p->loop);
+            p->ready = true;
+            notice = READY;
+        }
         else if (p->playing && !p->told_stop && !active(p)) { p->told_stop = true; notice = STOPPED; }
         else pthread_cond_timedwait(&changed, &lock, &soon);
         pthread_mutex_unlock(&lock);
-        if (notice) tell(p, notice);
+        if (notice) notify(p, notice);
         if (notice == READY && (p->setup.start_alone || !p->setup.events.notice)) begin(p);
         pthread_mutex_lock(&lock);
     }
@@ -104,7 +179,6 @@ static ABI Player *movie_init(const Setup *setup) {
 static ABI int32_t movie_add(Player *p, const char *path) {
     if (!p) return BAD_ARGUMENT;
     if (!path || !*path || p->has_source) return FAILED;
-    printf("filme: %s (ainda sem imagem: tela preta)\n", path);
     pthread_mutex_lock(&lock);
     snprintf(p->path, sizeof p->path, "%s", path);
     p->has_source = true;
@@ -117,7 +191,7 @@ static ABI int32_t movie_streams(const Player *p) { return !p ? BAD_ARGUMENT : p
 static ABI int32_t movie_stream(const Player *p, uint32_t number, Stream *out) {
     if (!p || !out) return BAD_ARGUMENT;
     if (!p->ready || number) return FAILED;
-    *out = (Stream){.width = WIDTH, .height = HEIGHT, .aspect = 1, .duration = LENGTH};
+    *out = (Stream){.width = p->info.wide, .height = p->info.high, .aspect = (float)p->info.width / (float)p->info.height, .duration = p->info.length};
     return 0;
 }
 static ABI int32_t movie_enable(const Player *p, uint32_t number) { return !p ? BAD_ARGUMENT : p->ready && !number ? 0 : FAILED; }
@@ -128,27 +202,49 @@ static ABI int32_t movie_stop(Player *p) {
     const bool good = p->has_source && !p->stopped;
     if (good) p->stopped = p->told_stop = true;
     pthread_mutex_unlock(&lock);
-    if (good) tell(p, STOPPED);
+    if (good) no_longer_hear(p);
+    if (good) notify(p, STOPPED);
     return good ? 0 : FAILED;
 }
 static ABI int32_t movie_active(const Player *p) { return p && active(p); }
 static ABI int32_t movie_loop(Player *p, uint8_t loop) {
     if (!p) return BAD_ARGUMENT;
     if (!p->has_source) return FAILED;
+    pthread_mutex_lock(&lock);
     p->loop = loop;
+    if (p->ready && p->film) film_loop(p->film, loop);
+    pthread_mutex_unlock(&lock);
     return 0;
 }
 static ABI int32_t movie_picture(Player *p, Picture *out) {
-    if (!p || !out || !p->playing || !active(p) || passed(p) < p->next_frame) return 0;
-    if (!p->picture) {
-        p->picture = x64_call(guest_context(), p->setup.memory.allocate_texture, 3, (const uint64_t[]){p->setup.memory.object, 256, PICTURE});
-        if (!p->picture) return 0;
-        memset((void *)(uintptr_t)p->picture, 16, WIDTH * STORED_HEIGHT); /* black, in the colors of a film */
-        memset((void *)(uintptr_t)(p->picture + WIDTH * STORED_HEIGHT), 128, PICTURE - WIDTH * STORED_HEIGHT);
+    if (!p || !out || !p->playing || !active(p) || (!p->film && passed(p) < p->next_frame)) return 0;
+    const FilmInfo *i = &p->info;
+    /* The video card may still be reading the last one: each picture goes to another place */
+    const unsigned asked = (unsigned)(p->setup.pictures < FEW ? FEW : p->setup.pictures > MANY ? MANY : p->setup.pictures), places = p->film ? asked : 1;
+    uint64_t *picture = &p->pictures[p->turn % places], at = p->next_frame;
+    const bool made = !*picture;
+    if (made) {
+        *picture = x64_call(guest_context(), p->setup.memory.allocate_texture, 3, (const uint64_t[]){p->setup.memory.object, 256, i->size});
+        if (!*picture) {
+            if (!p->turn) return 0;
+            p->turn = 0; /* no more of them: the ones there are go round */
+            picture = &p->pictures[0];
+        }
     }
-    *out = (Picture){.data = p->picture, .time = p->next_frame, .width = WIDTH, .height = STORED_HEIGHT, .aspect = 1,
-                     .crop_bottom = STORED_HEIGHT - HEIGHT, .pitch = WIDTH, .depth = 8, .color_depth = 8};
-    p->next_frame += FRAME;
+    uint8_t *to = (uint8_t *)(uintptr_t)*picture;
+    if (p->film) {
+        if (!film_picture(p->film, passed(p), to, &at)) return 0;
+        drawing_changed(*picture, i->size);
+        ++p->turn;
+    } else {
+        if (made) {
+            memset(to, 16, i->pitch * i->high); /* black, in the colors of a film */
+            memset(to + i->pitch * i->high, 128, i->size - i->pitch * i->high);
+        }
+        p->next_frame += FRAME;
+    }
+    *out = (Picture){.data = *picture, .time = at, .width = i->wide, .height = i->high, .aspect = 1, .crop_right = i->pitch - i->width,
+                     .crop_bottom = i->high - i->height, .pitch = i->pitch, .depth = 8, .color_depth = 8};
     return 1;
 }
 static ABI int32_t movie_close(Player *p) {
@@ -159,12 +255,14 @@ static ABI int32_t movie_close(Player *p) {
     const bool inside = p->watcher == guest_context(); /* closed by its own notice */
     while (!inside && !p->gone) pthread_cond_wait(&changed, &lock);
     pthread_mutex_unlock(&lock);
-    if (p->picture) x64_call(guest_context(), p->setup.memory.release_texture, 2, (const uint64_t[]){p->setup.memory.object, p->picture});
+    close_source(p);
+    for (int i = 0; i < MANY; ++i)
+        if (p->pictures[i]) x64_call(guest_context(), p->setup.memory.release_texture, 2, (const uint64_t[]){p->setup.memory.object, p->pictures[i]});
     if (!inside) free(p);
     return 0;
 }
 
-void movie_report(void) { if (films) printf("filmes: %u (tela preta)\n", films); }
+void movie_report(void) { if (films) printf("filmes: %u\n", films); }
 
 const GuestExport guest_movie_exports[] = {
     GUEST_EXPORT("sceAvPlayerInit", movie_init), GUEST_EXPORT("sceAvPlayerAddSource", movie_add), GUEST_EXPORT("sceAvPlayerStart", movie_start),

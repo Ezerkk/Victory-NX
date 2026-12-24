@@ -62,6 +62,10 @@ static bool save_output(void) { /* true: there was something */
     if (!size) return false;
     show_text(taken, size);
     static bool started;
+    if (!started) { /* opening it again by accident does not erase what the last time has to say */
+        remove(FOLDER "/jogo-anterior.txt");
+        rename(FOLDER "/jogo.txt", FOLDER "/jogo-anterior.txt");
+    }
     FILE *file = fopen(FOLDER "/jogo.txt", started ? "a" : "w"); /* closed each time: the card has it even if all stops */
     started = true;
     if (!file) return true;

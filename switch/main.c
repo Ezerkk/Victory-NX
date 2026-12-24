@@ -46,6 +46,7 @@ int test_recomp(void); /* tests/recomp */
 int test_order(void); /* tests/recomp */
 int test_ps4(void); /* tests/recomp */
 int test_boot(void); /* tests/boot */
+int test_film(void); /* tests/test_film.c */
 int test_gpu(void); /* test_gpu.c, here */
 int test_draw(void); /* test_draw.c, here */
 int test_compiler(void); /* test_compiler.c, here */
@@ -61,6 +62,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Ordem da memória entre núcleos", test_order, WAITING, ""},
     {"Executável no formato do PS4", test_ps4, WAITING, ""},
     {"Programa que usa o sistema como um jogo", test_boot, WAITING, ""},
+    {"Filmes", test_film, WAITING, ""},
     {"Shaders do PS4 na placa de vídeo do Switch", test_gpu, WAITING, ""},
     {"Desenhos pedidos como no PS4", test_draw, WAITING, ""},
     {"Compilador de shaders, antigo e novo", test_compiler, WAITING, ""},
