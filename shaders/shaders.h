@@ -24,6 +24,9 @@ int shader_position(const uint32_t *registers, const float *inputs, const float 
 /* At the end of a shader, for shader_compile(): what it reads from storage buffers goes through the cache that is near to
  * it. Without it, each reading goes to the farther one, that all share. The answers are the same. */
 #define SHADER_NEAR "// near\n"
+/* The same, to compare: no two instructions at a time; and without the main optimizations of Ounce2NX */
+#define SHADER_SINGLE "// single\n"
+#define SHADER_PLAIN "// plain\n"
 /* The module for deko3d (free it) of what shader_translate gave, or NULL. The compiler may have something to say of either.
  * In libuam.a; any thread may call it, one at a time is served. */
 void *shader_compile(const char *glsl, int stage, size_t *size, char *messages, size_t messages_size);

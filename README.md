@@ -109,7 +109,7 @@ pip install mako
 bash tests/shaders/build.sh    # traduz os shaders de tests/shaders, escritos para o teste
 ```
 
-O teste também precisa do Clang, que monta o código da placa do PS4, e de flex e bison, que montam o UAM ([shaders/uam/](shaders/uam)): ele vai dentro do programa, para o console compilar os shaders sozinho. No console, o programa de teste roda os shaders compilados no PC e depois os mesmos traduzidos e compilados ali, e confere cada número e cada ponto da imagem.
+O teste também precisa do Clang, que monta o código da placa do PS4, e de flex e bison, que montam o UAM ([shaders/uam/](shaders/uam)): ele vai dentro do programa, para o console compilar os shaders sozinho. No console, o programa de teste roda os shaders compilados no PC e depois os mesmos traduzidos e compilados ali, e confere cada número e cada ponto da imagem. O compilador leva as otimizações do Ounce2NX. `bash tests/uam/build.sh` prova que elas não mudam o resultado: roda no PC o código da placa, com e sem elas, com as mesmas entradas. No console, o programa de teste desenha as mesmas cenas dos dois jeitos, compara cada ponto e mede o tempo.
 
 Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz cada shader novo do programa, com os registradores daquele momento, e diz quantos falharam e por quê. Depois, `bash shaders/compile.sh PASTA` compila todos para a placa do Switch.
 

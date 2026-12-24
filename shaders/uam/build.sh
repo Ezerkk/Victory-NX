@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # UAM, which makes modules for deko3d from GLSL, to be linked to the program: out/uam/pc/libuam.a and
-# out/uam/switch/libuam.a. Only what changed. From OlympusPort's third_party/uam, with the corrections that it has there and
-# the ones of shaders/uam/patches, in copies.
+# out/uam/switch/libuam.a. Only what changed. From OlympusPort's third_party/uam, with the corrections that it has there,
+# the optimizations of Ounce2NX (ounce2nx.patch) and what is in shaders/uam/patches, in a copy.
 #
 # build.sh pc|switch
 # build.sh --check      is all that here? Besides OlympusPort: flex, bison and Python's mako
@@ -20,13 +20,24 @@ if [[ ${1:-} == --check ]]; then
 fi
 olympus=${OLYMPUSPORT_DIR:-external/OlympusPort}
 [[ -d $olympus/gpu ]] || olympus=../referencias/OlympusPort
-uam=$olympus/third_party/uam mesa=$olympus/third_party/uam/mesa-imported
+original=$olympus/third_party/uam
 where=${1:?pc ou switch}
 cores=$(nproc)
 JOBS=${JOBS:-$((cores > 3 ? cores * 2 / 3 : 1))}
 out=out/uam/$where made=out/uam/made
+uam=$made/uam mesa=$made/uam/mesa-imported
 mkdir -p "$out" "$made/glsl/glcpp"
 TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$TMP TMPDIR=$TMP
+
+if [[ ! -f $uam/done || -n $(find shaders/uam/patches shaders/uam/ounce2nx.patch -newer "$uam/done") ]]; then
+    rm -rf "$uam"
+    mkdir -p "$uam"
+    cp -r "$original/mesa-imported" "$original/source" "$uam/"
+    find "$uam" -type f -exec sed -i 's/\r$//' {} +
+    patch -s -p1 -d "$uam" < shaders/uam/ounce2nx.patch
+    for change in shaders/uam/patches/*.patch; do patch -s -p1 -d "$mesa/codegen" < "$change"; done
+    touch "$uam/done"
+fi
 
 # The parsers and the table of operations, as in UAM's meson.build
 if [[ ! -f $made/done || shaders/uam/build.sh -nt $made/done ]]; then
@@ -38,15 +49,6 @@ if [[ ! -f $made/done || shaders/uam/build.sh -nt $made/done ]]; then
     "$PY" "$mesa/glsl/ir_expression_operation.py" constant > "$made/glsl/ir_expression_operation_constant.h"
     "$PY" "$mesa/glsl/ir_expression_operation.py" strings > "$made/glsl/ir_expression_operation_strings.h"
     touch "$made/done"
-fi
-
-patched=$made/patched
-if [[ ! -f $patched/done || -n $(find shaders/uam/patches -newer "$patched/done") ]]; then
-    rm -rf "$patched"
-    mkdir -p "$patched"
-    for name in from_tgsi peephole; do tr -d '\r' < "$mesa/codegen/nv50_ir_$name.cpp" > "$patched/nv50_ir_$name.cpp"; done
-    for change in shaders/uam/patches/*.patch; do patch -s -p1 -d "$patched" < "$change"; done
-    touch "$patched/done"
 fi
 
 flags=(-O2 -DNDEBUG '-DPACKAGE_STRING="uam"' -DDESKTOP -D_USE_MATH_DEFINES -ffunction-sections -fdata-sections
@@ -70,10 +72,9 @@ while IFS= read -r recipe; do
 done < <(find "$uam/source" "$mesa" -name meson.build | sort)
 objects=() built=0
 for source in "${sources[@]}"; do
-    [[ ! -f $patched/${source##*/} ]] || source=$patched/${source##*/}
     object=$out/$(basename "$source").o
     objects+=("$object")
-    [[ $object -nt $source && $object -nt shaders/uam/messages.h && $object -nt shaders/shaders.h ]] && continue
+    [[ $object -nt $source && $object -nt $uam/done && $object -nt shaders/uam/messages.h && $object -nt shaders/shaders.h ]] && continue
     while (($(jobs -rp | wc -l) >= JOBS)); do wait -n || true; done
     rm -f "$object"
     case $source in

@@ -15,7 +15,7 @@ size_t texture_level(const uint32_t words[8], unsigned level, void *to, size_t s
 int texture_store(const uint32_t words[8], const void *rows);
 
 /* ---- Drawing, only on the Switch (draw.cpp). One thread at a time ---- */
-enum { VIDEO_SHADERS = 1 }; /* changes when the modules kept in the card are no longer good */
+enum { VIDEO_SHADERS = 2 }; /* changes when the modules kept in the card are no longer good */
 typedef struct {
     uint32_t count, instances, index_size; /* index_size: 0 without indices, or 2 or 4 bytes */
     uint64_t indices;                      /* where the first one is */

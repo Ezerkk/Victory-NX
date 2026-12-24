@@ -13,6 +13,7 @@ mkdir -p out/tests
 # Compilers outside MSYS2 cannot use its /tmp.
 TMP=$(cygpath -m "$PWD/out/tests" 2>/dev/null || echo "$PWD/out/tests"); export TMP TEMP=$TMP TMPDIR=$TMP
 ! bash shaders/build.sh --check || bash shaders/build.sh pc # two of the next ones use it
+! bash shaders/uam/build.sh --check || bash shaders/uam/build.sh pc # and this one
 # The slowest one, at the same time as the others
 (if bash tests/recomp/build.sh --check; then bash tests/recomp/build.sh; else echo "tradutor: teste pulado"; fi) > out/tests/recomp.txt 2>&1 &
 recomp=$!
@@ -22,6 +23,8 @@ boot=$!
 shaders=$!
 (if bash shaders/build.sh --check; then bash tests/video/build.sh; else echo "texturas: teste pulado"; fi) > out/tests/video.txt 2>&1 &
 video=$!
+(if bash shaders/uam/build.sh --check; then bash tests/uam/build.sh; else echo "compilador de shaders: teste pulado"; fi) > out/tests/uam.txt 2>&1 &
+uam=$!
 trap wait EXIT # they must not go on alone when another test fails
 "$PY" -I tests/test_check_repo.py
 for t in event_flag offline imports; do
@@ -42,6 +45,8 @@ wait "$boot" || { cat out/tests/boot.txt; exit 1; }
 tail -1 out/tests/boot.txt
 wait "$shaders" || { cat out/tests/shaders.txt; exit 1; }
 tail -1 out/tests/shaders.txt
+wait "$uam" || { cat out/tests/uam.txt; exit 1; }
+tail -1 out/tests/uam.txt
 wait "$video" || { cat out/tests/video.txt; exit 1; }
 tail -1 out/tests/video.txt
 wait "$recomp" || { cat out/tests/recomp.txt; exit 1; }

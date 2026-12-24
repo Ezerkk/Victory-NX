@@ -34,6 +34,7 @@ O que já foi reaproveitado:
 | `shaders/patches/degamma.patch` | Mudança nossa em `ir/passes/resource_patching_pass.cpp` do shadPS4 (sRGB pedido na leitura, feito pela placa quando ela sabe) |
 | `shaders/patches/four_at_once.patch` | Mudança nossa em `backend/spirv/emit_spirv_context_get_set.cpp` do shadPS4 (quatro números de um buffer lidos e gravados de uma vez) |
 | `shaders/uam/uam.cpp` | Adaptado de `switch/uam/gow3_uam.cpp` do OlympusPort, de KaueSantosOFC |
+| `shaders/uam/ounce2nx.patch` | Otimizações e correções do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `tools/shaders/uam/o2n-uam.patch`), de traumzip e contribuidores, para o Mesa (MIT) que vem no UAM; ficou de fora o que é só dos programas do Switch 2 e das ferramentas deles, e entraram as marcas que ligam e desligam cada parte |
 | `shaders/uam/patches/` | Do projeto, para o Mesa (MIT) que vem no UAM; a ideia é a do `mul_zero_wins` do próprio Mesa |
 | `shaders/uam/build.sh` | Conforme os `meson.build` do UAM, de fincs, e `tools/uam_build/build_switch.py` do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
@@ -52,7 +53,7 @@ Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
 | [gr2_pc](https://github.com/HayatoG/gr2_pc) | HayatoG | GPL-2.0-or-later (em `port/`) | `a2e69a1` | Event flags, ErrorDialog e NP |
 | [mesa-switch](https://github.com/danfromtico/mesa-switch) | danfromtico, Mesa Switch port contributors e autores do Mesa | MIT na parte do Horizon; outras licenças por componente | `4a04094` | Driver Vulkan NVK no Switch |
 | [J-Stars-Victory-VS-PC](https://github.com/krixsan/J-Stars-Victory-VS-PC) | krixsan | MIT (o repositório não traz código-fonte) | `690f8b9` | Só referência de comportamento |
-| [Ounce2NX](https://github.com/traumzip/Ounce2NX) | traumzip e contribuidores | MIT; componentes de terceiros têm licenças próprias | ramo `main`, 24/12/2026 | Defeitos do deko3d e do UAM; ideias para o compilador de shaders |
+| [Ounce2NX](https://github.com/traumzip/Ounce2NX) | traumzip e contribuidores | MIT; componentes de terceiros têm licenças próprias | ramo `main`, 24/12/2026 | Defeitos do deko3d e do UAM; otimizações do compilador de shaders |
 
 Linhagem: o ps4_core começou como cópia do gow3_pc, hoje SpartanPort, que deriva do port de Windows do bloodborne_pc feito por [Supermedo](https://github.com/Supermedo/bloodborne_pc), que por sua vez deriva do bbport de deadinside28. A camada de GPU de todos vem do shadPS4.
 
