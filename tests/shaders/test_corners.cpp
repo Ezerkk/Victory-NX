@@ -20,7 +20,7 @@ static void Compile(const std::string& glsl, int stage, const char* name) {
     std::free(module);
 }
 int main() {
-    alignas(256) static uint8_t memory[1 << 16];
+    alignas(256) static uint8_t memory[1 << 18]; // TEST_MEMORY
     const uint32_t* in;
     uint32_t* out;
     test_shaders_start(memory, &in, &out);

@@ -39,11 +39,14 @@ alignas(8) static const unsigned char light_code[] = {
 alignas(8) static const unsigned char half_code[] = {
 #embed "half.dksh"
 };
+alignas(8) static const unsigned char bones_code[] = {
+#embed "bones.dksh"
+};
 typedef struct { const void *code; size_t size; } Module;
 static const Module from_pc[SHADERS] = {
     {sums_code, sizeof sums_code}, {steps_code, sizeof steps_code}, {groups_code, sizeof groups_code},
     {corner_code, sizeof corner_code}, {plain_code, sizeof plain_code}, {picture_code, sizeof picture_code}, {light_code, sizeof light_code},
-    {half_code, sizeof half_code},
+    {half_code, sizeof half_code}, {bones_code, sizeof bones_code},
 };
 
 /* ---- The translator, with a stack for it ---- */
@@ -51,7 +54,7 @@ static uint8_t *memory;
 static const uint32_t *in;
 static uint32_t *out;
 static char errors[SHADERS][256];
-static Module from_here[SHADERS];
+static Module from_here[SHADERS], nearer[SHADERS]; /* nearer: the ones that compute, with SHADER_NEAR */
 static double translating, compiling; /* milliseconds, the six */
 static void *translate(void *unused) {
     (void)unused;
@@ -63,6 +66,12 @@ static void *translate(void *unused) {
         if (!glsl) continue;
         from_here[i].code = shader_compile(glsl, test_shaders[i].stage, &from_here[i].size, errors[i], sizeof errors[i]);
         compiling += (double)armTicksToNs(armGetSystemTick() - middle) / 1e6;
+        nearer[i] = from_here[i];
+        if (test_shaders[i].stage == SHADER_COMPUTE) {
+            char *longer = realloc(glsl, strlen(glsl) + sizeof SHADER_NEAR);
+            if (longer) glsl = strcat(longer, SHADER_NEAR);
+            nearer[i].code = longer ? shader_compile(glsl, SHADER_COMPUTE, &nearer[i].size, errors[i], sizeof errors[i]) : NULL;
+        }
         free(glsl);
     }
     return NULL;
@@ -79,14 +88,14 @@ static int test_translator(void) {
     pthread_join(thread, NULL);
     pthread_attr_destroy(&attributes);
     for (int i = 0; i < SHADERS; ++i)
-        if (!from_here[i].code) check_failed(test_shaders[i].name, 0, errors[i], 0, 1);
+        if (!from_here[i].code || !nearer[i].code) check_failed(test_shaders[i].name, 0, errors[i], 0, 1);
     return 0;
 }
 
 /* ---- The video card ---- */
 static const char *origin; /* of the shaders, for the messages */
 enum { SIDE = 64, TEXELS = 16, BLOCK = 1 << 16, DRAWN = SIDE * SIDE * 4 };
-enum { IN = 0, OUT = 0x1000, CONSTANTS = 0x2000, CORNERS = 0x2100, IMAGE_AT = 0x2200, SAMPLER_AT = 0x2300, PICTURE = 0x3000, PIXELS = 0x4000 }; /* in data */
+enum { BONES = 8, IN = 0, OUT = 0x1000, CONSTANTS = 0x2000, CORNERS = 0x2100, IMAGE_AT = 0x2200, SAMPLER_AT = 0x2300, PICTURE = 0x3000, PIXELS = 0x4000 }; /* in data */
 static DkDevice device;
 static DkQueue queue;
 static DkCmdBuf commands;
@@ -167,7 +176,9 @@ static void stop(void) {
 }
 
 static int test_compute(void) {
-    for (int which = 0; which < 3; ++which) {
+    static const int compared[] = {0, 1, 2, BONES};
+    for (int turn = 0; turn < 4; ++turn) {
+        const int which = compared[turn];
         memcpy(bytes + IN, in, NUMBERS * 4);
         memset(bytes + OUT, 0xee, NUMBERS * 4);
         DkShader const *const one[] = {&shaders[which]};
@@ -175,7 +186,7 @@ static int test_compute(void) {
         dkCmdBufBindShaders(commands, DkStageFlag_Compute, one, 1);
         dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 0, address + IN, NUMBERS * 4);
         dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 1, address + OUT, NUMBERS * 4);
-        dkCmdBufDispatchCompute(commands, NUMBERS / GROUP, 1, 1);
+        dkCmdBufDispatchCompute(commands, NUMBERS / GROUP / (which == BONES ? 4 : 1), 1, 1);
         run();
         for (int i = 0; i < NUMBERS; ++i) {
             uint32_t got;
@@ -270,15 +281,18 @@ static int test_draw(int which) {
 int test_gpu(void) {
     _Static_assert(PIXELS + DRAWN <= BLOCK, "data");
     if (test_translator()) return 1;
-    for (int i = 0; i < 2; ++i) {
-        origin = i ? "daqui" : "do PC";
-        start(i ? from_here : from_pc);
+    for (int i = 0; i < 3; ++i) {
+        origin = i > 1 ? "daqui, pelo cache de perto" : i ? "daqui" : "do PC";
+        start(i > 1 ? nearer : i ? from_here : from_pc);
         if (test_compute() || test_draw(4) || test_draw(5)) return 1;
         stop();
     }
-    for (int i = 0; i < SHADERS; ++i) free((void *)from_here[i].code);
+    for (int i = 0; i < SHADERS; ++i) {
+        if (nearer[i].code != from_here[i].code) free((void *)nearer[i].code);
+        free((void *)from_here[i].code);
+    }
     free(memory);
     test_note("%d feitos aqui: traduzir %.0f ms, compilar %.0f ms; %d contas e %d pontos certos", SHADERS, translating, compiling,
-              2 * 3 * NUMBERS, 2 * 2 * SIDE * SIDE);
+              3 * 4 * NUMBERS, 3 * 2 * SIDE * SIDE);
     return 0;
 }

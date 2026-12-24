@@ -11,6 +11,8 @@
 #include <vector>
 #include "../shaders.h"
 
+extern int gow3_uam_ldg; // of OlympusPort's UAM: LDG and not LD
+
 namespace {
 
 // An explicit instantiation may name private members
@@ -81,6 +83,7 @@ extern "C" void* shader_compile(const char* glsl, int stage, size_t* size, char*
     static constexpr pipeline_stage stages[] = {pipeline_stage_vertex, pipeline_stage_fragment, pipeline_stage_compute, pipeline_stage_geometry};
     std::lock_guard<std::mutex> lock(one);
     said.clear();
+    gow3_uam_ldg = std::strstr(glsl, SHADER_NEAR) != nullptr;
     std::vector<uint8_t> module;
     {
         DekoCompiler compiler{stages[stage]};

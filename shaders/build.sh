@@ -60,12 +60,13 @@ if [[ ! -f $patched/done || -n $(find shaders/patches video/texture.h -newer "$p
         tr -d '\r' < "$gpu/shadps4/shader_recompiler/frontend/$name.cpp" > "$patched/${name##*/}.cpp"
     done
     tr -d '\r' < "$gpu/shadps4/shader_recompiler/ir/passes/resource_patching_pass.cpp" > "$patched/resource_patching_pass.cpp"
+    tr -d '\r' < "$gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp" > "$patched/emit_spirv_context_get_set.cpp"
     tr -d '\r' < "$shim/xbyak_interp.cpp" > "$patched/xbyak_interp.cpp"
     for change in shaders/patches/*.patch; do patch -s -p1 -d "$patched" < "$change"; done
     touch "$patched/done"
 fi
 
-[[ $where == pc ]] || sources+=(video/draw.cpp video/launch.cpp)
+[[ $where == pc ]] || sources+=(video/draw.cpp)
 objects=() built=0
 for source in "${sources[@]}"; do
     name=${source#"$olympus"/}

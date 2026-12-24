@@ -21,6 +21,9 @@ int shader_position(const uint32_t *registers, const float *inputs, const float 
 /* fma() with this third number, of almost nothing, is a product where zero wins: zero, also with infinity or what is not a
  * number. shader_compile() has one instruction for it; in any other compiler, only those two are different. */
 #define ZERO_WINS 0x00800001u
+/* At the end of a shader, for shader_compile(): what it reads from storage buffers goes through the cache that is near to
+ * it. Without it, each reading goes to the farther one, that all share. The answers are the same. */
+#define SHADER_NEAR "// near\n"
 /* The module for deko3d (free it) of what shader_translate gave, or NULL. The compiler may have something to say of either.
  * In libuam.a; any thread may call it, one at a time is served. */
 void *shader_compile(const char *glsl, int stage, size_t *size, char *messages, size_t messages_size);

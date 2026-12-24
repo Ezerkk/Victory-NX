@@ -17,6 +17,39 @@ static int zero_wins(const uint8_t *module, size_t size) {
         }
     return count;
 }
+/* The readings (or writings) of memory of a compute module, of 4 << size bytes: 0, 1, 2 */
+static int accesses(const uint8_t *module, size_t size, int writes, int kind) {
+    int count = 0;
+    for (size_t at = 256; at + 32 <= size; at += 32)
+        for (int i = 1; i < 4; ++i) {
+            uint64_t code;
+            memcpy(&code, module + at + 8 * i, 8);
+            const int close = code >> 51 == 0xeed0 >> 3, plain = code >> 61 == (writes ? 5 : 4); /* LDG; LD, ST */
+            count += (plain && (int)(code >> 53 & 7) == 4 + kind) || (close && !writes && (int)(code >> 48 & 7) == 4 + kind);
+        }
+    return count;
+}
+/* `bones` reads and writes rows of 16 bytes at once, but only when both buffers start at a multiple of 16 */
+static int rows(void) {
+    enum { BONES = 8 };
+    int bad = 0;
+    for (int which = 0; which < 8; ++which) { /* the last four: SHADER_NEAR */
+        char error[256] = "";
+        size_t size = 0;
+        char *glsl = shader_translate(test_shader_dispatch(BONES, TEST_LARGE + (which & 1) * 4, TEST_LARGE + 0x1000 + (which >> 1 & 1) * 8, 64), SHADER_COMPUTE, error, sizeof error);
+        if (glsl && which > 3) glsl = strcat(realloc(glsl, strlen(glsl) + sizeof SHADER_NEAR), SHADER_NEAR);
+        void *module = glsl ? shader_compile(glsl, SHADER_COMPUTE, &size, error, sizeof error) : NULL;
+        const int wanted[2][3] = {{which & 1 ? 19 : 0, 0, which & 1 ? 0 : 5}, {which >> 1 & 1 ? 4 : 0, 0, which >> 1 & 1 ? 0 : 1}};
+        for (int writes = 0; writes < 2; ++writes)
+            for (int kind = 0; kind < 3; ++kind) {
+                const int found = module ? accesses(module, size, writes, kind) : -1;
+                if (found != wanted[writes][kind]) { printf("bones %d: %d %s de %d bytes, esperadas %d %s\n", which, found, writes ? "gravações" : "leituras", 4 << kind, wanted[writes][kind], error); bad = 1; }
+            }
+        free(module);
+        free(glsl);
+    }
+    return bad;
+}
 static int compile(const char *folder, const char *name, const char *glsl, int stage) {
     char messages[512], path[512];
     size_t size;
@@ -40,7 +73,7 @@ int main(int count, char **arguments) {
         {"local_size_x = 64", "buffer", "binding = 1"}, {"local_size_x = 64", "if (", "for (;;)"}, {"shared uint", "barrier();", "fma("},
         {"gl_Position", "binding = 2, std140", "layout(location = 1) in", "layout(location = 1) out"},
         {"layout(location = 0) in", "layout(location = 0) out"}, {"texture(tex0", "\n    {\n        discard;\n    }\n", "layout(location = 1) in"},
-        {"log2(", "exp2(", "sqrt(", "binding = 2, std140"}, {"local_size_x = 64", "buffer"},
+        {"log2(", "exp2(", "sqrt(", "binding = 2, std140"}, {"local_size_x = 64", "buffer"}, {"local_size_x = 64", "vec4 data[]"},
     };
     void *memory = NULL;
     for (uintptr_t at = 1ull << 36; !memory && at < 1ull << 40; at += 1 << 26) memory = VirtualAlloc((void *)at, TEST_MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -80,6 +113,7 @@ int main(int count, char **arguments) {
             if (!glsl || computed != (asked && kinds[i].computed)) { printf("sRGB pedido na leitura, %s: contas no shader %d, pedido %d %s\n", kinds[i].name, computed, asked, error); bad = 1; }
             free(glsl);
         }
+    bad |= rows();
     char messages[128];
     size_t size = 1;
     if (shader_compile("#version 430\nvoid main() { nothing(); }\n", SHADER_PIXEL, &size, messages, sizeof messages) || size || !strstr(messages, "nothing")) {

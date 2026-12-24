@@ -22,7 +22,7 @@
 .endm
 
 base:
-    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base, half - base
+    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base, half - base, bones - base
 
 # sums: out[i] = a few kinds of arithmetic of in[i]. s[0:3] in, s[4:7] out, s8 the group; groups of 64.
 begin sums
@@ -246,3 +246,45 @@ begin half
     v_mul_f32 v1, 0.5, v1
     buffer_store_dword v1, v0, s[4:7], 0 idxen
 finish half, 4, 8
+
+# bones: what a game does to move a character: each corner is mixed with what four places of a buffer say, 64 bytes from each
+# one, in rows of 16. With whole numbers, to compare them. s[0:3] in, s[4:7] out, s8 the group; groups of 64.
+begin bones
+    s_lshl_b32 s8, s8, 6
+    v_add_i32 v0, vcc, s8, v0
+    buffer_load_format_xyzw v[1:4], v0, s[0:3], 0 idxen
+    s_waitcnt 0
+    v_mov_b32 v5, v1
+    v_mov_b32 v6, v2
+    v_mov_b32 v7, v3
+    v_mov_b32 v8, v4
+    s_mov_b32 s9, 0
+bones_again:
+    v_lshrrev_b32 v9, s9, v1
+    v_and_b32 v9, 15, v9
+    v_lshlrev_b32 v9, 2, v9
+    buffer_load_format_xyzw v[10:13], v9, s[0:3], 0 idxen
+    buffer_load_format_xyzw v[14:17], v9, s[0:3], 0 idxen offset:16
+    buffer_load_format_xyzw v[18:21], v9, s[0:3], 0 idxen offset:32
+    buffer_load_format_xyzw v[22:25], v9, s[0:3], 0 idxen offset:48
+    s_waitcnt 0
+    v_add_i32 v5, vcc, v5, v10
+    v_xor_b32 v5, v5, v14
+    v_add_i32 v5, vcc, v5, v18
+    v_xor_b32 v5, v5, v22
+    v_add_i32 v6, vcc, v6, v11
+    v_xor_b32 v6, v6, v15
+    v_add_i32 v6, vcc, v6, v19
+    v_xor_b32 v6, v6, v23
+    v_add_i32 v7, vcc, v7, v12
+    v_xor_b32 v7, v7, v16
+    v_add_i32 v7, vcc, v7, v20
+    v_xor_b32 v7, v7, v24
+    v_add_i32 v8, vcc, v8, v13
+    v_xor_b32 v8, v8, v17
+    v_add_i32 v8, vcc, v8, v21
+    s_add_i32 s9, s9, 4
+    s_cmp_lt_i32 s9, 16
+    s_cbranch_scc1 bones_again
+    buffer_store_format_xyzw v[5:8], v0, s[4:7], 0 idxen
+finish bones, 4, 9

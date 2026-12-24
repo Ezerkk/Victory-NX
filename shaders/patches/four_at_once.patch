@@ -1,0 +1,110 @@
+Of Victory-Nx, to emit_spirv_context_get_set.cpp of shadPS4 (GPL-2.0-or-later). Four numbers of a buffer that are certainly at a
+multiple of 16 bytes are declared, read and written as one vector, in the shaders that only compute.
+--- a/emit_spirv_context_get_set.cpp
++++ b/emit_spirv_context_get_set.cpp
+@@ -397,8 +397,92 @@
+     ctx.OpStore(pointer, value);
+ }
+ 
++// Victory-Nx: the number that, times 2^shift, is this one in the 32 bits of an address, or no Id when that is not certain
++static Id Divided(EmitContext& ctx, const IR::Value& value, u32 shift) {
++    if (value.IsImmediate()) {
++        return value.U32() % (1u << shift) ? Id{} : ctx.ConstU32(value.U32() >> shift);
++    }
++    const IR::Inst* const inst = value.Inst();
++    const auto opcode = inst->GetOpcode();
++    if (opcode == IR::Opcode::IAdd32) {
++        const Id a = Divided(ctx, inst->Arg(0), shift);
++        const Id b = Sirit::ValidId(a) ? Divided(ctx, inst->Arg(1), shift) : Id{};
++        if (!Sirit::ValidId(b)) {
++            return Id{};
++        }
++        const auto zero = [&](u32 i) { return inst->Arg(i).IsImmediate() && !inst->Arg(i).U32(); };
++        return zero(0) ? b : zero(1) ? a : ctx.OpIAdd(ctx.U32[1], a, b);
++    }
++    if (opcode != IR::Opcode::ShiftRightLogical32 && opcode != IR::Opcode::ShiftLeftLogical32 &&
++        opcode != IR::Opcode::IMul32) {
++        return Id{};
++    }
++    if (!inst->Arg(1).IsImmediate() || (opcode != IR::Opcode::IMul32 && inst->Arg(1).U32() > 31)) {
++        return Id{};
++    }
++    const u32 by = inst->Arg(1).U32();
++    if (opcode == IR::Opcode::ShiftRightLogical32) {
++        // The address is of 4 bytes each: the two bits that this one loses above are not of it
++        return by <= 2 ? Divided(ctx, inst->Arg(0), shift + by) : Id{};
++    }
++    const u32 times = opcode == IR::Opcode::IMul32 ? by : 1u << by;
++    if (!times || times % (1u << shift)) {
++        return Id{};
++    }
++    const Id whole = ctx.Def(inst->Arg(0));
++    return times >> shift == 1 ? whole : ctx.OpIMul(ctx.U32[1], whole, ctx.ConstU32(times >> shift));
++}
++
++// Victory-Nx: the place of four numbers, when they are at a multiple of 16 bytes in a buffer that also starts at one. The
++// Switch's video card reads and writes them at once, and one by one they are four requests to the memory.
++static Id FourAt(EmitContext& ctx, u32 handle, const IR::Value& address) {
++    auto& spv_buffer = ctx.buffers[handle];
++    const auto& desc = ctx.info.buffers[handle];
++    if (ctx.info.sw_stage != SwStage::Compute || desc.IsSpecial() ||
++        Sirit::ValidId(spv_buffer.Offset(PointerSize::B32))) {
++        return Id{};
++    }
++    const auto sharp = desc.GetSharp(ctx.info);
++    if (!sharp || sharp.base_address % 16 || sharp.mtype == 3) {
++        return Id{};
++    }
++    const Id index = Divided(ctx, address, 2);
++    if (!Sirit::ValidId(index)) {
++        return Id{};
++    }
++    constexpr auto storage_class = spv::StorageClass::StorageBuffer;
++    auto& four = spv_buffer.Alias(PointerType::F64); // no one else uses this one
++    if (!Sirit::ValidId(four.id)) {
++        const Id array{ctx.TypeRuntimeArray(ctx.F32[4])};
++        const Id block{ctx.TypeStruct(array)};
++        if (std::ranges::find(ctx.buf_type_ids, array.value, &Id::value) == ctx.buf_type_ids.end()) {
++            ctx.Decorate(array, spv::Decoration::ArrayStride, 16U);
++            ctx.Decorate(block, spv::Decoration::Block);
++            ctx.MemberName(block, 0, "data");
++            ctx.MemberDecorate(block, 0, spv::Decoration::Offset, 0U);
++            ctx.buf_type_ids.push_back(array);
++        }
++        four.pointer_type = ctx.TypePointer(storage_class, ctx.F32[4]);
++        four.id = ctx.AddGlobalVariable(ctx.TypePointer(storage_class, block), storage_class);
++        ctx.Decorate(four.id, spv::Decoration::Binding, spv_buffer.binding);
++        ctx.Decorate(four.id, spv::Decoration::DescriptorSet, 0U);
++        if (!desc.is_written) {
++            ctx.Decorate(four.id, spv::Decoration::NonWritable);
++        }
++        ctx.Name(four.id, "ssbo_four");
++        ctx.interfaces.push_back(four.id);
++    }
++    return ctx.OpAccessChain(four.pointer_type, four.id, ctx.u32_zero_value, index);
++}
++
+ template <u32 N, PointerType alias>
+ static Id EmitLoadBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
++    if constexpr (N == 4) {
++        if (const Id at = FourAt(ctx, handle, inst->Arg(1)); Sirit::ValidId(at)) {
++            const Id read = ctx.OpLoad(ctx.F32[4], at);
++            return alias == PointerType::U32 ? ctx.OpBitcast(ctx.U32[4], read) : read;
++        }
++    }
+     const auto& spv_buffer = ctx.buffers[handle];
+     if (const Id offset = spv_buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
+         address = ctx.OpIAdd(ctx.U32[1], address, offset);
+@@ -490,6 +574,12 @@
+ template <u32 N, PointerType alias>
+ static void EmitStoreBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address,
+                                  Id value) {
++    if constexpr (N == 4) {
++        if (const Id at = FourAt(ctx, handle, inst->Arg(1)); Sirit::ValidId(at)) {
++            ctx.OpStore(at, alias == PointerType::U32 ? ctx.OpBitcast(ctx.F32[4], value) : value);
++            return;
++        }
++    }
+     const auto& spv_buffer = ctx.buffers[handle];
+     if (const Id offset = spv_buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
+         address = ctx.OpIAdd(ctx.U32[1], address, offset);

@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
-enum { SIDE = 64, PLAIN = 4, PICTURE = 5, LIGHT = 6, HALF = 7, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
+enum { SIDE = 64, PLAIN = 4, PICTURE = 5, LIGHT = 6, HALF = 7, BONES = 8, FIRST = 0x1000000, SECOND = 0x2000000, THIRD = 0x3000000, FOURTH = 0x4000000, DEPTH = 0x5000000, TABLE = 0x6000000, FIFTH = 0x7000000 }; /* surfaces: only names */
 enum { TRIANGLES = 4, FAN = 5, STRIP = 6, RECTANGLES = 17, QUADS = 19 };
 static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
@@ -622,18 +622,20 @@ static void measure(int tiles) {
     if (size != BYTES || wrong) fail("superfície grande: %zu bytes, %zu pontos errados; %s", size, wrong, said);
 }
 
-/* As many small computations in a frame as the game asks for, started in both ways */
-static double measured_computing[2], alone[2];
+/* As many computations in a frame as the game asks for: reading 4 bytes at a time (as with a buffer that does not start at
+ * a multiple of 16) or 16, and past the near cache or through it */
+static double measured_computing[4];
 static void measure_computing(int way) {
-    enum { MANY = 88, COUNT = 64 };
+    enum { MANY = 88, COUNT = 128 };
     VideoStats start, end;
-    memset(memory + TEST_FREE, 0, 0x6000);
-    video_launches(way);
+    const uint32_t from = TEST_LARGE + (way & 1 ? 0 : 4), to = TEST_LARGE + 0x1000 + (way & 1 ? 0 : 4);
+    for (uint32_t i = 0, next = 1; i < COUNT * 4; ++i) next = next * 1664525 + 1013904223, memcpy(memory + from + 4 * i, (const uint32_t[]){next >> 8}, 4);
+    video_near(way >> 1);
     video_pieces(0);
     quiet = true;
     for (int i = 0; i < 24; ++i) {
         if (i == 4) video_stats(&start);
-        for (uint32_t k = 0; k < MANY; ++k) video_dispatch(test_shader_dispatch(HALF, TEST_FREE, TEST_FREE + 0x400 + k * COUNT * 4, COUNT));
+        for (uint32_t k = 0; k < MANY; ++k) video_dispatch(test_shader_dispatch(BONES, from, to + k * COUNT * 16, COUNT));
         video_present(0, SIDE, SIDE, 0);
     }
     quiet = false;
@@ -660,7 +662,7 @@ static void *run(void *unused) {
         const u64 start = armGetSystemTick();
         video_tiles(pass < VIDEO_WAYS ? pass : 0);
         video_pieces(pass == VIDEO_WAYS ? 1 : -1);
-        video_launches(pass & 1);
+        video_near(pass & 1);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (!setjmp(failed)) { tests[i](); continue; }
@@ -675,8 +677,8 @@ static void *run(void *unused) {
         compiled[pass] = stats.compiled;
         if (pass == 1) {
             for (int way = 0; way < VIDEO_WAYS; ++way) measure(way);
-            for (int way = 0; way < 2; ++way) measure_computing(way);
-            memcpy(alone, stats.launch_ns, sizeof alone);
+            for (int way = 0; way < 4; ++way) measure_computing(way);
+            video_near(1);
         }
         if (pass == VIDEO_WAYS && !stats.pieces) fail("nenhum pedaço foi mandado antes do fim");
         video_stats(&stats);
@@ -704,8 +706,8 @@ int test_draw(void) {
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     for (int pass = 1; pass < PASSES; ++pass) CHECK_EQ(compiled[pass], 0);
-    test_note("15 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas pelo deko3d %.2f ms e direto %.2f, cada uma sozinha %.1f e %.1f us", compiled[0],
+    test_note("15 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms, e do cartão em %.0f ms; sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
               milliseconds[0], milliseconds[1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
-              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], alone[0] / 1e3, alone[1] / 1e3);
+              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;
 }

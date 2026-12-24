@@ -7,7 +7,7 @@ static const unsigned char code[] = {
 #embed "shaders.bin"
 };
 enum { AT_IN = 0x4000, AT_OUT = 0x5000, AT_CONSTANTS = TEST_CONSTANTS, AT_TABLE = 0x6100, AT_CORNERS = TEST_CORNERS, AT_PICTURE = TEST_PICTURE };
-enum { FETCH = 4 }; /* its place in the table of shaders.s, where it has no header */
+enum { FETCH = 4, BONES = 8 }; /* its place in the table of shaders.s, where it has no header */
 static uint8_t *base;
 static uint32_t registers[SHADER_REGISTERS];
 
@@ -20,6 +20,7 @@ static uint64_t place(int which) { /* of a shader, in the order of shaders.s */
     return (uintptr_t)base + at;
 }
 
+enum { FLOATS = 7, TWO_32 = 11, FOUR_32 = 14 }; /* the kinds of numbers in a buffer */
 static void buffer(uint32_t *to, uint64_t address, uint32_t stride, uint32_t count, uint32_t data, uint32_t number) {
     to[0] = (uint32_t)address;
     to[1] = (uint32_t)(address >> 32) | stride << 16;
@@ -28,7 +29,6 @@ static void buffer(uint32_t *to, uint64_t address, uint32_t stride, uint32_t cou
 }
 
 void test_shaders_start(void *memory, const uint32_t **in, uint32_t **out) {
-    enum { FLOATS = 7, TWO_32 = 11, FOUR_32 = 14 };
     base = memory;
     memset(base, 0, TEST_MEMORY);
     memcpy(base, code, sizeof code);
@@ -46,15 +46,19 @@ void test_shaders_start(void *memory, const uint32_t **in, uint32_t **out) {
 
 static void set(uint32_t first, int count, const uint32_t *values) { memcpy(registers + first, values, (size_t)count * 4); }
 
+static void in_and_out(uint32_t *to, int which, uint32_t from, uint32_t out, uint32_t count) {
+    const int rows = which == BONES;
+    buffer(to, (uintptr_t)base + from, rows ? 16 : 4, count, rows ? FOUR_32 : 4, rows ? FLOATS : 4);
+    buffer(to + 4, (uintptr_t)base + out, rows ? 16 : 4, count, rows ? FOUR_32 : 4, rows ? FLOATS : 4);
+}
 static void fill(int which) {
-    enum { PS = 0x2c08, VS = 0x2c48, CS = 0x2e00, SIZES = 3 << 18 /* 64 bit floats keep the small ones */, VGPRS = 3, SGPRS = 2 << 6 };
+    enum { PS = 0x2c08, VS = 0x2c48, CS = 0x2e00, SIZES = 3 << 18 /* 64 bit floats keep the small ones */, VGPRS = 7, SGPRS = 2 << 6 };
     const TestShader *shader = &test_shaders[which];
     const uint64_t program = place(which < FETCH ? which : which + 1) >> 8;
     uint32_t data[16] = {0};
     if (shader->stage == SHADER_COMPUTE) {
-        buffer(data, (uintptr_t)base + AT_IN, 4, NUMBERS, 4, 4);
-        buffer(data + 4, (uintptr_t)base + AT_OUT, 4, NUMBERS, 4, 4);
-        set(CS + 1, 3, (const uint32_t[]){NUMBERS / GROUP, 1, 1});
+        in_and_out(data, which, AT_IN, AT_OUT, which == BONES ? NUMBERS / 4 : NUMBERS);
+        set(CS + 1, 3, (const uint32_t[]){(which == BONES ? NUMBERS / 4 : NUMBERS) / GROUP, 1, 1});
         set(CS + 7, 3, (const uint32_t[]){GROUP, 1, 1});
         set(CS + 0x0c, 2, (const uint32_t[]){(uint32_t)program, (uint32_t)(program >> 32)});
         set(CS + 0x12, 2, (const uint32_t[]){SIZES | VGPRS | SGPRS, 8 << 1 | 1 << 7 | 1 << 15}); /* 8 of data, the group's x, 512 bytes */
@@ -108,8 +112,7 @@ uint32_t *test_shader_draw(int pixel) {
 uint32_t *test_shader_dispatch(int which, uint32_t from, uint32_t to, uint32_t count) {
     memset(registers, 0, sizeof registers);
     fill(which);
-    buffer(registers + 0x2e40, (uintptr_t)base + from, 4, count, 4, 4);
-    buffer(registers + 0x2e44, (uintptr_t)base + to, 4, count, 4, 4);
+    in_and_out(registers + 0x2e40, which, from, to, count);
     registers[0x2e01] = (count + GROUP - 1) / GROUP;
     return registers;
 }
@@ -117,6 +120,15 @@ uint32_t *test_shader_dispatch(int which, uint32_t from, uint32_t to, uint32_t c
 static uint32_t turn(uint32_t v) { return v >> 13 | v << 19; }
 uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
     const uint32_t n = in[i];
+    if (which == BONES) {
+        uint32_t mixed = n;
+        for (int shift = 0, part = i % 4; shift < 16; shift += 4) {
+            const uint32_t *bone = in + (in[i - part] >> shift & 15) * 16 + part;
+            mixed = ((mixed + bone[0]) ^ bone[4]) + bone[8];
+            if (part < 3) mixed ^= bone[12];
+        }
+        return mixed;
+    }
     if (which == 1) {
         uint32_t steps = 0;
         for (uint32_t v = n & 0xffff; v > 1; ++steps) v = v & 1 ? v * 3 + 1 : v >> 1;

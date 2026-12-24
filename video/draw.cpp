@@ -33,7 +33,6 @@
 #include "indices.h"
 #include "fill.h"
 #include "kept.h"
-#include "launch.h"
 #include "once.h"
 #include "outputs.h"
 #include "probe.h"
@@ -180,7 +179,7 @@ struct Slot {
     uint8_t ways[VIDEO_KINDS] = {}; // of each kind of work, as `tiles`
     DkMemBlock weights;              // a clock and the counter of pixels after each draw, in some frames
     std::vector<VideoHeavy> weighed; // and which draw that was. Without a shader: something else
-    uint8_t launch = 0;              // who starts the computations
+    uint8_t near = 0;                // how the computations read the memory
     bool weighing = false, apart = false; // apart: the last thing was not a draw
     uint64_t draws = 0;
 };
@@ -197,10 +196,9 @@ int tiles_asked = -1; // by video_tiles
 constexpr uint16_t Sides[VIDEO_WAYS] = VIDEO_SIDES;
 constexpr int Drawn = VIDEO_SMALL + 1, ManyDraws = 300;
 Video::Trial<VIDEO_WAYS> trials[Drawn];
-/* Who starts the computations: deko3d, or us (launch.h). Chosen in the same way */
-int launches_asked = -1; // by video_launches
-Video::Trial<2> launches;
-Video::Job* job; // the one that is being made by us
+/* How the computations read the memory: past the cache that is near to them, or through it. Chosen in the same way */
+int near_asked = -1; // by video_near
+Video::Trial<2> nears;
 void Tiled(int way) {
     if (way == tiles) return;
     if (tiles) dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Flush);
@@ -318,10 +316,10 @@ void Measured(Slot& s) { // after the video card is done with it
         stats.shaded[s.kinds[i]] += pixels[2 * i] - pixels[2 * i - 2];
     }
     for (int kind = 0; kind < VIDEO_KINDS; ++kind) stats.card[kind] += took[kind];
-    if (!s.weighing && s.draws >= ManyDraws && launches_asked < 0 && stats.launches_work) {
-        launches.Took(s.launch, took[VIDEO_COMPUTE]);
-        memcpy(stats.launch_time, launches.time, sizeof launches.time);
-        memcpy(stats.launch_frames, launches.frames, sizeof launches.frames);
+    if (!s.weighing && s.draws >= ManyDraws && near_asked < 0) {
+        nears.Took(s.near, took[VIDEO_COMPUTE]);
+        memcpy(stats.near_time, nears.time, sizeof nears.time);
+        memcpy(stats.near_frames, nears.frames, sizeof nears.frames);
     }
     if (s.weighing) Weighed(s);
     else if (s.draws >= ManyDraws && tiles_asked < 0)
@@ -378,9 +376,8 @@ void Begin() {
         stats.tiled[kind] = trials[kind].best < 0 && tiles_asked < 0 ? -1 : Sides[way];
         s.ways[kind] = s.weighing ? 0 : uint8_t(way); // to weigh, one draw at a time
     }
-    const bool choosing = launches_asked < 0 && launches.best < 0;
-    s.launch = !stats.launches_work ? 0 : launches_asked >= 0 ? uint8_t(launches_asked) : uint8_t(launches.Way(frame));
-    stats.launched = stats.launches_work && choosing ? -1 : s.launch;
+    s.near = near_asked >= 0 ? uint8_t(near_asked) : uint8_t(nears.Way(frame));
+    stats.nearer = near_asked < 0 && nears.best < 0 ? -1 : s.near;
     if (frame % CompareEvery == 2) seen.clear();
     s.draws = stats.draws;
     Clock(segment);
@@ -697,7 +694,8 @@ struct Output {
     Place place;
     uint64_t used, batch; // the last frame, and between which waits it was computed
     uint64_t sum;         // of the program's memory then: if that changes, its processor wrote something else there
-    DkGpuAddr At() const { return dkMemBlockGetGpuAddr(place.chunk->block) + place.at; }
+    uint32_t skew;        // a multiple of 16 there is one here
+    DkGpuAddr At() const { return dkMemBlockGetGpuAddr(place.chunk->block) + place.at + skew; }
 };
 Video::Outputs<Output> outputs;
 uint64_t batch = 1, computed_at; // the draws that there were when something was computed
@@ -752,11 +750,11 @@ DkGpuAddr Computed(uint64_t address, uint32_t size) {
     if (it != outputs.all.end()) {
         if (it->second.batch == batch) WaitComputed();
     } else {
-        const Place place = Take(size + Slack, 256, Use::Computed);
+        const Place place = Take(size + Slack + 16, 256, Use::Computed);
         if (!place.chunk) return 0;
         const DkGpuAddr before = Readable(address, size) ? Newest(address, size) : 0;
         outputs.Over(address, size, Drop);
-        it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size)}).first;
+        it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size), uint32_t(address % 16)}).first;
         if (before) {
             dkCmdBufCopyBuffer(cmd, before, it->second.At(), size);
             Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
@@ -1075,6 +1073,7 @@ struct Ready {
     uint64_t name = 0;       // of its file
     uint32_t bytes = 0;
     DkShader shader, corners; // corners: the third point of a rectangle gives the fourth
+    DkShader near;            // of a computation: SHADER_NEAR
     DkShader probe;           // the copy that notes what it gets: Video::Probe
     bool good = false, has_corners = false;
     int probe_state = 0;      // 1 made, -1 it could not be
@@ -1152,6 +1151,7 @@ uint64_t Resources(const Ready& r) {
         const auto v = b.GetSharp(info);
         if (!v) { hash = Mix(hash, 0x6e6f6e65); continue; }
         uint64_t x = uint64_t(v.GetStride()) | uint64_t(v.swizzle_enable) << 14;
+        if (info.sw_stage == Shader::SwStage::Compute) x |= uint64_t(v.base_address % 16 != 0) << 63; // shaders/patches/four_at_once.patch
         if (b.is_formatted) x |= uint64_t(v.GetDataFmt()) << 16 | uint64_t(v.GetNumberFmt()) << 22 | order(v.DstSelect()) << 26 | uint64_t(v.GetNumberConversion()) << 42;
         if (v.swizzle_enable) x |= uint64_t(v.index_stride) << 48 | uint64_t(v.element_size) << 50;
         hash = Mix(hash, x);
@@ -1215,7 +1215,7 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
                           : has("samplerCube") ? Kind::Cube : Kind::Flat);
     }
     r.only_colors = hw == HwStage::Fragment && Video::OnlyColors(r.stage.glsl);
-    r.good = Module(r.stage.glsl, stage, r.shader, &r);
+    r.good = Module(r.stage.glsl, stage, r.shader, &r) && (hw != HwStage::Compute || Module(r.stage.glsl + SHADER_NEAR, stage, r.near));
     if (!r.good) ++stats.bad_shaders;
     ++stats.shaders;
     return r.good ? &r : nullptr;
@@ -1395,7 +1395,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
             else bytes = 0;
         }
         if (!bytes) { at = Push(from = zero, sizeof zero); bytes = sizeof zero; }
-        if (stored) { if (job) job->Storage(i, at, bytes); else dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes); }
+        if (stored) dkCmdBufBindStorageBuffer(cmd, stage, i, at, bytes);
         if (constant) {
             const uint32_t some = std::min(bytes, Shaders::ConstantBytes);
             if (at & (DK_UNIFORM_BUF_ALIGNMENT - 1)) { // in the middle of what the video card computed
@@ -1406,7 +1406,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
                 }
                 at = room.gpu;
             }
-            if (at) { if (job) job->Uniform(Shaders::FirstConstants + i, at, some); else dkCmdBufBindUniformBuffer(cmd, stage, Shaders::FirstConstants + i, at, some); }
+            if (at) dkCmdBufBindUniformBuffer(cmd, stage, Shaders::FirstConstants + i, at, some);
         }
         if (tracing && stage == DkStage_Fragment && regs.primitive_type == AmdGpu::PrimitiveType::RectList && bytes >= 4) { // the whole screen at once
             const uint32_t some = std::min(bytes / 4, 16u);
@@ -1419,9 +1419,7 @@ void BindBuffers(Ready& r, const Regs& regs, DkStage stage, uint32_t instance) {
     if (computes) { // in the ring: what is pushed only waits for the draws
         uint8_t numbers[256] = {};
         memcpy(numbers, &push, sizeof push);
-        const DkGpuAddr at = Push(numbers, sizeof numbers);
-        if (job) job->Uniform(0, at, sizeof numbers);
-        else dkCmdBufBindUniformBuffer(cmd, stage, 0, at, sizeof numbers);
+        dkCmdBufBindUniformBuffer(cmd, stage, 0, Push(numbers, sizeof numbers), sizeof numbers);
         return;
     }
     const uint32_t index = stage == DkStage_Vertex ? 0 : 1;
@@ -1775,17 +1773,7 @@ extern "C" int video_start(const char* shaders, void (*log)(const char*)) {
     queue_maker.commandMemorySize = 2 << 20;
     queue_maker.flushThreshold = 256 << 10;
     queue_maker.maxConcurrentComputeJobs = 1024;
-    queue_maker.perWarpScratchMemorySize = Video::Program::Scratch;
     queue = dkQueueCreate(&queue_maker);
-    static int works = -1; // it is enough to look once
-    static double ns[2];
-    if (works < 0) {
-        const char* problem = nullptr;
-        works = Video::LaunchWorks(ns, problem);
-        if (!works) Say("os cálculos ficam com o deko3d: %s", problem ? problem : "");
-    }
-    stats.launches_work = works;
-    memcpy(stats.launch_ns, ns, sizeof ns);
     Begin();
     Video::Decoded one; // the descriptor 0: where there is no texture
     one.width = one.height = one.levels = 1;
@@ -2009,7 +1997,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     Between();
     slots[slot].apart = true;
     ++stats.dispatches;
-    if (setjmp(refused)) { job = nullptr; return; }
+    if (setjmp(refused)) return;
     may_refuse = true;
     struct Done { ~Done() { may_refuse = false; } } done;
     Ready* r = cs.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute) : nullptr;
@@ -2036,29 +2024,12 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     if (tell) Say("%s", traced.c_str() + 1);
     if (!groups[0] || !groups[1] || !groups[2] || !r->stage.images.empty()) return;
     if (computed_at != serial) { WaitComputed(); computed_at = serial; } // a draw may still be reading where it writes
-    Video::Program program;
-    static_assert(sizeof program <= sizeof r->shader);
-    memcpy(&program, &r->shader, sizeof program);
-    if (slots[slot].launch && program.Fits() && r->stage.textures.empty() && groups[1] < 1 << 16 && groups[2] < 1 << 16) {
-        Video::Job ours(program, groups);
-        job = &ours;
-        BindBuffers(*r, regs, DkStage_Compute, 0);
-        job = nullptr;
-        const Room room = Reserve(Video::JobRoom);
-        if (!room.gpu) return;
-        ours.Lives(room.gpu);
-        memcpy(room.cpu, &ours, sizeof ours);
-        Doing(VIDEO_COMPUTE);
-        const Video::Launch launch(room.gpu);
-        dkCmdBufReplayCmds(cmd, launch.words, uint32_t(std::size(launch.words)));
-    } else {
-        DkShader const* const shader = &r->shader;
-        dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
-        BindBuffers(*r, regs, DkStage_Compute, 0);
-        BindTextures(*r, DkStage_Compute, nullptr, 0, nullptr);
-        Doing(VIDEO_COMPUTE);
-        dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
-    }
+    DkShader const* const shader = slots[slot].near ? &r->near : &r->shader;
+    dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
+    BindBuffers(*r, regs, DkStage_Compute, 0);
+    BindTextures(*r, DkStage_Compute, nullptr, 0, nullptr);
+    Doing(VIDEO_COMPUTE);
+    dkCmdBufDispatchCompute(cmd, groups[0], groups[1], groups[2]);
     ++stats.computed;
     TraceEnd();
 }
@@ -2231,7 +2202,7 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
 
 extern "C" void video_stats(VideoStats* out) { *out = stats; }
 extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? always : 0; }
-extern "C" void video_launches(int always) { launches_asked = always; }
+extern "C" void video_near(int always) { near_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
 
