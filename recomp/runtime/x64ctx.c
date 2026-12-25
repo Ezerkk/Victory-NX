@@ -23,6 +23,15 @@ static void set_fp(uint64_t mode) { uint32_t v = (uint32_t)mode; __asm__ volatil
 static uint64_t host_mode(uint32_t mxcsr) { return mxcsr; }
 #endif
 
+const char x64_order[] = /* how the program was compiled, for who writes what it did */
+#ifdef X64_UNORDERED
+    "nenhuma (só para medir)";
+#elif defined(X64_LDAR)
+    "cada leitura sozinha (só para medir)";
+#else
+    "como no x86";
+#endif
+
 void x64_enter(X64Ctx *ctx) { ctx->host_fp = get_fp(); set_fp(host_mode(ctx->mxcsr)); }
 void x64_leave(X64Ctx *ctx) { set_fp(ctx->host_fp); }
 void x64_set_mxcsr(X64Ctx *ctx, uint32_t mxcsr) { ctx->mxcsr = mxcsr; set_fp(host_mode(mxcsr)); }
@@ -38,15 +47,18 @@ void x64_set_rflags(X64Ctx *ctx, uint64_t flags) {
 }
 
 /* A program calls the same functions again and again by their addresses, and to look for one among tens of thousands took
- * 3% of the processor in the game. Here is where each one was, for all the threads: only a number, which is checked. */
-static uint32_t recent[1 << 14];
+ * 3% of the processor in the game. Here is where each one was, for all the threads and only of one program: the address in
+ * the low half, and in the other one how far its code is from here. Both come in one load, and the table is left alone. */
+static uint64_t recent[1 << 14];
+static const X64Function *recent_of;
 
 void x64_dispatch(X64Ctx *ctx, uint64_t address) {
     const uint64_t rva = address - ctx->image_base;
-    uint32_t *const place = &recent[rva * 0x9e3779b97f4a7c15ull >> 50];
-    const uint32_t before = __atomic_load_n(place, __ATOMIC_RELAXED);
-    if (before < ctx->function_count && ctx->functions[before].rva == rva) {
-        ctx->functions[before].run(ctx);
+    uint64_t *const place = &recent[rva * 0x9e3779b97f4a7c15ull >> 50];
+    const uint64_t before = __atomic_load_n(place, __ATOMIC_RELAXED);
+    const X64Function *of = __atomic_load_n(&recent_of, __ATOMIC_RELAXED);
+    if (before && (before & UINT32_MAX) == rva && of == ctx->functions) {
+        ((X64Func)((uintptr_t)x64_dispatch + (uintptr_t)(intptr_t)(int32_t)(before >> 32)))(ctx);
         return;
     }
     size_t low = 0, high = ctx->function_count;
@@ -56,7 +68,9 @@ void x64_dispatch(X64Ctx *ctx, uint64_t address) {
         else high = middle;
     }
     if (low < ctx->function_count && ctx->functions[low].rva == rva) {
-        __atomic_store_n(place, (uint32_t)low, __ATOMIC_RELAXED);
+        const intptr_t far = (intptr_t)((uintptr_t)ctx->functions[low].run - (uintptr_t)x64_dispatch);
+        if (!of) __atomic_compare_exchange_n(&recent_of, &of, ctx->functions, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED), of = __atomic_load_n(&recent_of, __ATOMIC_RELAXED);
+        if (of == ctx->functions && rva <= UINT32_MAX && far == (int32_t)far) __atomic_store_n(place, (uint64_t)(uint32_t)far << 32 | rva, __ATOMIC_RELAXED);
         ctx->functions[low].run(ctx);
     } else x64_trap(ctx, address, "endereço que não é de uma função");
 }

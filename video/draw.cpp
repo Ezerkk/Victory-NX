@@ -359,19 +359,19 @@ void Measured(Slot& s) { // after the video card is done with it
     stats.vertices += c[2 * (Clocks + 3)] - c[2 * (Clocks + 1)];
     ++stats.card_frames;
 }
-Video::Once<DkGpuAddr> shared; // what this frame has in the ring already
+struct Held { DkGpuAddr at; uint64_t plain = 0; }; // plain: when it was seen that nothing computed is in there (outputs_change)
+Video::Once<Held> shared; // what this frame has in the ring already
+uint64_t outputs_change = 1; // one more when there is a new place with computed things
 /* Now and then, in two frames in a row: how much of what is copied was the same, in the same place? */
 constexpr uint64_t CompareEvery = 64;
 std::unordered_map<uint64_t, uint64_t> seen;
 Video::Once<uint32_t> highest; // of the indices that this frame looked at already
-Video::Once<DkGpuAddr> untouched; // as `shared`, by the same key: nothing that was computed is in there
 Video::Once<uint32_t> pictures;   // the descriptors of the textures of this frame, by `look` of BindTextures. No surface is there
 /* The program's memory is taken as the same until this changes. What was looked at once is not looked at again */
 uint64_t look_again = 1;
 void Old() { // something may have been written there
     shared.Forget();
     highest.Forget();
-    untouched.Forget();
     ++look_again;
 }
 
@@ -503,9 +503,9 @@ DkGpuAddr Keep(uint64_t key, uint64_t address, uint32_t size) { // 0: it has to 
 }
 DkGpuAddr PushShared(uint64_t address, uint32_t size) {
     const uint64_t key = Mix(Mix(0, address), size);
-    if (const DkGpuAddr* const found = shared.Find(key)) return *found;
+    if (const Held* const found = shared.Find(key)) return found->at;
     video_reads(address, size);
-    if (size >= LeastKept) if (const DkGpuAddr at = Keep(key, address, size)) return shared.Add(key, at);
+    if (size >= LeastKept) if (const DkGpuAddr at = Keep(key, address, size)) return shared.Add(key, {at}).at;
     const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     if (frame % CompareEvery < 2) {
         const uint64_t sum = Sample(address, size, 64);
@@ -515,7 +515,7 @@ DkGpuAddr PushShared(uint64_t address, uint32_t size) {
             if (before != seen.end() && before->second == sum) stats.repeated += size;
         } else seen[key] = sum;
     }
-    return shared.Add(key, at);
+    return shared.Add(key, {at}).at;
 }
 
 /* ---- Descriptors ---- */
@@ -767,7 +767,7 @@ void Drop(std::map<uint64_t, Output>::iterator it) {
 DkGpuAddr Newest(uint64_t address, uint32_t size) {
     if (outputs.all.empty()) return PushShared(address, size);
     const uint64_t plain = Mix(Mix(0, address), size);
-    if (const DkGpuAddr* const found = untouched.Find(plain)) return *found;
+    if (const Held* const found = shared.Find(plain); found && found->plain == outputs_change) return found->at;
     const auto good = [](auto it) {
         if (StillThere(it->second, it->first)) return true;
         ++stats.rewritten;
@@ -785,12 +785,13 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
     outputs.Over(address, size, [&](auto it) { if (good(it)) some = true, wait |= it->second.batch == batch; });
     if (!some) {
         const DkGpuAddr at = PushShared(address, size);
-        return at ? untouched.Add(plain, at) : at;
+        if (at) shared.Add(plain, {at, outputs_change});
+        return at;
     }
     if (wait) WaitComputed();
     fed = true;
     const uint64_t key = Mix(Mix(Mix(1, address), size), batch);
-    if (const DkGpuAddr* const found = shared.Find(key)) return *found;
+    if (const Held* const found = shared.Find(key)) return found->at;
     const DkGpuAddr at = Push(reinterpret_cast<const void*>(uintptr_t(address)), size);
     if (!at) return at;
     video_reads(address, size);
@@ -800,7 +801,7 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
         it->second.used = frame;
     });
     Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
-    return shared.Add(key, at);
+    return shared.Add(key, {at}).at;
 }
 /* Where the video card writes instead of there. What it does not write stays as it was. */
 DkGpuAddr Computed(uint64_t address, uint32_t size) {
@@ -814,7 +815,7 @@ DkGpuAddr Computed(uint64_t address, uint32_t size) {
         const DkGpuAddr before = Readable(address, size) ? Newest(address, size) : 0;
         outputs.Over(address, size, Drop);
         it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size), uint32_t(address % 16), look_again}).first;
-        untouched.Forget();
+        ++outputs_change;
         if (before) {
             dkCmdBufCopyBuffer(cmd, before, it->second.At(), size);
             Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);

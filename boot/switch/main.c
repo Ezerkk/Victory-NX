@@ -188,7 +188,8 @@ int main(void) {
     setvbuf(stderr, NULL, _IOLBF, 1024);
 
     const uint16_t *font = consoleGetDefault()->font.gfx;
-    printf("versão: %s\n", VERSION);
+    extern const char x64_order[];
+    printf("versão: %s; ordem da memória: %s\n", VERSION, x64_order);
     Framebuffer screen;
     open_screen(&screen);
     exception_handler = catch_crash;

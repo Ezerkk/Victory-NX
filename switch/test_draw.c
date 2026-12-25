@@ -667,7 +667,7 @@ static void test_same_frame(void) {
     const uint32_t there = (uint32_t)(uintptr_t)memory + TEST_FREE;
     memset(memory + TEST_FREE, 0, 24 * 4);
     corners(4, whole, green_color);
-    quiet = true;
+    quiet = true; /* it tells what it computes, and what goes back to the program */
     video_dispatch(test_shader_dispatch(HALF, TEST_CORNERS, TEST_FREE, 24));
     quiet = false;
     table[0] = there, table[4] = there + 8;
@@ -685,6 +685,7 @@ static void test_same_frame(void) {
     const uint64_t place = (uintptr_t)memory + PLACE;
     const uint32_t words[5] = {(uint32_t)(place >> 8), (uint32_t)(place >> 40) | 10 << 20, (TEXELS - 1) | (TEXELS - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 8 << 20 | 9u << 28, (SIDE - 1) << 13};
     for (int i = 0; i < SIDE * SIDE; ++i) memcpy(memory + PLACE + 4 * i, blue, 4);
+    quiet = true;
     for (int turn = 0; turn < 2; ++turn) { /* the texture; and then the surface that is drawn there */
         if (turn) {
             corners(4, whole, red_color);
@@ -701,6 +702,7 @@ static void test_same_frame(void) {
         draw(3);
     }
     look(SECOND);
+    quiet = false;
     EACH("textura que virou superfície", red);
 }
 
@@ -769,7 +771,7 @@ int test_draw(void) {
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     for (int pass = 1; pass < PASSES; ++pass) { CHECK_EQ(compiled[pass], 0); CHECK_EQ(translated[pass], 0); }
     CHECK_EQ(unlike, 0);
-    test_note("16 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+    test_note("17 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
               milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;
