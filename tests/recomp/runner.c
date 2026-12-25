@@ -202,6 +202,9 @@ uint64_t recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva,
     ctx.rdi = (uint64_t)(uintptr_t)first;
     ctx.rsi = second;
     for (int i = 12; i < 16; ++i) ctx.gpr[i] = (uint64_t)i * 0x123456789;
+#ifdef X64_WATCH
+    memcpy(&ctx.truth, ctx.gpr, sizeof ctx.gpr); /* in the same order */
+#endif
     x64_enter(&ctx);
     x64_dispatch(&ctx, ctx.image_base + rva);
     x64_leave(&ctx);

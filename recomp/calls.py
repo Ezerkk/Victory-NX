@@ -15,6 +15,10 @@ Functions called by an address (x64_dispatch) or by the system take everything f
 directly too, they have a second one in C for that. Of those calls, only this is assumed: that both sides follow the calling
 convention of the PS4 (System V), which is all that a compiler knows about them too.
 
+With `watch`, the C also keeps in the context (`truth`, x64ctx.h) what every register would have in the CPU: each
+instruction compares what it is about to read with that, says where the first difference is and goes on with the right
+value. It is only to find what is wrong here in a program that is too large to look at.
+
 It takes that code never writes over registers saved in the stack by going past the end of an array: a program
 that did would not work on the PS4 either.
 """
@@ -27,6 +31,7 @@ from instructions import FLAGS, NAMES
 from registers import ALL_FLAGS, BIT, CHANGE, HIGH, LOW, MENTION, bits, chosen, place
 
 FLOW, M = FlowControl, Mnemonic
+MNEMONICS = {value: name for name, value in vars(Mnemonic).items() if isinstance(value, int)}
 
 
 def mask(names):
@@ -156,6 +161,7 @@ class Function:
         self.result = None
         self.sites = {k: site for k, text in enumerate(self.texts) if "@" in text and (site := effects(text)[3])}
         self.odd = False     # does it jump away with something on its stack?
+        self.watch = False
 
     def targets(self, kind):
         return [target for how, target in self.sites.values() if how == kind]
@@ -175,6 +181,8 @@ class Function:
             while True:
                 text, site = self.texts[k], self.sites.get(k)
                 ins = code[index[k]] if k in index else None
+                saves.pop(k, None)  # what was thought with less paths may not be so with all of them
+                restores.pop(k, None)
                 if site and site[0] in (TAIL, RETURN):
                     top = registers[STACK_POINTER]
                     fine = top == ("stack", 0, 0) and not (site[0] == RETURN and ins.op_count)
@@ -348,18 +356,19 @@ class Function:
             for k, i in places.items():
                 if index[k] not in plain:
                     never |= 1 << i
-        texts = list(self.texts)
+        texts, self.dropped = list(self.texts), {}
         for places in (saves, restores):
             for k, i in places.items():
                 if never >> i & 1 or not (KEPT >> i & 1 or i == 0):
                     continue
                 m = self.code[index[k]].mnemonic
+                self.dropped[k] = re.sub(rf"\b{NAMES[i]}\b", f"X64_TRUTH({NAMES[i]})", self.texts[k])  # for `watch`
                 texts[k] = {M.PUSH: "rsp -= 8;", M.POP: "rsp += 8;", M.LEAVE: "rsp = rbp + 8;"}.get(m, "")
         if not self.changed & RSP:
             for k, (kind, _) in self.sites.items():
                 if kind == RETURN and texts[k] == "rsp += 8; @leave return;":
                     texts[k] = "@leave return;"
-        if not self.sites or all(kind == RETURN for kind, _ in self.sites.values()):
+        if not self.watch and (not self.sites or all(kind == RETURN for kind, _ in self.sites.values())):
             self._forget_stack(texts)
         self.out = sum(1 << i for i in {*saves.values(), *restores.values()} if KEPT >> i & 1 and not never >> i & 1)
         return texts
@@ -467,10 +476,10 @@ class Function:
 class Calls:
     """All the functions of a program."""
 
-    def __init__(self, functions, hidden):
+    def __init__(self, functions, hidden, watch=False):
         """`functions`: {start: Function}. `hidden`: the ones whose address the program never takes. They leave in the
         context only what the ones that call them want: to call one by its address stops the program, saying so."""
-        self.functions, self.hidden = functions, hidden
+        self.functions, self.hidden, self.watch = functions, hidden, watch
         self.unknown = RSP | ARGUMENTS << PERHAPS
         self.callers = {}
         for start, f in functions.items():
@@ -505,7 +514,7 @@ class Calls:
         """`plain`: {start: positions of the instructions that order.py has nothing to say about}"""
         functions = self.functions
         for f in functions.values():
-            f.whole = f.texts
+            f.whole, f.watch = f.texts, self.watch
 
         def stack(f):
             before = f.changed
@@ -689,6 +698,10 @@ class Calls:
             if g:
                 return held & (given(need) & ~g.passed | f.wanted & ~g.sure)
             return held & (-1 if f.odd else given(need) | f.wanted & ~LOST)
+
+        def expected(k):  # what who called looks at, from here or from the context, where a call before may have to leave it
+            g = sites[k][1]
+            return f.wanted & (-1 if start in self.hidden else KEPT) & ~(g.sure if g else 0)
         work = list(range(count))
         while work:
             k = work.pop()
@@ -696,9 +709,9 @@ class Calls:
             if sites[k]:
                 kind, g, need, lost, _ = sites[k]
                 if kind == RETURN:
-                    need = leaving(k) | (BIT[f.result] if f.result else 0)
+                    need = leaving(k) | expected(k) | (BIT[f.result] if f.result else 0)
                 elif kind == TAIL:
-                    need |= leaving(k)
+                    need |= leaving(k) | expected(k)
                 out = need | out & ~lost
             now = seen[k][0] | out & ~seen[k][1]
             if now != into[k]:
@@ -709,14 +722,19 @@ class Calls:
                         work.append(source)
         body = []
         nothing = {None: "return;", "rax": "return 0;", "v0": "return (x64_half){0};"}[f.result]
+        places = {k: ins.ip for k, ins in zip(f.where, f.code)}
         for k, text in enumerate(texts):
             if k in f.labels:
                 body.append(f"{f.labels[k]}:;")
+            if self.watch:
+                body += self._saw(f, k, places.get(k, start))
             if sites[k]:
                 text = SITE.sub(lambda found: "\0", text, count=1).replace("return;", nothing).replace("\0", self._site(f, texts[k], sites[k], changed[k] | seen[k][2], later[k],
                                                                                                   leaving(k) if sites[k][0] in (TAIL, RETURN) else 0))
             elif f.result:
                 text = text.replace("return;", nothing)
+            if self.watch:
+                text = self._now(f, k, text, sites[k])
             body += ["    " + line for line in text.split("\n") if line]
         written = "\n".join(body)
         used = bits(MENTION.findall(written)) & ~f.passed
@@ -736,6 +754,27 @@ class Calls:
         if f.result:
             body.append("    " + nothing)
         return "\n".join(out + body + ["}"])
+
+    @staticmethod
+    def _saw(f, k, address):
+        """Before an instruction: are the registers that it reads as they would be in the CPU?"""
+        name = {ip: MNEMONICS[m] for ip, m in ((ins.ip, ins.mnemonic) for ins in f.code if ins.ip == address)}.get(address, "-")
+        return [f'    X64_SAW{"" if register in NAMES else "_HALF"}({address:#x}, "{name}", {int(k in f.saves)}, {register});'
+                for register in chosen(f.effects[k][0] & (1 << PERHAPS) - 1 & ~ALL_FLAGS)]
+
+    @staticmethod
+    def _now(f, k, text, site):
+        """The text of an instruction, and what it writes, as the CPU has it."""
+        if k in f.dropped:
+            return f.dropped[k] + "\nX64_NOW(rsp);"
+        wrote = f.effects[k][2] & ~ALL_FLAGS
+        now = " ".join(f"X64_NOW({register});" for register in chosen(wrote))
+        if site and site[0] == RETURN and "rsp += " not in f.texts[k]:
+            return "X64_TRUTH(rsp) += 8; " + text
+        if site and site[0] in (CALL, RETURN) and wrote:  # before the other function, or the one that called, looks at it
+            first = text.index(";", text.index("X64_M64(rsp) = " if site[0] == CALL else "rsp += ")) + 1
+            return f"{text[:first]} {now} {text[first:]}"
+        return re.sub(r"\bgoto (\w+);", rf"{{ {now} goto \1; }}", text) + "\n" + now if now else text
 
     @staticmethod
     def _site(f, text, site, held, later, leaving):

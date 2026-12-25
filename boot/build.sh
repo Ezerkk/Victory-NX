@@ -20,6 +20,7 @@ pc() {
     mkdir -p "$objects"
     TMP=$(cygpath -m "$PWD/$objects" 2>/dev/null || echo "$PWD/$objects"); export TMP TEMP=$TMP TMPDIR=$TMP
     local flags=(-std=gnu11 -O2 -mavx -Wall -Wextra -Werror)
+    if grep -q X64_WATCH "$folder"/*functions.h; then flags+=(-DX64_WATCH); fi # recomp.py --watch
     local translated=(-fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fno-delete-null-pointer-checks
                       -w -Irecomp/runtime -I"$folder") # recomp/compile.sh is the one that looks at the warnings
     # With the translator of shaders, if it can be built: MEDIR uses it

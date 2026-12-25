@@ -82,3 +82,26 @@ void x64_yield(void) {
     sched_yield();
 #endif
 }
+
+#ifdef X64_WATCH
+#include <stdio.h>
+void x64_watch(uint64_t at, const char *what, int saving, const char *name, uint64_t value, uint64_t truth) {
+    fprintf(stderr, "registrador: em %#llx %s %s%s: tem %#llx, devia ter %#llx\n", (unsigned long long)at, what, name, saving ? " (guardando)" : "",
+            (unsigned long long)value, (unsigned long long)truth);
+}
+
+void x64_watch_arguments(const X64Ctx *ctx, uint32_t number, const char *name) {
+    static uint16_t told[4096]; /* one bit for each argument */
+    if (number >= sizeof told / sizeof *told) return;
+    const uint64_t have[] = {ctx->rdi, ctx->rsi, ctx->rdx, ctx->rcx, ctx->r8, ctx->r9, ctx->rax & 0xff, ctx->rsp},
+                   want[] = {ctx->truth.rdi, ctx->truth.rsi, ctx->truth.rdx, ctx->truth.rcx, ctx->truth.r8, ctx->truth.r9, ctx->truth.rax & 0xff, ctx->truth.rsp};
+    static const char *const names[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9", "al", "rsp"};
+    const x64_half *vectors = &ctx->truth.v0;
+    for (int i = 0; i < 16; ++i) {
+        if (told[number] >> i & 1 || (i < 8 ? have[i] == want[i] : ctx->vec[i - 8].half[0].u64[0] == vectors[i - 8][0])) continue;
+        told[number] |= (uint16_t)(1 << i);
+        if (i < 8) fprintf(stderr, "argumento de %s: %s tem %#llx, devia ter %#llx\n", name, names[i], (unsigned long long)have[i], (unsigned long long)want[i]);
+        else fprintf(stderr, "argumento de %s: v%d\n", name, i - 8);
+    }
+}
+#endif

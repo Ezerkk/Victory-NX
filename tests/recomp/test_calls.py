@@ -153,4 +153,7 @@ assert made["b"].needs & BIT["cf"] and "ctx->cf = cf" in text.translate(0x1000),
 text, made = program(a=[PUSH, RBX_ARGUMENT, "4885ff", "0f84" + (0x2000 - 0x100d).to_bytes(4, "little").hex(), RESULT, POP, RET],
                      b=["4889f0", POP, RET])
 assert made["a"].changed & BIT["rbx"] and made["a"].out == 0 and made["b"].changed & BIT["rsp"], text.translate(0x1000)
+# A does not give RBX back, and what it leaves there has to pass by B, that writes over it on one path only
+text, made = program(a=["4889f3", call(0x1003, 0x2000), RET], b=["4885ff", "7403", RBX_ARGUMENT, RET])
+assert made["a"].changed & BIT["rbx"] and "ctx->rbx = rbx;" in text.translate(0x1000).split("f_2000_in(")[0], text.translate(0x1000)
 print(f"entre funções: {checked} instruções e {len(one)} sequências ok")

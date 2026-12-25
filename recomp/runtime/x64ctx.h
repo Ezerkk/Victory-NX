@@ -61,7 +61,32 @@ struct X64Ctx {
     X64Fpu fpu;
     uint64_t host_fp;               /* the host's floating point mode, kept by x64_enter */
     uint32_t recent[16], recent_count; /* the last imports called (x64_call_import), to say where a program stopped */
+#ifdef X64_WATCH /* what each register would have in the CPU (recomp.py --watch) */
+    struct {
+        uint64_t rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15;
+        x64_half v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15;
+        x64_half h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15;
+    } truth;
+#endif
 };
+
+#ifdef X64_WATCH
+#define X64_TRUTH(name) (ctx->truth.name)
+#define X64_NOW(name) (void)(ctx->truth.name = name)
+#define X64_SAW(at, what, saving, name) do { if (__builtin_expect(name != ctx->truth.name, 0)) { \
+        static uint8_t told; \
+        if (!told) { told = 1; x64_watch(at, what, saving, #name, name, ctx->truth.name); } \
+        name = ctx->truth.name; } } while (0)
+#define X64_SAW_HALF(at, what, saving, name) do { const x64_half differs = name ^ ctx->truth.name; \
+        if (__builtin_expect((differs[0] | differs[1]) != 0, 0)) { \
+            static uint8_t told; \
+            if (!told) { told = 1; x64_watch(at, what, saving, #name, name[0], ctx->truth.name[0]); } \
+            name = ctx->truth.name; } } while (0)
+/* Says that what an instruction is about to read is not what it should be. Many differences are of no harm: registers with
+ * nothing in them, that are only saved, or read because another part of them is written. */
+void x64_watch(uint64_t at, const char *what, int saving, const char *name, uint64_t value, uint64_t truth);
+void x64_watch_arguments(const X64Ctx *ctx, uint32_t number, const char *name); /* the same for a function of the system */
+#endif
 
 /* Memory of the guest: any alignment, any type */
 typedef uint16_t __attribute__((may_alias, aligned(1))) x64_u16;

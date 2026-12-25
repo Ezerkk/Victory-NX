@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Translates an x86-64 program to C, to be compiled for the Switch.
 
-recomp.py INPUT.elf OUTPUT_FOLDER [--with MODULE.elf]... [--name NAME] [--split N]
+recomp.py INPUT.elf OUTPUT_FOLDER [--with MODULE.elf]... [--name NAME] [--split N] [--watch]
 recomp.py INPUT.elf --check [--with MODULE.elf]...
 
 Writes functions.h, functions_NN.c with up to N functions each, table.c (the functions by address), image.c (the X64Image:
 what depends on its address, imports and exports), image.inc (addresses by name) and image.bin (the bytes of the
 program). What comes out is derived from what went in: from a game, it cannot be published. With --check nothing is
 written: it only says what is in the program. --with links modules of the PS4 to a program of the PS4. --name goes
-before every name in C, to have more than one program together.
+before every name in C, to have more than one program together. --watch is only to look for a mistake of calls.py: the
+program says where a register is not what it would be in the CPU, and is much slower.
 """
 import argparse
 import collections
@@ -71,8 +72,9 @@ def write_image(folder, image, name, prefix, functions):
     (folder / "image.bin").write_bytes(image.data)
 
 
-def write(folder, image, split, name=None):
+def write(folder, image, split, name=None, watch=False):
     program = Program(image)
+    program.watch = watch
     name, prefix = name or "x64", f"{name}_" if name else ""
     program.translator.prefix = prefix
     header = f"{prefix}functions.h"
@@ -83,7 +85,7 @@ def write(folder, image, split, name=None):
     for old in folder.glob("functions_*.c"):
         old.unlink()
     heads = [program.prepare().head(program.calls.functions[a])[0] for a in starts]
-    (folder / header).write_text("".join(f"void {prefix}f_{a:x}(X64Ctx *ctx);\n" for a in everything) +
+    (folder / header).write_text("/* X64_WATCH */\n" * watch + "".join(f"void {prefix}f_{a:x}(X64Ctx *ctx);\n" for a in everything) +
                                  "".join(f"{head};\n" for head in heads if "_in(" in head), "utf-8")
     files, texts = 0, []
     for start in starts:
@@ -201,6 +203,7 @@ def main():
     parser.add_argument("--with", type=Path, action="append", default=[], dest="modules", metavar="MODULE", help="módulo do PS4")
     parser.add_argument("--name", help="nome do programa no código C")
     parser.add_argument("--split", type=int, default=300, help="funções por arquivo")
+    parser.add_argument("--watch", action="store_true", help="confere cada registrador enquanto o programa roda (só no PC, lento)")
     parser.add_argument("--check", action="store_true", help="só confere, sem gerar código")
     arguments = parser.parse_args()
     if arguments.check == (arguments.output is not None):
@@ -221,7 +224,7 @@ def main():
     if arguments.check:
         program = check(image)
     else:
-        program = write(arguments.output, image, arguments.split, arguments.name)
+        program = write(arguments.output, image, arguments.split, arguments.name, arguments.watch)
     instructions = sum(map(len, program.functions.values()))
     missing = program.translator.missing
     print(f"{len(program.functions)} funções, {instructions} instruções, {sum(missing.values())} sem tradução")

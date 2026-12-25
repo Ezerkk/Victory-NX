@@ -27,6 +27,7 @@ clang --target=x86_64-unknown-linux-gnu -march=btver2 -std=c23 -O2 -ffreestandin
     -fasynchronous-unwind-tables -ffp-contract=off -Wall -Wextra -Werror -c tests/recomp/programs.c -o "$out/guest.o"
 ld.lld -m elf_x86_64 -shared -z defs -Bsymbolic --eh-frame-hdr --hash-style=sysv -z norelro -o "$out/programs.so" "$out/guest.o"
 "$PY" recomp/recomp.py "$out/programs.so" "$out/programs"
+"$PY" recomp/recomp.py "$out/programs.so" "$out/watched" --watch > /dev/null & watched_ready=$!
 # The same functions with other names, to be compiled without the barriers
 rm -f "$out"/unordered_*
 for source in "$out"/programs/{functions_*.c,functions.h,table.c}; do
@@ -80,6 +81,12 @@ clang "${flags[@]}" -o "$out/test_recomp.exe" tests/recomp/test_recomp.c "${shar
 "./$out/test_recomp.exe"
 wait "${pids[0]}" || { cat "$out/test_fpu.txt"; exit 1; }
 cat "$out/test_fpu.txt"
+# The registers, compared with what the CPU would have at each instruction
+wait "$watched_ready"
+clang "${flags[@]/$out\/programs/$out/watched}" -w -DX64_WATCH -o "$out/test_watch.exe" tests/recomp/{test_watch,runner}.c "$out"/watched/{functions_*,table,image}.c \
+    recomp/runtime/*.c -lm -pthread
+"./$out/test_watch.exe" 2> "$out/watch.txt"
+if grep -vE ' v[0-9]+: | r[89]: |guardando|em 0x1234 ' "$out/watch.txt"; then echo "registradores que chegam errados"; exit 1; fi # what a function with "..." saves
 pids=()
 # On Windows the threads library goes inside: the first DLL on the PATH may be an older one
 static=(); [[ $OSTYPE == msys* || $OSTYPE == cygwin* ]] && static=(-static)

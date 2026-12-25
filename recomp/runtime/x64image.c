@@ -65,8 +65,17 @@ uint64_t x64_call(X64Ctx *ctx, uint64_t address, int count, const uint64_t *argu
     ctx->rsp = (rsp & ~15ull) - 8; /* aligned before the return address, which nothing uses */
     X64_M64(ctx->rsp) = 0;
     X64_ORDER_ALL();
+#ifdef X64_WATCH
+    const uint64_t before = ctx->truth.rsp;
+    ctx->truth.rdi = ctx->rdi; ctx->truth.rsi = ctx->rsi; ctx->truth.rdx = ctx->rdx;
+    ctx->truth.rcx = ctx->rcx; ctx->truth.r8 = ctx->r8; ctx->truth.r9 = ctx->r9;
+    ctx->truth.rsp = ctx->rsp;
+#endif
     x64_dispatch(ctx, address);
     ctx->rsp = rsp;
+#ifdef X64_WATCH
+    ctx->truth.rsp = before;
+#endif
     return ctx->rax;
 }
 
@@ -112,10 +121,18 @@ void x64_call_import(X64Ctx *ctx, const X64Image *image, uint32_t number) {
         return;
     }
     X64_ORDER_ALL();
+#ifdef X64_WATCH
+    x64_watch_arguments(ctx, number, import->name);
+#endif
     if (native->translated) native->translated(ctx);
     else x64_call_native(ctx, native->function);
     X64_ORDER_LOADS();
     ctx->rsp += 8;
+#ifdef X64_WATCH
+    ctx->truth.rsp += 8;
+    ctx->truth.rax = ctx->rax;
+    ctx->truth.v0 = ctx->vec[0].half[0].v;
+#endif
 }
 
 void x64_tls_get_addr(X64Ctx *ctx) {

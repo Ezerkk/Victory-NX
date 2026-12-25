@@ -135,6 +135,7 @@ class Program:
         self.loose = None    # {function: its loads that choose nothing}, when all the functions are known
         self.missing = []    # (function, address, instruction) without a translation
         self.calls = None    # calls.Calls, when all of them are ready to be written
+        self.watch = False   # recomp.py --watch
         self._starts = sorted(image.functions)
         self._ending = {}    # {address: whether a call there never returns}
         self.origin = {}     # how each one was found
@@ -274,7 +275,7 @@ class Program:
             plain, found = {}, {}
             for start in self.functions:
                 found[start], plain[start] = self._translate(start)
-            self.calls = calls.Calls(found, set(found) - self._addressed())
+            self.calls = calls.Calls(found, set(found) - self._addressed(), self.watch)
             self.calls.look(plain)
         return self.calls
 
