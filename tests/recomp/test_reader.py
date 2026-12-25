@@ -130,6 +130,13 @@ LATER = bytes.fromhex("4883ff03 7603 752b c3 488d0528000000 48630cb8 4801c1 ffe1
                       "b801000000c3 b802000000c3 b803000000c3 b804000000c3 9090 e810000000")
 program = functions.Program(functions.Image(LATER + struct.pack("<4i", *(i * 6 - 31 for i in range(4))) + b"\xc3", [(0, 73)], {0: 72, 72: 1}))
 assert program.translator.jump_tables == {23: [25, 31, 37, 43]} and program.functions[0][-1].ip == 51, program.functions
+# A case that ends with a jump to a method of an object, with the register of the switch: it is not one more switch
+METHOD = bytes.fromhex("83fe01 771f 488d051c000000 48630cb0 4801c1 ffe1"  # cmp esi, 1; ja; lea rax, [table]; ...; jmp rcx
+                       "488b0f 488b4940 ffe1 b801000000c3 c3 909090")  # mov rcx, [rdi]; mov rcx, [rcx+0x40]; jmp rcx; the other; the end
+program = functions.Program(functions.Image(METHOD + struct.pack("<2i", 21 - 40, 30 - 40), [(0, 48)], {0: 37}))
+assert program.translator.jump_tables == {19: [21, 30]}, program.translator.jump_tables
+text = program.translate(0)
+assert text.count("switch (") == text.count("salto fora da tabela") == 1 and text.count("x64_dispatch(ctx, target)") == 1, text
 CALLS = bytes.fromhex("e80b000000 b801000000c3 9090909090 ff2500000000") + bytes(8)  # call stub; mov eax, 1; ret; stub: jmp [place]
 for nid, last in (("Ou3iL1abvng", 0), ("AAAAAAAAAAA", 10)):
     image = functions.Image(CALLS + bytes(ps4.SLOT), [(0, 22)], {0: 16})

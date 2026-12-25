@@ -11,7 +11,7 @@ O que já foi reaproveitado:
 | `switch/demand_entry.S` | Adaptado de `switch/source/lazy_mem_entry.s` do OlympusPort, de KaueSantosOFC |
 | `switch/graphics.c` | Sequência de início do deko3d conforme o exemplo `deko_basic` do [switch-examples](https://github.com/switchbrew/switch-examples), de fincs e contribuidores do devkitPro |
 | `recomp/instructions.py`, `recomp/simd.py` | Adaptados de `recompiler.py` e `simd.py`, em `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
-| `recomp/ehframe.py`, `recomp/jumptables.py` | De `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
+| `recomp/ehframe.py`, `recomp/jumptables.py` | De `tools/x64recomp` do OlympusPort, de KaueSantosOFC. Mudado aqui: um salto pelo mesmo registrador, mas com outro valor, não é mais um `switch` |
 | `recomp/functions.py` | Adaptado de `scripts/add_missing_functions.py` e `scripts/add_cluster_auto.py` do OlympusPort, de KaueSantosOFC |
 | `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py`, `link_libc.py` e `link_modules.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
 | `recomp/runtime/` | `x64ctx.c`, `x64ctx.h` e `x64simd.h` adaptados do OlympusPort, de KaueSantosOFC |

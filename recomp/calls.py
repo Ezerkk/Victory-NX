@@ -46,6 +46,7 @@ PERHAPS = 64                                                     # shift, in wha
 ARGUMENTS = mask("rdi rsi rdx rcx r8 r9 rax v0 v1 v2 v3 v4 v5 v6 v7")  # RAX: how many are in vector registers
 WIDE_ARGUMENTS, WIDE_RESULT = mask("h0 h1 h2 h3 h4 h5 h6 h7"), BIT["h0"]   # the other half of __m256
 VECTORS = sum(BIT[name] for name in LOW + HIGH)
+PASSED_ON = mask("rdx v0 v1 h0")                                 # the results that are in registers of arguments
 IN_ORDER = "rsp rdi rsi rdx rcx r8 r9 rax r10 r11 rbx rbp r12 r13 r14 r15".split()  # which ones are arguments in C
 MOST, MOST_VECTORS = 7, 8                                       # that ARM passes in registers, besides the context
 CALL, TAIL, RETURN, TRAP, MODE, OVER = range(6)                 # what ends with a call, or leaves the function
@@ -92,7 +93,7 @@ def effects(text):
     if found:
         how, _, address, dispatch, trap, mode = found.groups()
         target = int(address, 16) if address else None
-        kind = OVER if how == "over" or dispatch and "switch (" in text else TRAP if trap else MODE if mode else \
+        kind = OVER if how == "over" else TRAP if trap else MODE if mode else \
             CALL if how == "save" else TAIL if address or dispatch else RETURN
         site, plain = (kind, target), text[:found.start()] + text[found.end():]
         if kind == MODE:  # its argument
@@ -162,6 +163,7 @@ class Function:
         self.sites = {k: site for k, text in enumerate(self.texts) if "@" in text and (site := effects(text)[3])}
         self.odd = False     # does it jump away with something on its stack?
         self.watch = False
+        self.called = False  # by another one, and not only by its address
 
     def targets(self, kind):
         return [target for how, target in self.sites.values() if how == kind]
@@ -486,6 +488,7 @@ class Calls:
             for kind, target in f.sites.values():
                 if target in functions:
                     self.callers.setdefault(target, set()).add(start)
+                    functions[target].called = True
 
     def spread(self, work, change):
         """Runs `change` (which says whether a function changed) until nothing changes: it goes to the ones that call it."""
@@ -503,8 +506,8 @@ class Calls:
         """(what a call or an exit reads, what is of no use before it because it writes that)"""
         kind, target = site
         f = self.functions.get(target)
-        if kind == CALL:  # what was perhaps an argument is not one after another call
-            return (f.needs & ~ALL_FLAGS, f.sure | ALL_FLAGS | LOST << PERHAPS) if f else \
+        if kind == CALL:  # what was perhaps an argument is not one after another call, unless that one may give it back: F(G(X))
+            return (f.needs & ~ALL_FLAGS, f.sure | ALL_FLAGS | (LOST & ~(PASSED_ON & ~f.sure)) << PERHAPS) if f else \
                 (self.unknown, LOST | ALL_FLAGS | LOST << PERHAPS)
         if kind == TAIL:
             return (f.needs | at_the_end & ~f.sure, 0) if f else (self.unknown | at_the_end & ~LOST, 0)
@@ -597,8 +600,8 @@ class Calls:
                 more = f.wanted
                 if site[0] == CALL:
                     more = 0
-                    for t in targets:
-                        more |= into[t]
+                    for t in targets:  # a result may go on to one that nobody knows without being named: F(G()), with a float
+                        more |= into[t] | into[t] >> PERHAPS & PASSED_ON
                 more &= target.may
                 if more & ~target.wanted:
                     target.wanted |= more
@@ -785,7 +788,7 @@ class Calls:
             inner = f"{g.name}{'_in' if g.arguments or g.result else ''}(ctx" + "".join(f", {n}" for n in g.arguments) + ");"
         back = {None: "return;", "rax": "return rax;", "v0": "return v0;"}[f.result]
         if kind == CALL:
-            put = held & (given(need) & ~(g.passed if g else 0) | later & may & ~lost & ~need)
+            put = held & (given(need) & ~(g.passed if g else 0) | (later | later >> PERHAPS & PASSED_ON) & may & ~lost & ~need)
             result = BIT[g.result] if g and g.result else 0
             took = later & may & ~result
             back = " rsp += 8;" if not g or not g.changed & RSP else ""  # its RET, which left RSP alone
@@ -799,6 +802,15 @@ class Calls:
             return save(held & RSP) + (inner + " " if inner else "") + {None: "return;", "rax": "return 0;", "v0": "return (x64_half){0};"}[f.result]
         if kind == RETURN:
             return save(leaving) + back
+        # Who called takes from the context what this one does not give back. The other one does give it back, and so it
+        # says nothing of it: what is there now is whatever it, or one that it called, left
+        again = f.changed & ~(g.changed if g else 0) if f.called else 0
+        if again:
+            put = save(again & ~RSP) + ("ctx->rsp = rsp + 8; " if again & RSP else "")
+            if g and g.result and g.result == f.result:
+                kind = {"rax": "uint64_t", "v0": "x64_half"}[g.result]
+                return save(leaving) + f"{{ const {kind} result = {inner} {put}return result; }}"
+            return save(leaving) + (f"{place(g.result)} = " if g and g.result else "") + f"{inner} {put}return;"
         if g and g.result and g.result == f.result:
             return save(leaving) + f"return {inner}"
         if g and g.result:  # this one has none

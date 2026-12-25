@@ -156,4 +156,19 @@ assert made["a"].changed & BIT["rbx"] and made["a"].out == 0 and made["b"].chang
 # A does not give RBX back, and what it leaves there has to pass by B, that writes over it on one path only
 text, made = program(a=["4889f3", call(0x1003, 0x2000), RET], b=["4885ff", "7403", RBX_ARGUMENT, RET])
 assert made["a"].changed & BIT["rbx"] and "ctx->rbx = rbx;" in text.translate(0x1000).split("f_2000_in(")[0], text.translate(0x1000)
+# A does not give RBX and RSP back, and who calls it takes them from the context: when it ends with a jump to one that does
+# give them back, which leaves the context as it likes, they have to go there after that one
+for jump, goes in ((["e9" + call(0x1008, 0x2000)[2:]], "f_2000"), (["ffe6"], "x64_dispatch")):  # known, and by its address (RSI)
+    jump = [*jump, "90" * (5 - len("".join(jump)) // 2)]
+    text, made = program("c", a=[RBX_ARGUMENT, "4885f6", "7405", *jump, "c20800"], b=[PUSH, "31db", "ff17", POP, RET],
+                         c=[PUSH, call(0x3001, 0x1000), RESULT, POP, RET])
+    assert made["a"].changed == names("rbx rsp") and made["b"].changed == 0, chosen(made["a"].changed)
+    after = text.translate(0x1000).split(f"{goes}")[1].split("return")[0]
+    assert "ctx->rbx = rbx;" in after and "ctx->rsp = rsp + 8;" in after, text.translate(0x1000)
+# What a call left may be the argument of one that is not known, and that nobody reads here: F(G()), with a float
+text, made = program(a=[PUSH, RBX_ARGUMENT, call(0x1004, 0x2000), "ff13", POP, RET], b=["c5fa58c0", RET])  # vaddss xmm0, xmm0, xmm0
+assert made["b"].wanted & BIT["v0"], text.translate(0x1000)
+# And that one may give back what it got: F(G(X)), where G on one path has nothing to do
+text, made = program(a=[PUSH, "c5fa58c0", RBX_ARGUMENT, call(0x1008, 0x2000), "ff13", POP, RET], b=["4885ff", "7404", "c5f96ec7", RET])  # vmovd xmm0, edi
+assert "ctx->vec[0].half[0].v = v0;" in text.translate(0x1000).split("f_2000")[0], text.translate(0x1000)
 print(f"entre funções: {checked} instruções e {len(one)} sequências ok")

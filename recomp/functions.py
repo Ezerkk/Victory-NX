@@ -253,6 +253,7 @@ class Program:
                 elif flow == FLOW.INDIRECT_BRANCH:
                     before = [found[k] for k in sorted(found) if k < ip]
                     table = jumptables.detect(data, before, ins, start, end)
+                    self.translator.jump_tables.pop(ip, None)
                     if table:
                         self.translator.jump_tables[ip] = table[0]
                         work += table[0]

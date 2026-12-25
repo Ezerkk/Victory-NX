@@ -646,6 +646,8 @@ def jmp(t, ins):
     if table:
         cases = " ".join(f"case {t.rva(a):#x}: goto L_{t.rva(a):x};" for a in sorted(set(table)) if a in t.inside)
         lines.append(f"switch (target - ctx->image_base) {{ {cases} }}")
+        if t.inside.issuperset(table):  # it has nowhere else to go: calls.py counts on that
+            return block(*lines, f'@over x64_trap(ctx, ctx->image_base + {t.rva(ins.ip):#x}ull, "salto fora da tabela");')
     return block(*lines, "@leave x64_dispatch(ctx, target); return;")
 
 

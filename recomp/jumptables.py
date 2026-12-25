@@ -12,14 +12,17 @@ Recognizes the PIC relative-offset pattern emitted by the PS4 toolchain:
 
 and returns the list of absolute targets (T + int32 entry).
 
-From tools/x64recomp/jumptables.py of OlympusPort, by KaueSantosOFC.
+From tools/x64recomp/jumptables.py of OlympusPort, by KaueSantosOFC. Changed here: a jump by the same register, but with
+another value in it, is not one more switch.
 """
 
 import struct
 
-from iced_x86 import Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register
+from iced_x86 import Decoder, DecoderOptions, FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register
 
 MAX_ENTRIES = 512
+FACTORY = InstructionInfoFactory()
+READS = {OpAccess.READ, OpAccess.COND_READ, OpAccess.NO_MEM_ACCESS, OpAccess.NONE}
 IMM_KINDS = {getattr(OpKind, k) for k in dir(OpKind) if k.startswith("IMMEDIATE")}
 
 
@@ -59,6 +62,8 @@ def detect(code, prev, jmp, func_lo=None, func_hi=None):
                 ins.op1_kind == OpKind.REGISTER and _full(ins.op0_register) == dst:
             add = ins
             break
+        if any(_full(used.register) == dst and used.access not in READS for used in FACTORY.info(ins).used_registers()):
+            return None  # what it jumps to comes from here: a method of an object, in a case of the switch before
         i -= 1
     if add is None:
         return None
