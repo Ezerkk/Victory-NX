@@ -364,13 +364,23 @@ Video::Once<DkGpuAddr> shared; // what this frame has in the ring already
 constexpr uint64_t CompareEvery = 64;
 std::unordered_map<uint64_t, uint64_t> seen;
 Video::Once<uint32_t> highest; // of the indices that this frame looked at already
+Video::Once<DkGpuAddr> untouched; // as `shared`, by the same key: nothing that was computed is in there
+Video::Once<uint32_t> pictures;   // the descriptors of the textures of this frame, by `look` of BindTextures. No surface is there
+/* The program's memory is taken as the same until this changes. What was looked at once is not looked at again */
+uint64_t look_again = 1;
+void Old() { // something may have been written there
+    shared.Forget();
+    highest.Forget();
+    untouched.Forget();
+    ++look_again;
+}
 
 void GiveBack(const Slot::Back& back);
 void Fresh() { // the commands of this frame, from nothing
     Slot& s = slots[slot];
     ring_used = 0;
-    shared.Forget();
-    highest.Forget();
+    Old();
+    pictures.Forget();
     commands_clear(cmd);
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
     Afresh();
@@ -511,6 +521,7 @@ DkGpuAddr PushShared(uint64_t address, uint32_t size) {
 /* ---- Descriptors ---- */
 uint32_t descriptor_count, sampler_count;
 std::unordered_map<uint64_t, uint32_t> samplers;
+struct { uint64_t key; uint32_t id; } last_samplers[64]; // a few of them, quicker to find
 uint32_t Describe(const DkImageView& view) {
     uint32_t id = descriptor_count;
     if (!free_descriptors.empty()) { id = free_descriptors.back(); free_descriptors.pop_back(); }
@@ -523,7 +534,12 @@ uint32_t Describe(const DkImageView& view) {
 uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
     auto& made = samplers;
     const uint64_t key = Mix(Mix(Mix(0, s.raw0), s.raw1), shadow);
-    if (const auto found = made.find(key); found != made.end()) return found->second;
+    auto& last = last_samplers[(key ^ key >> 32) % std::size(last_samplers)];
+    if (last.key == key && key) return last.id;
+    if (const auto found = made.find(key); found != made.end()) {
+        last = {key, found->second};
+        return found->second;
+    }
     if (sampler_count == Samplers) return 0;
     const auto wrap = [](AmdGpu::ClampMode m) {
         switch (m) {
@@ -726,6 +742,7 @@ struct Output {
     uint64_t used, batch; // the last frame, and between which waits it was computed
     uint64_t sum;         // of the program's memory then: if that changes, its processor wrote something else there
     uint32_t skew;        // a multiple of 16 there is one here
+    uint64_t looked = 0;  // when that was seen to be the same: look_again
     DkGpuAddr At() const { return dkMemBlockGetGpuAddr(place.chunk->block) + place.at + skew; }
 };
 Video::Outputs<Output> outputs;
@@ -736,6 +753,12 @@ void WaitComputed() { // and the draws that were reading
     ++batch;
 }
 uint64_t Beneath(uint64_t address, uint64_t size) { return Readable(address, size) ? Sample(address, size, Few) : 0; }
+bool StillThere(Output& o, uint64_t address) { // its place in the program's memory is as it was. A few words of each are slow to get
+    if (o.looked == look_again) return true;
+    if (Beneath(address, o.size) != o.sum) return false;
+    o.looked = look_again;
+    return true;
+}
 void Drop(std::map<uint64_t, Output>::iterator it) {
     slots[slot].dead.push_back(it->second.place);
     outputs.all.erase(it);
@@ -743,8 +766,10 @@ void Drop(std::map<uint64_t, Output>::iterator it) {
 /* A piece of the program's memory for the video card to read, with what was computed there */
 DkGpuAddr Newest(uint64_t address, uint32_t size) {
     if (outputs.all.empty()) return PushShared(address, size);
+    const uint64_t plain = Mix(Mix(0, address), size);
+    if (const DkGpuAddr* const found = untouched.Find(plain)) return *found;
     const auto good = [](auto it) {
-        if (Beneath(it->first, it->second.size) == it->second.sum) return true;
+        if (StillThere(it->second, it->first)) return true;
         ++stats.rewritten;
         Drop(it);
         return false;
@@ -758,7 +783,10 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
     }
     bool some = false, wait = false;
     outputs.Over(address, size, [&](auto it) { if (good(it)) some = true, wait |= it->second.batch == batch; });
-    if (!some) return PushShared(address, size);
+    if (!some) {
+        const DkGpuAddr at = PushShared(address, size);
+        return at ? untouched.Add(plain, at) : at;
+    }
     if (wait) WaitComputed();
     fed = true;
     const uint64_t key = Mix(Mix(Mix(1, address), size), batch);
@@ -777,7 +805,7 @@ DkGpuAddr Newest(uint64_t address, uint32_t size) {
 /* Where the video card writes instead of there. What it does not write stays as it was. */
 DkGpuAddr Computed(uint64_t address, uint32_t size) {
     auto it = outputs.With(address, size, 0);
-    if (it != outputs.all.end() && Beneath(it->first, it->second.size) != it->second.sum) { ++stats.rewritten; Drop(it); it = outputs.all.end(); }
+    if (it != outputs.all.end() && !StillThere(it->second, it->first)) { ++stats.rewritten; Drop(it); it = outputs.all.end(); }
     if (it != outputs.all.end()) {
         if (it->second.batch == batch) WaitComputed();
     } else {
@@ -785,7 +813,8 @@ DkGpuAddr Computed(uint64_t address, uint32_t size) {
         if (!place.chunk) return 0;
         const DkGpuAddr before = Readable(address, size) ? Newest(address, size) : 0;
         outputs.Over(address, size, Drop);
-        it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size), uint32_t(address % 16)}).first;
+        it = outputs.all.emplace(address, Output{size, place, frame, 0, Beneath(address, size), uint32_t(address % 16), look_again}).first;
+        untouched.Forget();
         if (before) {
             dkCmdBufCopyBuffer(cmd, before, it->second.At(), size);
             Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
@@ -856,6 +885,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     const bool was_depth = IsDepth(t.format), same = !depth || t.format == format || t.format == DkImageFormat_ZF32_X24S8; // a stencil that is not used does no harm
     if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape) return &t;
     if (t.place.chunk) Forget(t);
+    pictures.Forget(); // there may have been a texture in this place
     t.width = t.whole_width = width;
     t.height = t.whole_height = height;
     t.format = format;
@@ -1379,11 +1409,12 @@ void Recall(uint64_t key, std::vector<std::unique_ptr<Ready>>& same) {
         same.push_back(std::move(r));
     }
 }
-Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
+/* around: Around of the same registers, or what a computation has instead */
+Ready* ShaderFor(const uint32_t* raw, HwStage hw, uint64_t around) {
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto params = Params(regs, hw);
     const uint32_t* settings = raw + (hw == HwStage::Vertex ? 0x2c4a : hw == HwStage::Compute ? 0x2e12 : 0x2c0a);
-    const uint64_t key = Mix(Mix(Mix(Mix(hw == HwStage::Compute ? Hash(raw + 0x2e07, 12) : Around(raw), params.hash), settings[0]), settings[1]), uint64_t(hw));
+    const uint64_t key = Mix(Mix(Mix(Mix(around, params.hash), settings[0]), settings[1]), uint64_t(hw));
     const auto [place, unknown] = ready.try_emplace(key);
     auto& same = place->second;
     if (unknown && translations.Count(key)) {
@@ -1394,7 +1425,11 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw) {
         if (!(*r)->good && !(*r)->stage.info) return nullptr; // it will fail again
         Point(**r, regs, hw);
         if (Resources(**r) != (*r)->resources) continue;
-        if (!std::exchange((*r)->waiting, false)) return (*r)->good ? r->get() : nullptr;
+        if (!std::exchange((*r)->waiting, false)) {
+            Ready* const found = r->get();
+            std::iter_swap(same.begin(), r); // the next draw often wants the same one, and looks at them in order
+            return found->good ? found : nullptr;
+        }
         if (Take((*r)->name, (*r)->shader, r->get()) && (hw != HwStage::Compute || Take((*r)->near_name, (*r)->near))) {
             (*r)->good = true;
             ++stats.shaders;
@@ -1658,6 +1693,11 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             if (kind == Kind::Flat || kind == Kind::Shadow) view.layerCount = 1;
             if (kind == Kind::Cube) view.layerCount = 6;
         };
+        if (const uint32_t* const known = tracing ? nullptr : pictures.Find(look)) {
+            sampler = t.sampler >= 0 ? SamplerFor(info.samplers[size_t(t.sampler)].GetSharp(info), kind == Kind::Shadow) : 0;
+            if (t.unit < int(MostUnits)) dkCmdBufBindTexture(cmd, stage, uint32_t(t.unit), dkMakeTextureHandle(*known, sampler));
+            continue;
+        }
         auto found = targets.find(image.Address());
         bool bound = found != targets.end() && depth == &found->second; // this draw is made on it
         for (uint32_t c = 0; c < colors && found != targets.end(); ++c) bound |= color[c] == &found->second;
@@ -1702,6 +1742,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
                 made = Describe(view);
             }
             id = made;
+            if (id && found == targets.end()) pictures.Add(look, id);
             Trace(" | textura %ux%u, formato %u, linha %u, organização %u, tipo %u, %u níveis", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()),
                   image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
             const bool shine = after_surface && regular++ > 0 && kind == Kind::Flat && stage == DkStage_Fragment;
@@ -2072,8 +2113,9 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     default: ++stats.skipped; return;
     }
     if (!regs.vs_program.address) { ++stats.skipped; return; }
-    Ready* vertex = ShaderFor(raw, HwStage::Vertex);
-    Ready* pixel = regs.ps_program.address ? ShaderFor(raw, HwStage::Fragment) : nullptr;
+    const uint64_t around = Around(raw);
+    Ready* vertex = ShaderFor(raw, HwStage::Vertex, around);
+    Ready* pixel = regs.ps_program.address ? ShaderFor(raw, HwStage::Fragment, around) : nullptr;
     if (!vertex || (regs.ps_program.address && !pixel)) { ++stats.skipped; return; }
     /* Games leave the shader of the colors on when they only draw depth, as for shadows: without it the video card does not
      * work for nothing */
@@ -2216,7 +2258,7 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     if (setjmp(refused)) return;
     may_refuse = true;
     struct Done { ~Done() { may_refuse = false; } } done;
-    Ready* r = cs.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute) : nullptr;
+    Ready* r = cs.Address<const uint32_t*>() ? ShaderFor(raw, HwStage::Compute, Hash(raw + 0x2e07, 12)) : nullptr;
     if (!r) return;
     uint32_t groups[3] = {cs.dim_x, cs.dim_y, cs.dim_z};
     const uint32_t threads[3] = {cs.num_thread_x.full, cs.num_thread_y.full, cs.num_thread_z.full};
@@ -2369,7 +2411,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
 }
 extern "C" void video_changed(uint64_t address, uint64_t size) { changes.Tell(address, size); }
 /* Something was written in the program's memory in the middle of the frame: what is in the ring may be old */
-extern "C" void video_written(void) { shared.Forget(); highest.Forget(); }
+extern "C" void video_written(void) { Old(); }
 
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;
@@ -2465,6 +2507,7 @@ extern "C" void video_stop(void) {
     modules.Close();
     translations.Close();
     samplers.clear();
+    for (auto& last : last_samplers) last = {};
     serial = 1;
     waited = 0;
     free_descriptors.clear();

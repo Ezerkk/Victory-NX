@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
-#include "patience.h"
+#include <unistd.h>
 #include <sys/stat.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -660,7 +660,51 @@ static void measure_computing(int way) {
     measured_computing[way] = frames ? (double)(end.card[VIDEO_COMPUTE] - start.card[VIDEO_COMPUTE]) / 1e6 / (double)frames : 0;
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma, test_changed};
+/* What was seen to be there earlier in the same frame does not count after something is written, or drawn, in the place */
+static void test_same_frame(void) {
+    enum { PLACE = TEST_LARGE + 0x8000, TEXELS = 16 };
+    uint32_t *const table = (uint32_t *)(memory + 0x6100), before[2] = {table[0], table[4]};
+    const uint32_t there = (uint32_t)(uintptr_t)memory + TEST_FREE;
+    memset(memory + TEST_FREE, 0, 24 * 4);
+    corners(4, whole, green_color);
+    quiet = true;
+    video_dispatch(test_shader_dispatch(HALF, TEST_CORNERS, TEST_FREE, 24));
+    quiet = false;
+    table[0] = there, table[4] = there + 8;
+    begin(PLAIN, SECOND, STRIP);
+    r[0xa202] = 1 << 4;
+    draw(4); /* the computed ones: the left half */
+    memcpy(memory + TEST_FREE, memory + TEST_CORNERS, 24 * 4);
+    video_written();
+    begin(PLAIN, FIRST, STRIP);
+    draw(4); /* the ones of the program */
+    table[0] = before[0], table[4] = before[1];
+    look(FIRST);
+    EACH("gravado no mesmo quadro", green);
+
+    const uint64_t place = (uintptr_t)memory + PLACE;
+    const uint32_t words[5] = {(uint32_t)(place >> 8), (uint32_t)(place >> 40) | 10 << 20, (TEXELS - 1) | (TEXELS - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 8 << 20 | 9u << 28, (SIDE - 1) << 13};
+    for (int i = 0; i < SIDE * SIDE; ++i) memcpy(memory + PLACE + 4 * i, blue, 4);
+    for (int turn = 0; turn < 2; ++turn) { /* the texture; and then the surface that is drawn there */
+        if (turn) {
+            corners(4, whole, red_color);
+            video_written();
+            begin(PLAIN, 0, STRIP);
+            r[0xa318] = (uint32_t)(place >> 8);
+            draw(4);
+        }
+        begin(PICTURE, turn ? SECOND : THIRD, RECTANGLES);
+        memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+        r[TEST_PIXEL_DATA + 10] = 0;
+        picture_corners(SIDE / TEXELS, SIDE / TEXELS);
+        video_written();
+        draw(3);
+    }
+    look(SECOND);
+    EACH("textura que virou superfície", red);
+}
+
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma, test_changed, test_same_frame};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -770,9 +814,10 @@ static void *stop_it(void *unused) {
     return NULL;
 }
 int test_break(void) {
-    const unsigned patience = patience_start();
-    if (patience < 30) { /* it would be closed: this is known, and nothing else is learned */
-        test_note("pulado: o sistema só aceitou esperar %u s (%#x)", patience, patience_refused);
+    /* The system closes who made the video card stop, 7 to 9 seconds later. It can be asked to wait
+     * (appletSetDelayTimeToAbortOnGpuError), but in 22.5.0 it refuses more than 3 seconds. So this is only for who wants it */
+    if (access("sdmc:/switch/victory-nx/parar.txt", F_OK)) {
+        test_note("pulado, porque depois dele o console fecha o programa; roda se houver um arquivo parar.txt na pasta do programa");
         return 0;
     }
     const uint32_t *in;
@@ -793,9 +838,6 @@ int test_break(void) {
         check_failed("placa de vídeo", 0, problems, 0, 1);
     }
     CHECK(strstr(told[0], "0x1000"));
-    /* The system closes who made the video card stop, 7 to 9 seconds later, unless it was asked to wait: then the file
-     * would still say that this test is running */
-    svcSleepThread(20000000000ll);
-    test_note("parou e voltou %u vezes, e 20 s depois o sistema não fechou o programa; aceitou esperar %u s, e pode fechar depois disso; %s; %s", faults, patience, told[0], told[1]);
+    test_note("parou e voltou %u vezes; agora o console vai fechar o programa; %s; %s", faults, told[0], told[1]);
     return 0;
 }

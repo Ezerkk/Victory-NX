@@ -36,8 +36,8 @@ for t in event_flag offline imports; do
 done
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/page.exe tests/test_page.c switch/page.c
 PATH=$cc_path timeout 60 ./out/tests/page.exe
-PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/patience.exe tests/test_patience.c
-PATH=$cc_path timeout 60 ./out/tests/patience.exe
+PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/pages.exe tests/test_pages.c
+PATH=$cc_path timeout 60 ./out/tests/pages.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/memory.exe tests/test_memory.c
 PATH=$cc_path timeout 60 ./out/tests/memory.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/demand.exe tests/test_demand.c switch/demand.c -pthread

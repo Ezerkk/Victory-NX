@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <switch.h>
-#include "../../switch/patience.h"
 #include <sys/iosupport.h>
 #include <sys/stat.h>
 
@@ -190,10 +189,6 @@ int main(void) {
 
     const uint16_t *font = consoleGetDefault()->font.gfx;
     printf("versão: %s\n", VERSION);
-    /* When the video card stops, the system closes the program some seconds later, though video/ started it again */
-    const unsigned patience = patience_start();
-    if (patience) printf("placa de vídeo: se ela parar, o sistema aceitou esperar %u s para fechar o programa (mais que isso: %#x)\n", patience, patience_refused);
-    else printf("placa de vídeo: se ela parar, o sistema fecha o programa em alguns segundos; não aceitou esperar (%#x)\n", patience_refused);
     Framebuffer screen;
     open_screen(&screen);
     exception_handler = catch_crash;

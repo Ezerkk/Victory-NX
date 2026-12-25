@@ -4,6 +4,7 @@
  * it: mapping again, or twice, gives the same memory, as there. The rules and the errors follow runtime_memory.c of PS4
  * Core, by HayatoG, which needs a system that can map the same memory in many places. */
 #include "boot.h"
+#include "pages.h"
 #include "runtime.h"
 #include <inttypes.h>
 #include <pthread.h>
@@ -26,12 +27,10 @@ static Range direct = {"direta", DIRECT_SIZE, 0, 0, NULL, direct_used};
 static Range flexible = {"flexível", FLEXIBLE_SIZE, 0, 0, NULL, flexible_used};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
-static bool is_used(const Range *r, uint64_t page) { return r->used[page / 64] >> page % 64 & 1; }
+static bool is_used(const Range *r, uint64_t page) { return pages_are(r->used, page, page + 1, true); }
 static void mark(Range *r, uint64_t start, uint64_t size, bool used) {
     for (uint64_t page = start / PAGE; page < (start + size) / PAGE; ++page) {
-        const uint64_t bit = UINT64_C(1) << page % 64;
-        if (is_used(r, page) == used) continue;
-        r->used[page / 64] ^= bit;
+        if (!pages_set(r->used, page, used)) continue;
         if (used) r->taken += PAGE;
         else r->taken -= PAGE;
     }
@@ -40,14 +39,12 @@ static void mark(Range *r, uint64_t start, uint64_t size, bool used) {
 /* All the pages are in this state */
 static bool all(const Range *r, uint64_t start, uint64_t size, bool used) {
     if (start > r->size || size > r->size - start) return false;
-    for (uint64_t page = start / PAGE; page < (start + size) / PAGE; ++page)
-        if (is_used(r, page) != used) return false;
-    return true;
+    return pages_are(r->used, start / PAGE, (start + size) / PAGE, used);
 }
 static bool ready(Range *r) {
     if (r->base) return true;
     uint8_t *base = host_reserve(r->size + ALIGNED_TO);
-    if (base) r->base = (uint8_t *)(((uintptr_t)base + ALIGNED_TO - 1) & ~(uintptr_t)(ALIGNED_TO - 1));
+    if (base) __atomic_store_n(&r->base, (uint8_t *)(((uintptr_t)base + ALIGNED_TO - 1) & ~(uintptr_t)(ALIGNED_TO - 1)), __ATOMIC_RELEASE);
     return base != NULL;
 }
 /* The first place with `size` free bytes in [low, high), or UINT64_MAX */
@@ -155,13 +152,12 @@ static ABI int32_t posix_sync(void *address, uint64_t size, int flags) { (void)a
 bool guest_memory_has(const void *start, size_t size) {
     const Range *const ranges[] = {&direct, &flexible};
     bool result = false;
-    pthread_mutex_lock(&lock);
-    for (int i = 0; i < 2 && !result; ++i) {
-        const uint64_t from = (uintptr_t)start - (uintptr_t)ranges[i]->base, first = from & ~(PAGE - 1);
-        if (!ranges[i]->base || from >= ranges[i]->size || size > ranges[i]->size - from) continue;
+    for (int i = 0; i < 2 && !result; ++i) { /* without the lock: the answer could already be old when it comes, with it too */
+        const uint8_t *const base = __atomic_load_n(&ranges[i]->base, __ATOMIC_ACQUIRE);
+        const uint64_t from = (uintptr_t)start - (uintptr_t)base, first = from & ~(PAGE - 1);
+        if (!base || from >= ranges[i]->size || size > ranges[i]->size - from) continue;
         result = all(ranges[i], first, (from + size - first + PAGE - 1) & ~(PAGE - 1), true);
     }
-    pthread_mutex_unlock(&lock);
     return result;
 }
 bool guest_memory_cached(const void *at) {

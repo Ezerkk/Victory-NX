@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Where the processor's time goes while a program runs. 200 times a second the busiest threads stop for an instant, and
- * where each one was is counted: the function, if it is of the translated program, or 16 bytes of the code around it. It
- * also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
+ * where each one was is counted, for each thread: the function, if it is of the translated program, and 16 bytes of the
+ * code around it. It also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
  * same time as another one. Only numbers leave from here.
 
  * It also puts the busy threads of the program ahead of the ones that are not (host_thread, in host.c). */
@@ -12,7 +12,7 @@
 #include <switch.h>
 
 enum { THREADS = 128, CHOSEN = 4, KINDS = 4, PLACES = 1 << 15, WRITTEN = 400 };
-#define OWN 0x80000000u
+enum { FUNCTION = 1, OWN, INSIDE }; /* INSIDE: 16 bytes of a function of the program, which is also counted as one */
 typedef struct {
     Handle handle;
     char name[32];
@@ -20,7 +20,8 @@ typedef struct {
     s32 usual; /* its priority from host_thread */
     uint32_t seen, waiting, translated, barriers[KINDS]; /* by kind: a load that the rest waits for, and DMB of loads, of stores and of all */
 } Watched;
-typedef struct { uint32_t key, count, barriers; } Place; /* key: OWN and the offset / 16, or 1 + the number of the function */
+typedef struct { uint64_t key; uint32_t count, barriers; } Place; /* key: one of those, the thread, and the offset or the number of the function */
+#define KEY(kind, thread, value) ((uint64_t)(kind) << 40 | (uint64_t)(thread) << 32 | (uint32_t)(value))
 extern char _start[];
 static Mutex lock; /* who has it stops nobody */
 static Watched threads[THREADS];
@@ -49,8 +50,8 @@ void profile_thread(uint32_t handle, const char *name) {
     mutexUnlock(&lock);
 }
 
-static void add(Place *table, uint32_t key, uint32_t count, uint32_t barriers) {
-    uint32_t at = key * 2654435761u >> 17;
+static void add(Place *table, uint64_t key, uint32_t count, uint32_t barriers) {
+    uint32_t at = (uint32_t)(key * UINT64_C(0x9e3779b97f4a7c15) >> 49);
     for (int i = 0; i < 64; ++i, at = (at + 1) % PLACES) {
         if (table[at].key && table[at].key != key) continue;
         table[at].key = key;
@@ -78,10 +79,12 @@ static bool note(Watched *w, u64 pc) { /* with the lock. True: it was working */
         const size_t middle = (low + high) / 2;
         if ((uintptr_t)functions[middle].run <= pc) low = middle + 1; else high = middle;
     }
+    const uint32_t around = (uint32_t)(pc - (uintptr_t)_start) & ~15u;
     if (low && low < function_count) {
         ++w->translated;
-        add(places, (uint32_t)low, 1, barrier);
-    } else add(places, OWN | (uint32_t)((pc - (uintptr_t)_start) >> 4), 1, barrier);
+        add(places, KEY(FUNCTION, w - threads, low - 1), 1, barrier);
+        add(places, KEY(INSIDE, w - threads, around), 1, barrier);
+    } else add(places, KEY(OWN, w - threads, around), 1, barrier);
     return true;
 }
 static void choose(void) { /* with the lock: the ones that worked most since the last time */
@@ -160,16 +163,22 @@ static void save(const char *name) {
     qsort(order, PLACES, sizeof *order, by_count);
     unsigned long long all = 0, barriers = 0, translated = 0;
     for (int i = 0; i < PLACES; ++i) {
+        if (order[i].key >> 40 == INSIDE) continue; /* it is in its function */
         all += order[i].count, barriers += order[i].barriers;
-        if (!(order[i].key & OWN)) translated += order[i].count;
+        if (order[i].key >> 40 == FUNCTION) translated += order[i].count;
     }
     FILE *file = fopen(name, "w");
     if (!file) return;
     fprintf(file, "%llu amostras, %llu no programa traduzido, %llu em barreiras, %u sem lugar\n", all, translated, barriers, lost);
-    for (int i = 0; i < WRITTEN && order[i].count; ++i) {
+    int left[] = {WRITTEN, WRITTEN};
+    for (int i = 0; i < PLACES && order[i].count; ++i) {
         const Place *p = &order[i];
-        if (p->key & OWN) fprintf(file, "nosso %#x %u %u\n", (p->key & ~OWN) << 4, p->count, p->barriers);
-        else fprintf(file, "traduzido %#llx %u %u\n", (unsigned long long)functions[p->key - 1].rva, p->count, p->barriers);
+        const int kind = (int)(p->key >> 40);
+        const uint32_t value = (uint32_t)p->key;
+        if (!left[kind == INSIDE]) continue;
+        --left[kind == INSIDE];
+        fprintf(file, "%s %#llx %u %u %s\n", kind == FUNCTION ? "traduzido" : kind == OWN ? "nosso" : "dentro",
+                kind == FUNCTION ? (unsigned long long)functions[value].rva : value, p->count, p->barriers, threads[p->key >> 32 & 0xff].name);
     }
     fclose(file);
 }
@@ -235,7 +244,7 @@ void profile_report(uint64_t frames, const char *file) {
             if (both[i][k] * turn >= 1) printf(" %s e %s %.1f;", copy[i].name, copy[k].name, both[i][k] * turn);
     printf("\n");
     const double rate = (double)new_frames * 1e9 / (double)armTicksToNs(passed);
-    if (rate < 4 || rate > 24) return;
+    if (rate < 4 || rate > 29) return; /* what is good already does not count */
     for (int i = 0; i < PLACES; ++i) if (now_places[i].key) add(heavy, now_places[i].key, now_places[i].count, now_places[i].barriers);
     save(file);
 }
