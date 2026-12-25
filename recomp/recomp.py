@@ -82,14 +82,17 @@ def write(folder, image, split, name=None):
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("functions_*.c"):
         old.unlink()
-    (folder / header).write_text("".join(f"void {prefix}f_{a:x}(X64Ctx *ctx);\n" for a in everything), "utf-8")
+    heads = [program.prepare().head(program.calls.functions[a])[0] for a in starts]
+    (folder / header).write_text("".join(f"void {prefix}f_{a:x}(X64Ctx *ctx);\n" for a in everything) +
+                                 "".join(f"{head};\n" for head in heads if "_in(" in head), "utf-8")
     files, texts = 0, []
     for start in starts:
         texts.append(program.translate(start))
         if len(texts) == split or sum(map(len, texts)) > MOST_TEXT or start == starts[-1]:
             (folder / f"functions_{files:03}.c").write_text(include + "\n\n".join(texts) + "\n", "utf-8")
             files, texts = files + 1, []
-    rows = [f"{{{a:#x}, {prefix}f_{a:x}}}" for a in everything]
+    direct = {f"{prefix}f_{a:x}" for a, head in zip(starts, heads) if "_in(" in head}
+    rows = [f"{{{a:#x}, {name}, {'(const void *)' + name + '_in' if name in direct else name}}}" for a in everything for name in [f"{prefix}f_{a:x}"]]
     (folder / "table.c").write_text(include + array("X64Function", f"{name}_functions", rows, static=False) +
                                     f"const size_t {name}_function_count = {len(everything)};\n", "utf-8")
     write_image(folder, image, name, prefix, program.functions)
@@ -116,6 +119,7 @@ def check(image):
         used.access not in order.NOT_AN_ACCESS for used in order.FACTORY.info(ins).used_memory()))
     print(f"instruções com memória: {accesses}; barreiras e " + ", ".join(
         f"{name}: {count}" for name, count in sorted(program.barriers.items(), key=lambda item: item[0].islower())))
+    print(program.prepare().summary())
     if image.ps4:
         report(image, program)
     for kind, count in sorted(jumps.items()):

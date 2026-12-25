@@ -278,8 +278,9 @@ def case(raw, factory, empty=None):
     return row, body
 
 
-def main():
-    rng, factory, rows, functions, seen = random.Random(1), InstructionInfoFactory(), [], [], set()
+def every(use):
+    """Calls use(bytes, row, translation) with each case, and says how many forms they are."""
+    rng, factory, seen = random.Random(1), InstructionInfoFactory(), set()
     codes = 0
 
     def add(raw, empty=None):
@@ -287,9 +288,7 @@ def main():
         seen.add(raw)
         if made is None:
             return False
-        n = len(rows)
-        rows.append(made[0].replace("{}", f"t{n}"))
-        functions.append(registers.function(f"t{n}", [made[1], ["@leave return;"]], [[1], []], {}) + "\n")
+        use(raw, *made)
         return True
 
     for code, name in integer.CODE.items():
@@ -329,6 +328,18 @@ def main():
         codes += name != last
         last = name
     assert not UNTRANSLATED, f"sem tradução: {sorted(UNTRANSLATED)}"
+    return codes
+
+
+def main():
+    rows, functions = [], []
+
+    def use(_, row, body):
+        n = len(rows)
+        rows.append(row.replace("{}", f"t{n}"))
+        functions.append(registers.function(f"t{n}", [body, ["@leave return;"]], [[1], []], {}) + "\n")
+
+    codes = every(use)
     folder, start = Path(sys.argv[1]), '/* Written by tests/recomp/forms.py */\n#include "runner.h"\n'
     for old in folder.glob("cases*.c"):
         old.unlink()

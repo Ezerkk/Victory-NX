@@ -81,7 +81,7 @@ bash tests/recomp/build.sh
 
 `recomp/compile.sh PASTA NOME` compila para o Switch o que o tradutor escreveu e diz o que ainda falta para ligar. Rodar de novo só compila o que mudou. Com `LDAR=1`, também em `boot/build.sh`, as leituras não são encadeadas: fica mais lento e serve para comparar.
 
-Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando chama outra função ou termina ([recomp/registers.py](recomp/registers.py)).
+Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando outra função vai olhar para eles ([recomp/registers.py](recomp/registers.py)). De uma função traduzida para outra, os registradores passam como argumentos e resultado de C; o tradutor olha o programa inteiro para saber o que cada uma lê, muda e devolve como estava, e deixa de guardar o que ninguém lê ([recomp/calls.py](recomp/calls.py)).
 
 O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console. Quando dá, uma leitura não usa barreira nenhuma: o endereço dos acessos seguintes passa a depender dela, o que o ARM respeita e custa menos. E uma leitura cujo valor nunca decide nada (um desvio, uma chamada, uma repetição) não pode ser o aviso de outra thread, então só as gravações esperam por ela ([recomp/decide.py](recomp/decide.py)). Isso supõe um programa sem corridas de dados.
 

@@ -487,3 +487,107 @@ PROGRAM null_addresses(u64 *out, u64 seed) {
     for (int i = 0; i < 64; ++i) sum += out[i] = null_paths(next(&seed) | 8);
     return sum;
 }
+
+/* What goes from one function to another, for calls.py: results in two registers and halves of YMM, floats of a variable
+ * number, values kept during calls of every kind, a stack that grows */
+typedef struct { u64 a, b; } Pair; typedef struct { double a, b; } Reals; typedef struct { double a; u64 b; } Mixed;
+KEEP Pair pair_of(u64 a, u64 b) { return (Pair){a * 3 + b, a ^ b >> 7}; }
+KEEP Reals reals_of(double a, double b) { return (Reals){a + b, a * .5 - b}; }
+KEEP Mixed mixed_of(u64 a, double b) { return (Mixed){b + (double)(a & 1023), a * 7}; }
+KEEP f8 wide_of(f8 a, f8 b, float c) { return a * b + c; }
+KEEP double sum_of(int count, ...) {
+    __builtin_va_list list; double sum = 0;
+    __builtin_va_start(list, count);
+    for (int i = 0; i < count; ++i) sum += i & 1 ? (double)__builtin_va_arg(list, u64) : __builtin_va_arg(list, double);
+    __builtin_va_end(list);
+    return sum;
+}
+KEEP u64 busy(u64 a, u64 b, u64 c, u64 (*call)(u64, u64)) { /* more to keep than registers for it, during each call */
+    u64 d = a ^ c, e = b + c, f = a * 5, g = b >> 3, h = c << 2, i = a - b, sum = 0;
+    for (int k = 0; k < 3; ++k) {
+        sum += call(a, b) ^ c; d += call(d, e) + f; e ^= call(f, g) - h;
+        f += call(h, i) * 3; g -= d; h ^= e + f; i += pair_of(g, h).b;
+    }
+    return sum + a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19 + i * 23;
+}
+KEEP u64 plain_call(u64 a, u64 b) { return a * 31 + b; }
+KEEP u64 deep_call(u64 a, u64 b) { return a & 3 ? busy(a >> 2, b, a & 3, plain_call) : b; }
+KEEP u64 early(u64 a, u64 *out) { /* most of the times it leaves before it saves anything */
+    if (a & 7) return a >> 3;
+    const u64 b = plain_call(a, 5), c = plain_call(b, a), d = plain_call(c, b);
+    return *out = a + b + c + d;
+}
+KEEP u64 on_stack(u64 count, u64 seed) {
+    u64 *const values = __builtin_alloca((count + 1) * 8), sum = 0;
+    for (u64 i = 0; i <= count; ++i) values[i] = next(&seed);
+    for (u64 i = 0; i <= count; ++i) sum = plain_call(sum, values[i]);
+    return sum;
+}
+KEEP u64 seven(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 (*call)(u64, u64)) { return call(a + c * 3 + e * 5, b + d * 7 + f + g); }
+PROGRAM conventions(u64 *out, u64 seed) {
+    static u64 (*const calls[])(u64, u64) = {plain_call, deep_call, on_stack};
+    static f8 (*volatile const wide)(f8, f8, float) = wide_of;
+    u64 sum = 0;
+    f8 lanes = {1, 2, 3, 4, 5, 6, 7, 8};
+    for (int i = 0; i < 40; ++i) {
+        const u64 a = next(&seed), b = next(&seed), c = next(&seed);
+        const double x = (double)(s64)a * 0x1p-50, y = (double)(b & 0xffff);
+        const Pair pair = pair_of(a, b); const Reals reals = reals_of(x, y); const Mixed mixed = mixed_of(c, x);
+        lanes = wide_of(lanes, (f8){.5f, .25f, .5f, -.5f, .125f, .5f, -.25f, .5f}, (float)(a & 255));
+        lanes = wide(lanes, (f8){-.5f, .5f, .25f, .5f, .5f, -.125f, .5f, .25f}, (float)(b & 255));
+        *(Pair *)(out + i * 8) = pair; *(Reals *)(out + i * 8 + 2) = reals; *(Mixed *)(out + i * 8 + 4) = mixed;
+        *(double *)(out + i * 8 + 6) = sum_of(6, x, c & 0xffff, y, b & 0xff, reals.a, a & 0xf);
+        out[i * 8 + 7] = busy(a, b, c, calls[i & 1]) + seven(a, b, c, a, b, c, 9, calls[(i & 1) * 2] == on_stack ? plain_call : calls[1]);
+        sum += early(a, out + 400) ^ on_stack(c & 31, b) ^ deep_call(b, c);
+    }
+    *(f8 *)(out + 408) = lanes;
+    return sum;
+}
+
+/* The same, where only assembly goes: registers saved in many ways, some of them not given back, some looked at in the
+ * stack or used after they are back */
+__asm__(
+    "function keep_moves\n sub $40, %rsp\n mov %rbx, 8(%rsp)\n mov %r12, 16(%rsp)\n mov %r15, 24(%rsp)\n mov %rdi, %rbx\n mov %rsi, %r12\n"
+    " lea (%rdi, %rsi), %r15\n mov %r15, %rdi\n call keep_frame\n add %rbx, %rax\n xor %r12, %rax\n add %r15, %rax\n mov 8(%rsp), %rbx\n"
+    " mov 16(%rsp), %r12\n mov 24(%rsp), %r15\n add $40, %rsp\n ret\nend keep_moves\n"
+    "function keep_frame\n push %rbp\n mov %rsp, %rbp\n push %rbx\n push %r14\n and $-32, %rsp\n sub $64, %rsp\n mov %rdi, 8(%rsp)\n mov %rsi, %rbx\n"
+    " mov %rdi, %r14\n imul $7, %rbx, %rbx\n mov 8(%rsp), %rax\n add %rbx, %rax\n sub %r14, %rax\n lea -16(%rbp), %rsp\n pop %r14\n pop %rbx\n leave\n ret\nend keep_frame\n"
+    /* RBX leaves with another value, and R12 as an argument */
+    "function lose_one\n lea 3(%rbx, %r12), %rbx\n mov %rbx, %rax\n ret\nend lose_one\n"
+    "function lose_through\n push %r13\n mov %rdi, %r13\n call lose_one\n add %r13, %rax\n pop %r13\n ret\nend lose_through\n"
+    "function around_losses\n push %rbx\n push %r12\n push %rax\n mov %rdi, %rbx\n mov %rsi, %r12\n call lose_through\n mov %rax, %rdi\n mov %rbx, %rsi\n"
+    " call lose_through\n add %rbx, %rax\n add %rsi, %rax\n pop %rcx\n pop %r12\n pop %rbx\n ret\nend around_losses\n"
+    /* What is saved is also read and changed where it is, and RBX is used once more after it is back */
+    "function look_at_saved\n push %rbx\n push %r14\n lea 1(%rdi), %r14\n mov 8(%rsp), %rax\n add %r14, %rax\n addq $2, (%rsp)\n mov %rsi, %rbx\n"
+    " xor %rbx, %rax\n subq $2, (%rsp)\n pop %r14\n pop %rbx\n add %rbx, %rax\n ret\nend look_at_saved\n"
+    "function around_saved\n push %rbx\n mov %rdi, %rbx\n shr $5, %rbx\n call look_at_saved\n sub %rbx, %rax\n pop %rbx\n ret\nend around_saved\n"
+    /* Saved on one path only; and each one back in the place of the other, twice */
+    "function one_path\n mov %rdi, %rax\n test $1, %dil\n jz 1f\n push %r13\n lea 9(%rsi), %r13\n mov %r13, %rdi\n mov %r13, %rsi\n call swap_twice\n add %r13, %rax\n pop %r13\n"
+    "1: ret\nend one_path\n"
+    "function swap_saved\n push %rbx\n push %rbp\n pop %rbx\n pop %rbp\n ret\nend swap_saved\n"
+    "function swap_twice\n push %rbx\n push %rbp\n lea 2(%rdi), %rbx\n lea 7(%rsi, %rsi), %rbp\n call swap_saved\n lea (%rbx, %rbp, 2), %rax\n call swap_saved\n"
+    " lea (%rax, %rbx), %rax\n pop %rbp\n pop %rbx\n ret\nend swap_twice\n"
+    /* A jump to another function, after giving back what it saved; the other one saves the same */
+    "function then_jump\n push %rbx\n push %r12\n sub $8, %rsp\n mov %rsi, %rbx\n lea (%rdi, %rdi, 4), %r12\n mov %r12, %rdi\n call one_path\n lea (%rax, %rbx), %rdi\n mov %r12, %rsi\n"
+    " add $8, %rsp\n pop %r12\n pop %rbx\n jmp keep_moves\nend then_jump\n"
+    /* A part of a function that the compiler put away from it, with the stack as it was */
+    "function hot_part\n push %rbx\n push %r12\n mov %rdi, %rbx\n mov %rsi, %r12\n call lose_one\n test $4, %r12b\n jz cold_part\n lea (%rbx, %r12, 2), %rax\n"
+    "2: pop %r12\n pop %rbx\n ret\nend hot_part\n"
+    "function cold_part\n lea (%r12, %rax, 4), %rax\n pop %r12\n pop %rbx\n ret\nend cold_part\n"
+    /* RAX changed on one path only: on the other it is what who calls had there */
+    "function perhaps_result\n test $2, %dil\n jz 1f\n lea 11(%rdi), %rax\n1: ret\nend perhaps_result\n"
+    "function around_perhaps\n lea (%rdi, %rsi, 8), %rax\n call perhaps_result\n add $1, %rax\n ret\nend around_perhaps\n");
+u64 keep_moves(u64 a, u64 b), around_losses(u64 a, u64 b), around_saved(u64 a, u64 b), one_path(u64 a, u64 b), then_jump(u64 a, u64 b), around_perhaps(u64 a, u64 b), hot_part(u64 a, u64 b);
+PROGRAM kept_registers(u64 *out, u64 seed) {
+    static u64 (*volatile const calls[])(u64, u64) = {keep_moves, around_losses, around_saved, one_path, then_jump, around_perhaps, hot_part};
+    u64 sum = 0;
+    for (int i = 0; i < 64; ++i) {
+        const u64 a = next(&seed), b = next(&seed), c = next(&seed);
+        u64 *const row = out + i * 7;
+        row[0] = keep_moves(a, b); row[1] = around_losses(b, c); row[2] = around_saved(c, a); row[3] = one_path(a, c);
+        row[4] = then_jump(b, a); row[5] = around_perhaps(c, b); row[6] = hot_part(b, c);
+        for (int k = 0; k < 7; ++k) sum = (sum ^ calls[k](a + b, c)) * 3 + row[k];
+        sum += a ^ b ^ c;
+    }
+    return sum;
+}

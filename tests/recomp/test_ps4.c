@@ -100,8 +100,7 @@ static uint64_t call(X64Ctx *ctx, uint64_t rva, uint64_t first, uint64_t second)
     test_on_crash = NULL;
     running = NULL;
     if (trap_message) ctx->rsp = before.rsp;
-    else if (ctx->rsp != before.rsp || ctx->rbx != before.rbx || ctx->rbp != before.rbp || ctx->r12 != before.r12 ||
-             ctx->r13 != before.r13 || ctx->r14 != before.r14 || ctx->r15 != before.r15) trap_message = "registradores trocados";
+    else if (ctx->rsp != before.rsp) trap_message = "pilha trocada";
     return result;
 }
 

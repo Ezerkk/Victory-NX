@@ -341,6 +341,8 @@ def arithmetic(t, ins):
                 M.XOR: "^", M.NEG: "-", M.NOT: "^"}[m]
     b = "1" if m in (M.INC, M.DEC) else "(uint64_t)-1" if m == M.NOT else t.get(ins, 0 if m == M.NEG else 1, w)
     a = "0" if m == M.NEG else t.get(ins, 0)
+    if m in (M.XOR, M.SUB) and ins.op0_kind == ins.op1_kind == OpKind.REGISTER and ins.op0_register == ins.op1_register:
+        a = b = "0"  # the usual way of writing a 0: it does not depend on what was there (calls.py)
     locked = ins.has_lock_prefix
     if locked:  # the other cores may write the same address: one indivisible operation, and a barrier like on x86
         name = {"+": "add", "-": "sub", "&": "and", "|": "or", "^": "xor"}[operator]

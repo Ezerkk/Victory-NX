@@ -21,6 +21,9 @@ IMMEDIATES = {getattr(OpKind, k) for k in dir(OpKind) if k.startswith("IMMEDIATE
 BITS = {f"{kind}{bits}": bits for kind in "su" for bits in (8, 16, 32, 64)} | {"f32": 32, "f64": 64}
 
 
+ZEROS = {"PXOR", "XORPS", "XORPD", "PSUBB", "PSUBW", "PSUBD", "PSUBQ"}  # of a register with itself
+
+
 class Op:
     def __init__(self, t, ins):
         self.t, self.ins = t, ins
@@ -33,6 +36,8 @@ class Op:
         self.memory_size = MemorySizeExt.size(ins.memory_size) if any(self.is_memory(i) for i in self.ops) else 0
         wide = any(not self.is_memory(i) and ins.op_register(i) in YMM for i in self.ops) or self.memory_size == 32
         self.width = 256 if wide else 128
+        sources = [self.index(i) for i in self.ops[1 if self.vex else 0:]]
+        self.zero = self.name in ZEROS and None not in sources and len(set(sources)) == 1  # it does not depend on what was there
 
     def is_memory(self, i):
         return self.ins.op_kind(i) == OpKind.MEMORY
@@ -48,6 +53,8 @@ class Op:
         if self.is_memory(i):
             return f"{'xv' if self.width == 256 else 'xh'}_load({self.t.address(self.ins)}, {size or self.memory_size or self.width // 8})"
         n = self.index(i)
+        if self.zero:
+            return "xv((x64_half){0}, (x64_half){0})" if self.width == 256 else "xh((x64_half){0})"
         return f"xv(v{n}, h{n})" if self.width == 256 else f"xh(v{n})"
 
     @property

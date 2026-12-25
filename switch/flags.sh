@@ -8,4 +8,4 @@ flags=(-std=gnu11 -O2 -g -Wall -Wextra -Werror -ffunction-sections "${arch[@]}" 
 # an address: without the two last ones a path that writes to 0 becomes a BRK, and one that reads near it is refused.
 translated=(-fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Irecomp/runtime
             -fno-delete-null-pointer-checks --param=min-pagesize=0)
-generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-parameter)
+generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-but-set-parameter -Wno-unused-parameter)

@@ -190,7 +190,7 @@ uint64_t recomp_output_hash(uint64_t result, const uint8_t *output) {
     return hash;
 }
 
-int recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva, uint8_t *stack, void *first, uint64_t second, uint64_t *result) {
+uint64_t recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva, uint8_t *stack, void *first, uint64_t second) {
     X64Ctx ctx;
     memset(&ctx, 0, sizeof ctx);
     ctx.mxcsr = X64_MXCSR_PS4;
@@ -202,20 +202,14 @@ int recomp_call(uint8_t *image, const X64Function *functions, uint64_t rva, uint
     ctx.rdi = (uint64_t)(uintptr_t)first;
     ctx.rsi = second;
     for (int i = 12; i < 16; ++i) ctx.gpr[i] = (uint64_t)i * 0x123456789;
-    const X64Ctx before = ctx;
     x64_enter(&ctx);
     x64_dispatch(&ctx, ctx.image_base + rva);
     x64_leave(&ctx);
-    /* What every function must give back as it was */
-    *result = ctx.rax;
-    return ctx.rsp == before.rsp + 8 && ctx.rbx == before.rbx && ctx.rbp == before.rbp && ctx.r12 == before.r12 &&
-           ctx.r13 == before.r13 && ctx.r14 == before.r14 && ctx.r15 == before.r15;
+    return ctx.rax; /* RBX, RSP and the others that a function gives back as they were are not in the context (calls.py) */
 }
 
 uint64_t recomp_run_program(uint8_t *image, int number, int round, uint8_t *output) {
     static _Alignas(64) uint8_t stack[STACK_SIZE];
-    uint64_t result;
     memset(output, 0, PROGRAM_OUTPUT);
-    return recomp_call(image, x64_functions, programs[number].rva, stack, output, recomp_seed(round), &result) ?
-        recomp_output_hash(result, output) : 0;
+    return recomp_output_hash(recomp_call(image, x64_functions, programs[number].rva, stack, output, recomp_seed(round)), output);
 }

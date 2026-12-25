@@ -28,7 +28,7 @@ static Watched threads[THREADS];
 static int thread_count, chosen[CHOSEN], chosen_count;
 static Place places[PLACES], heavy[PLACES];
 static uint32_t lost, turns, together[THREADS][THREADS]; /* in how many turns both were working. [i][i]: that one */
-static X64Function *functions; /* in the order of their code */
+static X64Function *functions; /* in the order of their code: each one twice, as the one that takes everything from the context too */
 static size_t function_count;
 static uintptr_t code_end;
 
@@ -145,9 +145,14 @@ void profile_start(const X64Image *image) {
     if (R_FAILED(svcQueryMemory(&code, &page, (u64)_start))) return;
     code_end = code.addr + code.size;
     function_count = *image->function_count;
-    functions = malloc(function_count * sizeof *functions);
+    functions = malloc(2 * function_count * sizeof *functions);
     if (!functions) return;
-    memcpy(functions, image->functions, function_count * sizeof *functions);
+    for (size_t i = 0; i < function_count; ++i) {
+        const X64Function *const f = &image->functions[i];
+        functions[2 * i] = *f;
+        functions[2 * i + 1] = (X64Function){.rva = f->rva, .run = (X64Func)f->code};
+    }
+    function_count *= 2;
     qsort(functions, function_count, sizeof *functions, by_code);
     pthread_t thread;
     if (!pthread_create(&thread, NULL, sample, NULL)) pthread_detach(thread);

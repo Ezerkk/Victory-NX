@@ -10,12 +10,12 @@ import struct
 
 from iced_x86 import Decoder, FlowControl, Mnemonic, OpKind, RflagsBits
 
+import calls
 import decide
 import ehframe
 import jumptables
 import order
 import ps4
-import registers
 import simd
 from instructions import FLAGS, HANDLERS, STOPS, Translator
 
@@ -134,6 +134,7 @@ class Program:
         self.barriers = collections.Counter()
         self.loose = None    # {function: its loads that choose nothing}, when all the functions are known
         self.missing = []    # (function, address, instruction) without a translation
+        self.calls = None    # calls.Calls, when all of them are ready to be written
         self._starts = sorted(image.functions)
         self._ending = {}    # {address: whether a call there never returns}
         self.origin = {}     # how each one was found
@@ -265,7 +266,32 @@ class Program:
         return successors(self.functions[start], self.translator.jump_tables)
 
     def translate(self, start):
-        """The C function f_<rva>."""
+        """The C function f_<rva>. The first time, all the others are prepared too."""
+        return self.prepare().write(start)
+
+    def prepare(self):
+        if self.calls is None:
+            plain, found = {}, {}
+            for start in self.functions:
+                found[start], plain[start] = self._translate(start)
+            self.calls = calls.Calls(found, set(found) - self._addressed())
+            self.calls.look(plain)
+        return self.calls
+
+    def _addressed(self):
+        """The functions that something may call by their addresses."""
+        image = self.image
+        found = {*image.relocations.values(), *image.entries, *image.untyped, *image.symbols.values(), *(i.guest for i in image.imports)}
+        for code in self.functions.values():
+            for ins in code:
+                if ins.mnemonic == Mnemonic.LEA:
+                    found.add(ins.memory_displacement)
+                elif ins.mnemonic in (Mnemonic.MOV, Mnemonic.PUSH):  # of a program that is always in the same place
+                    found.update(ins.immediate(i) for i in range(ins.op_count) if ins.op_kind(i) in (OpKind.IMMEDIATE32, OpKind.IMMEDIATE64, OpKind.IMMEDIATE32TO64))
+        return found
+
+    def _translate(self, start):
+        """The function, for calls.py, and the positions of the instructions that need nothing of order.py."""
         t, code = self.translator, self.functions[start]
         if self.loose is None:
             self.loose = decide.loose_loads(self)
@@ -301,17 +327,20 @@ class Program:
             if ins.flow_control in CONTINUES and ins.mnemonic not in STOPS and (k + 1 == len(code) or code[k + 1].ip != next_one):
                 # The next one in memory is not the next one here: bytes read in two ways, or the end after a call
                 # that does not return
-                body.append(f"goto L_{next_one:x};" if next_one in t.inside else t.go(next_one))
+                over = ins.flow_control == FLOW.CALL and self._ends(ins.near_branch_target)
+                body.append(f"goto L_{next_one:x};" if next_one in t.inside else "@over return;" if over else t.go(next_one))
             bodies.append(body)
         self.missing += [(start, *place) for place in t.missing_at[missing:]]
         following = [[index[a] for a in targets if a in index] for targets in following]
         labels = {index[a]: f"L_{a:x}" for a in {int(a, 16) for body in bodies for a in GOTO.findall("\n".join(body))}}
-        if code and code[0].ip != start:
+        shift = int(bool(code) and code[0].ip != start)
+        if shift:
             labels[index[start]] = f"L_{start:x}"
             bodies.insert(0, [f"goto L_{start:x};"])
             following = [[index[start] + 1], *([k + 1 for k in targets] for targets in following)]
             labels = {k + 1: label for k, label in labels.items()}
-        return registers.function(f"{t.prefix}f_{start:x}", bodies, following, labels)
+        plain = {k for k, (barrier, how, takes) in enumerate(plan) if not barrier and not how and not takes}
+        return calls.Function(f"{t.prefix}f_{start:x}", start, code, bodies, following, labels, shift), plain
 
 
 def flag_names(bits):

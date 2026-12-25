@@ -38,6 +38,7 @@ pids=()
 "$PY" tests/recomp/test_order.py & pids+=($!)
 "$PY" tests/recomp/test_decide.py & pids+=($!)
 "$PY" tests/recomp/test_registers.py & pids+=($!)
+"$PY" tests/recomp/test_calls.py & pids+=($!)
 "$PY" tests/recomp/forms.py "$out" & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
 
@@ -57,7 +58,7 @@ for part in module program; do clang "${guest[@]}" -c "tests/recomp/ps4_$part.c"
 
 flags=(-std=gnu11 -O2 -mavx -fwrapv -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fno-delete-null-pointer-checks -Wall -Wextra -Werror
        -Wno-c23-extensions "--embed-dir=$out" -Irecomp/runtime -Itests/recomp -I"$out/programs" -I"$out")
-generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-self-assign -Wno-unused-parameter)
+generated=(-Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-but-set-parameter -Wno-self-assign -Wno-unused-parameter)
 pids=() shared=()
 compile() { # source, more flags
     local object; object=$out/$(basename "$(dirname "$1")")_$(basename "${1%.c}").o

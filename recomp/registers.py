@@ -7,7 +7,10 @@ instructions.py and simd.py mark those places:
   @save   before a call: the registers changed since the last copy go to the context;
   @leave  before the function ends: the same, and the flags too (a jump to another function may carry them);
   @load   after a call: the registers still needed come back, since the other function may have changed them;
+  @over   after a call that never returns: nobody looks at anything (only for calls.py);
   @zero_upper  VZEROUPPER, which also touches the registers that this function does not use.
+calls.py does the same for a whole program, knowing what each function wants from the others. What is here takes a function
+alone, for the tests of one instruction.
 """
 import re
 

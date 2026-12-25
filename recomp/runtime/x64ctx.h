@@ -44,7 +44,7 @@ enum { X64_FPU_CONTROL_PS4 = 0x37f }; /* for every new thread, as MXCSR: all 64 
 
 typedef struct X64Ctx X64Ctx;
 typedef void (*X64Func)(X64Ctx *ctx);
-typedef struct { uint64_t rva; X64Func run; } X64Function;
+typedef struct { uint64_t rva; X64Func run; const void *code; } X64Function; /* code: the one that `run` calls (recomp/calls.py) */
 
 struct X64Ctx {
     union {

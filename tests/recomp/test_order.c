@@ -44,7 +44,7 @@ enum { MESSAGES = 1000000, PAIRS = 3, REPEAT = 20000000 };
 static _Alignas(4096) uint8_t image[1 << 16];
 static _Alignas(64) uint64_t mailbox[16 * 9];
 static _Alignas(64) uint8_t stacks[2][STACK_SIZE], output[PROGRAM_OUTPUT];
-typedef struct { const X64Function *functions; uint64_t rva, result; uint8_t *stack; int kept; } Job;
+typedef struct { const X64Function *functions; uint64_t rva, result; uint8_t *stack; } Job;
 
 #ifdef __SWITCH__
 #define DONE return
@@ -53,15 +53,15 @@ typedef struct { const X64Function *functions; uint64_t rva, result; uint8_t *st
 #endif
 WORK(work) {
     Job *job = argument;
-    job->kept = recomp_call(image, job->functions, job->rva, job->stack, mailbox, MESSAGES, &job->result);
+    job->result = recomp_call(image, job->functions, job->rva, job->stack, mailbox, MESSAGES);
     DONE;
 }
 
 /* How many times the receiver saw old data */
 static uint64_t late(const X64Function *functions, int data, int sender_core, int receiver_core) {
     memset(mailbox, 0, sizeof mailbox);
-    Job send = {functions, data ? recomp_order_send_data : recomp_order_send, 0, stacks[0], 0};
-    Job receive = {functions, data ? recomp_order_receive_data : recomp_order_receive, 0, stacks[1], 0};
+    Job send = {functions, data ? recomp_order_send_data : recomp_order_send, 0, stacks[0]};
+    Job receive = {functions, data ? recomp_order_receive_data : recomp_order_receive, 0, stacks[1]};
     Worker sender, receiver;
     CHECK(start(&receiver, work, &receive, receiver_core));
     const int sending = start(&sender, work, &send, sender_core);
@@ -69,17 +69,15 @@ static uint64_t late(const X64Function *functions, int data, int sender_core, in
     else finish(&sender);
     finish(&receiver);
     CHECK(sending);
-    CHECK(send.kept && receive.kept);
     return receive.result;
 }
 
 static uint64_t time_programs(const X64Function *functions, uint64_t rva) {
     static const int times = 40;
     const uint64_t begin = now();
-    uint64_t result;
     for (int i = 0; i < times; ++i) {
         recomp_load(image);
-        CHECK(recomp_call(image, functions, rva, stacks[0], output, recomp_seed(i & 7), &result));
+        recomp_call(image, functions, rva, stacks[0], output, recomp_seed(i & 7));
     }
     return (now() - begin) / (uint64_t)times;
 }
