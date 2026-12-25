@@ -262,6 +262,7 @@ int main(void) {
     }
     save_output();
     speed_end();
+    host_pad_stop();
     host_sound_stop();
     if (image) drawing_window(NULL);
     else framebufferClose(&screen);

@@ -22,7 +22,7 @@
 .endm
 
 base:
-    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base, half - base, bones - base
+    .long sums - base, steps - base, groups - base, corner - base, fetch - base, plain - base, picture - base, light - base, half - base, bones - base, far - base
 
 # sums: out[i] = a few kinds of arithmetic of in[i]. s[0:3] in, s[4:7] out, s8 the group; groups of 64.
 begin sums
@@ -288,3 +288,16 @@ bones_again:
     s_cbranch_scc1 bones_again
     buffer_store_format_xyzw v[5:8], v0, s[4:7], 0 idxen
 finish bones, 4, 9
+
+# far: out[i] = in[in[i] >> i % 32], and most of those places are past the end of the buffer, up to 4 GiB away. s[0:3] in,
+# s[4:7] out, s8 the group; groups of 64.
+begin far
+    s_lshl_b32 s8, s8, 6
+    v_add_i32 v0, vcc, s8, v0
+    buffer_load_dword v1, v0, s[0:3], 0 idxen
+    s_waitcnt 0
+    v_lshrrev_b32 v1, v0, v1
+    buffer_load_dword v1, v1, s[0:3], 0 idxen
+    s_waitcnt 0
+    buffer_store_dword v1, v0, s[4:7], 0 idxen
+finish far, 4, 10

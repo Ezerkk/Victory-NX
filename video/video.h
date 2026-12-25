@@ -61,7 +61,7 @@ typedef struct {
     unsigned recalled, unlike;          /* shaders whose translation came from the card; and translations that did not come back the same, and were not kept */
     unsigned known_translations, known_modules; /* in the card at the start */
     uint64_t known_bytes;
-    unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused;
+    unsigned targets, textures, bad_textures, reloaded, evicted, replaced, shaders, bad_shaders, compiled, bad_inputs, refused, faults; /* faults: times that the video card stopped, and was started again */
 } VideoStats;
 /* From who uses it: does the program's processor read what is drawn here? Small surfaces there go back to its memory, as the
  * PS4 writes them, one frame later. */
@@ -89,6 +89,7 @@ void video_tiles(int always); /* from the next frame on, drawn in this one of VI
 void video_near(int always); /* computations: 0 read past the near cache, 1 through it. -1, as at the start: what takes less */
 void video_pieces(int always); /* 1: each draw goes alone to the video card. 0: only whole frames. -1, as at the start: when it has little to do */
 void video_fills(int on); /* 0: a rectangle that clears a depth is drawn as any other, to compare */
+void video_break(void); /* the video card is asked for what it cannot do, and stops: for the test of what comes after */
 void video_stop(void);
 #ifdef __cplusplus
 }

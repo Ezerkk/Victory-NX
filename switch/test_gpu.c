@@ -43,11 +43,14 @@ alignas(8) static const unsigned char half_code[] = {
 alignas(8) static const unsigned char bones_code[] = {
 #embed "bones.dksh"
 };
+alignas(8) static const unsigned char far_code[] = {
+#embed "far.dksh"
+};
 typedef struct { const void *code; size_t size; } Module;
 static const Module from_pc[SHADERS] = {
     {sums_code, sizeof sums_code}, {steps_code, sizeof steps_code}, {groups_code, sizeof groups_code},
     {corner_code, sizeof corner_code}, {plain_code, sizeof plain_code}, {picture_code, sizeof picture_code}, {light_code, sizeof light_code},
-    {half_code, sizeof half_code}, {bones_code, sizeof bones_code},
+    {half_code, sizeof half_code}, {bones_code, sizeof bones_code}, {far_code, sizeof far_code},
 };
 
 /* ---- The translator, with a stack for it ---- */
@@ -96,7 +99,7 @@ static int test_translator(void) {
 /* ---- The video card ---- */
 static const char *origin; /* of the shaders, for the messages */
 enum { SIDE = 64, TEXELS = 16, BLOCK = 1 << 16, DRAWN = SIDE * SIDE * 4 };
-enum { BONES = 8, IN = 0, OUT = 0x1000, CONSTANTS = 0x2000, CORNERS = 0x2100, IMAGE_AT = 0x2200, SAMPLER_AT = 0x2300, PICTURE = 0x3000, PIXELS = 0x4000 }; /* in data */
+enum { BONES = 8, FAR = 9, IN = 0, OUT = 0x1000, CONSTANTS = 0x2000, CORNERS = 0x2100, IMAGE_AT = 0x2200, SAMPLER_AT = 0x2300, PICTURE = 0x3000, PIXELS = 0x4000 }; /* in data */
 static DkDevice device;
 static DkQueue queue;
 static DkCmdBuf commands;
@@ -177,25 +180,26 @@ static void stop(void) {
 }
 
 static int test_compute(void) {
-    static const int compared[] = {0, 1, 2, BONES};
-    for (int turn = 0; turn < 4; ++turn) {
-        const int which = compared[turn];
+    static const int compared[] = {0, 1, 2, BONES, FAR};
+    for (int turn = 0; turn < 5; ++turn) {
+        const int which = compared[turn], room = which == FAR ? NUMBERS - GROUP : NUMBERS; /* the last group writes past the end */
         memcpy(bytes + IN, in, NUMBERS * 4);
         memset(bytes + OUT, 0xee, NUMBERS * 4);
         DkShader const *const one[] = {&shaders[which]};
         dkCmdBufBarrier(commands, DkBarrier_Full, DkInvalidateFlags_Shader | DkInvalidateFlags_L2Cache);
         dkCmdBufBindShaders(commands, DkStageFlag_Compute, one, 1);
         dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 0, address + IN, NUMBERS * 4);
-        dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 1, address + OUT, NUMBERS * 4);
+        dkCmdBufBindStorageBuffer(commands, DkStage_Compute, 1, address + OUT, (uint32_t)room * 4);
         dkCmdBufDispatchCompute(commands, NUMBERS / GROUP / (which == BONES ? 4 : 1), 1, 1);
         run();
         for (int i = 0; i < NUMBERS; ++i) {
             uint32_t got;
             memcpy(&got, bytes + OUT + 4 * i, 4);
-            if (got != test_shader_answer(which, in, i)) {
+            const uint32_t wanted = i < room ? test_shader_answer(which, in, i) : 0xeeeeeeee;
+            if (got != wanted) {
                 char where[64];
                 snprintf(where, sizeof where, "conta, shader %s", origin);
-                check_failed(test_shaders[which].name, i, where, got, test_shader_answer(which, in, i));
+                check_failed(test_shaders[which].name, i, where, got, wanted);
             }
         }
     }

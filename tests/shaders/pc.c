@@ -74,6 +74,7 @@ int main(int count, char **arguments) {
         {"gl_Position", "binding = 2, std140", "layout(location = 1) in", "layout(location = 1) out"},
         {"layout(location = 0) in", "layout(location = 0) out"}, {"texture(tex0", "\n    {\n        discard;\n    }\n", "layout(location = 1) in"},
         {"log2(", "exp2(", "sqrt(", "binding = 2, std140"}, {"local_size_x = 64", "buffer"}, {"local_size_x = 64", "vec4 data[]"},
+        {"local_size_x = 64", ".data[min(", "if (("},
     };
     void *memory = NULL;
     for (uintptr_t at = 1ull << 36; !memory && at < 1ull << 40; at += 1 << 26) memory = VirtualAlloc((void *)at, TEST_MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);

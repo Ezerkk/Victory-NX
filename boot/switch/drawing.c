@@ -109,9 +109,9 @@ void drawing_report(void) {
            "%llu sem (+%llu)\n", SINCE(draws), SINCE(drawn), SINCE(skipped), (unsigned long long)s.clears, (unsigned long long)s.dispatches, SINCE(computed), SINCE(fed), (unsigned long long)s.rewritten, SINCE(stencil), SINCE(presented),
            SINCE(missing));
     printf("desenho: %u shaders (%u compilados agora, %u com erro), %u superfícies, %u texturas (%u não lidas, %u trocadas, %u tiradas), %u entradas não lidas, %u recusas, "
-           "%llu leituras do que é desenhado, %llu devoluções ao jogo, %llu recortes, %llu vezes sem espaço, %u superfícies que viraram outra coisa; imagens: %llu MiB\n", s.shaders, s.compiled, s.bad_shaders, s.targets, s.textures,
+           "%llu leituras do que é desenhado, %llu devoluções ao jogo, %llu recortes, %llu vezes sem espaço, %u superfícies que viraram outra coisa, %u paradas da placa; imagens: %llu MiB\n", s.shaders, s.compiled, s.bad_shaders, s.targets, s.textures,
            s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.returned, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
-           s.replaced, (unsigned long long)(s.image_bytes >> 20));
+           s.replaced, s.faults, (unsigned long long)(s.image_bytes >> 20));
     static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela tela", "espera pela placa"};
     static const char *const kinds[VIDEO_WORKS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
     if (s.shaders != before.shaders) {

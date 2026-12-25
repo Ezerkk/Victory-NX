@@ -5,12 +5,13 @@
 #include <stdint.h>
 #include "shaders.h"
 
-enum { NUMBERS = 256, GROUP = 64, SHADERS = 9 };
+enum { NUMBERS = 256, GROUP = 64, SHADERS = 10 };
 typedef struct { const char *name; int stage; } TestShader;
 static const TestShader test_shaders[SHADERS] = { /* the three first are computed and compared */
     {"sums", SHADER_COMPUTE}, {"steps", SHADER_COMPUTE}, {"groups", SHADER_COMPUTE},
     {"corner", SHADER_VERTEX}, {"plain", SHADER_PIXEL}, {"picture", SHADER_PIXEL}, {"light", SHADER_PIXEL},
     {"half", SHADER_COMPUTE}, {"bones", SHADER_COMPUTE}, /* bones: also compared, with NUMBERS / 4 rows of four */
+    {"far", SHADER_COMPUTE}, /* what is past the end of a buffer: the last number of it is read, and nothing is written */
 };
 enum { TEST_MEMORY = 1 << 18 };
 /* Puts everything in `memory` (TEST_MEMORY bytes, aligned to 256, with an address of 40 bits) */

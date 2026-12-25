@@ -51,6 +51,7 @@ int test_gpu(void); /* test_gpu.c, here */
 int test_draw(void); /* test_draw.c, here */
 int test_compiler(void); /* test_compiler.c, here */
 int test_crash(void); /* test_crash.c, here */
+int test_break(void); /* test_draw.c, here */
 static int test_waits(void) { return test_event_flag() || test_sync(); }
 enum { WAITING, RUNNING, PASSED, FAILED };
 static struct { const char *name; int (*run)(void); atomic_int state; char message[1000]; } tests[] = {
@@ -67,6 +68,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Desenhos pedidos como no PS4", test_draw, WAITING, ""},
     {"Compilador de shaders, antigo e novo", test_compiler, WAITING, ""},
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
+    {"Placa de vídeo que para, e volta", test_break, WAITING, ""}, /* the last one: if it does not come back, the others are done */
 };
 enum { TESTS = sizeof tests / sizeof *tests };
 static double seconds[TESTS]; /* that each one took */

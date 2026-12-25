@@ -7,7 +7,7 @@ static const unsigned char code[] = {
 #embed "shaders.bin"
 };
 enum { AT_IN = 0x4000, AT_OUT = 0x5000, AT_CONSTANTS = TEST_CONSTANTS, AT_TABLE = 0x6100, AT_CORNERS = TEST_CORNERS, AT_PICTURE = TEST_PICTURE };
-enum { FETCH = 4, BONES = 8 }; /* its place in the table of shaders.s, where it has no header */
+enum { FETCH = 4, BONES = 8, FAR = 9 }; /* its place in the table of shaders.s, where it has no header */
 static uint8_t *base;
 static uint32_t registers[SHADER_REGISTERS];
 
@@ -128,6 +128,10 @@ uint32_t test_shader_answer(int which, const uint32_t *in, int i) {
             if (part < 3) mixed ^= bone[12];
         }
         return mixed;
+    }
+    if (which == FAR) {
+        const uint32_t from = n >> (i & 31) & 0x3fffffff;
+        return in[from < NUMBERS ? from : NUMBERS - 1];
     }
     if (which == 1) {
         uint32_t steps = 0;

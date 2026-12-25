@@ -127,6 +127,8 @@ O último número é o tempo máximo, em segundos. No PC não há imagem: a plac
 
 No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos`. Um toque na tela, durante o jogo, deixa a hora no `jogo.txt` com a palavra MARCA, para achar depois o momento de um defeito. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt` (o da vez anterior, em `jogo-anterior.txt`). Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
 
+Se a placa de vídeo parar (um endereço que não existe, por exemplo), o console fecharia o programa. Aqui a fila de desenho é criada de novo e o programa segue, com uns quadros perdidos; o `jogo.txt` diz o motivo, o endereço e os shaders que estavam sendo feitos ([video/fault.h](video/fault.h)). Nos três quadros seguintes cada desenho vai sozinho: se um deles parar a placa outra vez, é ele, e não é mais feito. Os shaders também não leem nem gravam além do fim de um bloco de dados, que era uma das causas possíveis ([shaders/bounds.h](shaders/bounds.h)).
+
 O `.exe` e o `.nro` contêm o programa traduzido: também não publique.
 
 ### Filmes

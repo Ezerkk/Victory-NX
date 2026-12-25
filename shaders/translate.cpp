@@ -3,6 +3,7 @@
 // and SPIRV-Cross turns that into GLSL. Adapted from switch/gpulib/shim/gow3_shader.cpp and gow3_render_dk.cpp
 // (AdaptForUam) of OlympusPort, by KaueSantosOFC; the runtime info is shadPS4's PipelineCache::BuildRuntimeInfo.
 #include "translate.h"
+#include "bounds.h"
 #include "constants.h"
 #include "glsl.h"
 #include <cstdio>
@@ -363,6 +364,7 @@ Stage Translate(const AmdGpu::Regs& regs, HwStage hw) {
     stage.glsl = ToGlsl(Shader::Backend::SPIRV::EmitSPIRV(TegraProfile(), stage.runtime, program, bindings), stage);
     AdaptForUam(stage);
     if (hw != HwStage::Compute) stage.glsl = WithConstants(std::move(stage.glsl), stage.buffers, stage.constants);
+    stage.glsl = WithBounds(stage.glsl);
     /* shadPS4 asks for a product and a sum to be rounded each one by itself. Only a position has to come out the same in two
      * shaders; a color can be done by the instruction that does both. */
     if (hw == HwStage::Fragment) ReplaceAll(stage.glsl, "precise ", "");

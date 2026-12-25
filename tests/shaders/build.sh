@@ -35,6 +35,8 @@ clang++ -static -o "$out/saved.exe" "$out/test_saved.o" "$out/test_shaders.o" ou
 timeout 60 "$out/saved.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ishaders tests/shaders/test_constants.cpp -o "$out/constants.exe"
 timeout 60 "$out/constants.exe"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ishaders tests/shaders/test_bounds.cpp -o "$out/bounds.exe"
+timeout 60 "$out/bounds.exe"
 rm -f "$out"/*.glsl "$out"/*.dksh
 "$out/pc.exe" "$out"
 echo "shaders: $(ls "$out"/*.dksh | wc -l) traduzidos do PS4 para o Switch"

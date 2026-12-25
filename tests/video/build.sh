@@ -29,5 +29,7 @@ clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_fi
 timeout 60 "$out/fill.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_commands.cpp -o "$out/commands.exe"
 timeout 60 "$out/commands.exe"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_fault.cpp -o "$out/fault.exe"
+timeout 60 "$out/fault.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_pack.cpp -o "$out/pack.exe"
 timeout 60 "$out/pack.exe" "$TMP/test.pack"

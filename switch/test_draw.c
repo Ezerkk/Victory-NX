@@ -729,3 +729,64 @@ int test_draw(void) {
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;
 }
+
+/* ---- The video card stops, because of an address that does not exist, and is started again ---- */
+static char told[4][400];
+static unsigned times_told, faults;
+static void say_all(const char *text) { if (times_told < 4) snprintf(told[times_told], sizeof *told, "%s", text); ++times_told; }
+static void paint(uint32_t surface, const float *color) {
+    begin(PLAIN, surface, STRIP);
+    corners(4, whole, color);
+    draw(4);
+}
+static void *stop_it(void *unused) {
+    (void)unused;
+    *said = *problem = 0;
+    video_tiles(0);
+    video_pieces(-1);
+    if (!video_start("sdmc:/switch/victory-nx/teste-shaders", say_all)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); return NULL; }
+    if (!setjmp(failed)) {
+        paint(FIRST, red_color);
+        look(FIRST);
+        EACH("antes de parar", red);
+        for (volatile unsigned turn = 1; turn <= 2; ++turn) { /* the second time, soon after the first */
+            video_break();
+            for (int i = 0; i < 6; ++i) {
+                paint(SECOND, turn & 1 ? green_color : red_color);
+                video_present(SECOND, SIDE, SIDE, 0);
+            }
+            look(SECOND);
+            EACH("depois de voltar", turn & 1 ? green : red);
+            VideoStats stats;
+            video_stats(&stats);
+            faults = stats.faults;
+            if (faults != turn) fail("a placa parou %u vezes, esperadas %u", faults, turn);
+        }
+        for (int i = 0; i < 6; ++i) video_present(SECOND, SIDE, SIDE, 0);
+        picture_on(THIRD);
+    }
+    video_stop();
+    return NULL;
+}
+int test_break(void) {
+    const uint32_t *in;
+    uint32_t *out;
+    memory = memalign(256, TEST_MEMORY);
+    CHECK(memory);
+    test_shaders_start(memory, &in, &out);
+    pthread_attr_t attributes;
+    pthread_t thread;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 2 << 20);
+    CHECK_EQ(pthread_create(&thread, &attributes, stop_it, NULL), 0);
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    free(memory);
+    if (*problem) {
+        snprintf(problems, sizeof problems, "%s | %s", problem, told[0]);
+        check_failed("placa de vídeo", 0, problems, 0, 1);
+    }
+    CHECK(strstr(told[0], "0x1000"));
+    test_note("parou e voltou %u vezes; %s; %s", faults, told[0], told[1]);
+    return 0;
+}

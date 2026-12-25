@@ -49,6 +49,7 @@ enum { PAD_L3 = 2, PAD_R3 = 4, PAD_OPTIONS = 8, PAD_UP = 0x10, PAD_RIGHT = 0x20,
        PAD_L1 = 0x400, PAD_R1 = 0x800, PAD_TRIANGLE = 0x1000, PAD_CIRCLE = 0x2000, PAD_CROSS = 0x4000, PAD_SQUARE = 0x8000, PAD_TOUCH = 0x100000 };
 typedef struct { uint32_t buttons; uint8_t sticks[4]; } HostPad;
 void host_pad(HostPad *pad);
+void host_pad_stop(void); /* the program is ending: from now on nothing is pressed */
 /* Two channels at 48 kHz, of one thread only. _play waits for room; the other two may be called at any time. */
 bool host_sound_start(void); /* false: nobody plays here */
 void host_sound_play(const int16_t *samples, uint32_t frames); /* up to 256 */

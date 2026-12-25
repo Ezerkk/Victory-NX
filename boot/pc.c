@@ -57,6 +57,7 @@ void host_sound_stop(void) {}
 
 /* Nobody plays here. BOTOES says what to press, one for each second, and again from the start: X, O, Q and T are the
  * four on the right, U, D, L and R the directions, S is OPTIONS and any other one is nothing. BOTOES=1 is XXXS. */
+void host_pad_stop(void) {}
 void host_pad(HostPad *pad) {
     static const struct { char letter; uint32_t button; } letters[] = {
         {'X', PAD_CROSS}, {'O', PAD_CIRCLE}, {'Q', PAD_SQUARE}, {'T', PAD_TRIANGLE}, {'U', PAD_UP}, {'D', PAD_DOWN}, {'L', PAD_LEFT},

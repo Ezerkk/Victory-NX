@@ -109,22 +109,32 @@ static uint8_t stick(s32 value) { /* a little off the middle is the middle */
     const s32 result = 128 + value * 128 / 32767;
     return (uint8_t)(result < 0 ? 0 : result > 255 ? 255 : result);
 }
+static Mutex pad_lock;
+static bool pad_ended;
+void host_pad_stop(void) { /* who has main() closes the controllers when it returns, with the program's threads still there */
+    mutexLock(&pad_lock);
+    pad_ended = true;
+    mutexUnlock(&pad_lock);
+}
 void host_pad(HostPad *pad) {
     static const struct { u64 here; uint32_t there; } buttons[] = {
         {HidNpadButton_B, PAD_CROSS}, {HidNpadButton_A, PAD_CIRCLE}, {HidNpadButton_Y, PAD_SQUARE}, {HidNpadButton_X, PAD_TRIANGLE},
         {HidNpadButton_L, PAD_L1}, {HidNpadButton_R, PAD_R1}, {HidNpadButton_ZL, PAD_L2}, {HidNpadButton_ZR, PAD_R2},
         {HidNpadButton_StickL, PAD_L3}, {HidNpadButton_StickR, PAD_R3}, {HidNpadButton_Plus, PAD_OPTIONS}, {HidNpadButton_Minus, PAD_TOUCH},
         {HidNpadButton_Up, PAD_UP}, {HidNpadButton_Down, PAD_DOWN}, {HidNpadButton_Left, PAD_LEFT}, {HidNpadButton_Right, PAD_RIGHT}};
-    static Mutex lock;
     static PadState state;
     static bool ready;
-    mutexLock(&lock);
+    mutexLock(&pad_lock);
+    if (pad_ended) {
+        mutexUnlock(&pad_lock);
+        return;
+    }
     if (!ready) padInitializeDefault(&state); /* who has the window called padConfigureInput */
     ready = true;
     padUpdate(&state);
     const u64 pressed = padGetButtons(&state);
     const HidAnalogStickState left = padGetStickPos(&state, 0), right = padGetStickPos(&state, 1);
-    mutexUnlock(&lock);
+    mutexUnlock(&pad_lock);
     for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i) if (pressed & buttons[i].here) pad->buttons |= buttons[i].there;
     pad->sticks[0] = stick(left.x);
     pad->sticks[1] = stick(-left.y); /* down is more */
