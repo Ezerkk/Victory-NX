@@ -79,7 +79,7 @@ typedef uint64_t __attribute__((may_alias, aligned(1))) x64_u64;
  * that other threads write, ends with X64_ORDER_LOADS(). X64_UNORDERED leaves them out, only to measure what they cost. */
 #if defined(X64_ORDER_WATCH) /* tests/recomp/order_watch.c */
 void x64_order_watch(int loads, int stores);
-void x64_order_data(int on); /* are the next accesses of data? */
+void x64_order_data(int on); /* are the next accesses of data? 2: only the loads */
 void x64_order_loaded(void); /* the last load is one that the rest waits for; the ones before it are not */
 void x64_order_chained(void); /* the last load is one that the rest waits for if it takes `chain` */
 void x64_order_takes(int on); /* do the next accesses take it? */

@@ -83,7 +83,7 @@ bash tests/recomp/build.sh
 
 Cada função traduzida guarda os registradores em variáveis, que o compilador põe nos registradores do processador, e só os devolve à memória quando chama outra função ou termina ([recomp/registers.py](recomp/registers.py)).
 
-O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console. Quando dá, uma leitura não usa barreira nenhuma: o endereço dos acessos seguintes passa a depender dela, o que o ARM respeita e custa menos.
+O x86 mostra as gravações de um núcleo aos outros na ordem do programa, e o ARM não. Por isso o tradutor põe barreiras no código, só onde outra thread poderia notar a diferença ([recomp/order.py](recomp/order.py)). O teste vigia cada acesso dos programas no PC e troca mensagens entre núcleos no console. Quando dá, uma leitura não usa barreira nenhuma: o endereço dos acessos seguintes passa a depender dela, o que o ARM respeita e custa menos. E uma leitura cujo valor nunca decide nada (um desvio, uma chamada, uma repetição) não pode ser o aviso de outra thread, então só as gravações esperam por ela ([recomp/decide.py](recomp/decide.py)). Isso supõe um programa sem corridas de dados.
 
 A biblioteca C do PS4 faz contas de 80 bits (x87), que o ARM não tem. Elas são feitas só com inteiros, com o mesmo resultado da CPU até o último bit ([recomp/runtime/x64fpu.c](recomp/runtime/x64fpu.c)).
 

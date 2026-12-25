@@ -10,13 +10,14 @@ import struct
 
 from iced_x86 import Decoder, FlowControl, Mnemonic, OpKind, RflagsBits
 
+import decide
 import ehframe
 import jumptables
 import order
 import ps4
 import registers
 import simd
-from instructions import FLAGS, HANDLERS, IMMEDIATES, STOPS, Translator, shift, rotate, rotate_carry, double_shift, string
+from instructions import FLAGS, HANDLERS, STOPS, Translator
 
 FLOW = FlowControl
 CHAIN = re.compile(r"\bchain\b")
@@ -131,6 +132,7 @@ class Program:
         self.translator = Translator()
         self.functions = {}  # start: instructions, in address order
         self.barriers = collections.Counter()
+        self.loose = None    # {function: its loads that choose nothing}, when all the functions are known
         self.missing = []    # (function, address, instruction) without a translation
         self._starts = sorted(image.functions)
         self._ending = {}    # {address: whether a call there never returns}
@@ -259,15 +261,22 @@ class Program:
             sound &= start <= ip < end
         return [found[k] for k in sorted(found)], targets, sound, tables
 
+    def following(self, start):
+        return successors(self.functions[start], self.translator.jump_tables)
+
     def translate(self, start):
         """The C function f_<rva>."""
         t, code = self.translator, self.functions[start]
+        if self.loose is None:
+            self.loose = decide.loose_loads(self)
+        loose = self.loose.get(start, ())
         t.inside = {ins.ip for ins in code}
         missing = len(t.missing_at)
         t.calls = [ins.ip for ins in code if ins.flow_control in CALLS]
-        following = successors(code, t.jump_tables)
+        following = self.following(start)
         live = live_flags(code, following)
-        plan = order.plan(code, following, self.image.constant, start)
+        plan = order.plan(code, following, self.image.constant, start, loose)
+        self.barriers["leituras soltas"] += len(loose)
         self.barriers.update(barrier for barrier, _, _ in plan if barrier)
         self.barriers["leituras ordenadas"] += sum(how == order.ITSELF for _, how, _ in plan)
         self.barriers["leituras encadeadas"] += sum(how == order.CHAINED for _, how, _ in plan)
@@ -284,8 +293,8 @@ class Program:
                 body = order.order_load(body, how)
             if takes:
                 body = ["X64_TAKES(1);", *body, "X64_TAKES(0);"]  # for tests/recomp/order_watch.c, as the next one
-            if order.is_data(ins):
-                body = ["X64_DATA(1);", *body, "X64_DATA(0);"]  # for tests/recomp/order_watch.c
+            if order.is_data(ins) or k in loose:
+                body = [f"X64_DATA({1 if order.is_data(ins) else 2});", *body, "X64_DATA(0);"]  # for tests/recomp/order_watch.c
             if barrier:
                 body.insert(0, f"X64_ORDER_{barrier}();")
             next_one = ins.ip + ins.len
@@ -307,14 +316,6 @@ class Program:
 
 def flag_names(bits):
     return frozenset(name for name, bit in RFLAGS.items() if bits & bit)
-
-
-def may_keep_flags(ins):
-    """Shifts by CL and repeated comparisons leave the flags alone when the count is 0."""
-    handler = HANDLERS.get(ins.mnemonic)
-    if handler is string:
-        return ins.has_rep_prefix or ins.has_repne_prefix
-    return handler in (shift, rotate, rotate_carry, double_shift) and ins.op_kind(ins.op_count - 1) not in IMMEDIATES
 
 
 def inside_table(ins, tables):
@@ -345,7 +346,7 @@ def live_flags(code, following):
     after, reads, writes = [frozenset()] * len(code), [], []
     for ins in code:
         reads.append(flag_names(ins.rflags_read))
-        writes.append(frozenset() if may_keep_flags(ins) else flag_names(ins.rflags_modified))
+        writes.append(frozenset() if order.may_do_nothing(ins) else flag_names(ins.rflags_modified))
     before = [frozenset()] * len(code)
     changed = True
     while changed:

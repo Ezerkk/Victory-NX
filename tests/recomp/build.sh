@@ -36,6 +36,7 @@ for source in "$out"/programs/{functions_*.c,functions.h,table.c}; do
 done
 pids=()
 "$PY" tests/recomp/test_order.py & pids+=($!)
+"$PY" tests/recomp/test_decide.py & pids+=($!)
 "$PY" tests/recomp/test_registers.py & pids+=($!)
 "$PY" tests/recomp/forms.py "$out" & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done

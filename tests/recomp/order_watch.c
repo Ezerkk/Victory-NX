@@ -14,7 +14,7 @@ static const void *waiting_chain; /* a load that only the ones that take `chain`
 static int takes; /* do the next accesses? */
 static const void *waiting_data; /* the same, of data */
 static const void *waiting_store; /* of either kind */
-static int data; /* the next accesses are of data: what is data is order.py's own decision too */
+static int data; /* the next accesses are of data (2: only the loads): what is data is order.py's own decision too */
 static long checked, in_chain;
 static int bad, number;
 
@@ -45,7 +45,7 @@ static void load(const void *address) {
     ++checked;
     if (waiting_load) problem("leitura depois de leitura", waiting_load, address);
     if (waiting_chain && !takes) problem("leitura fora da corrente", waiting_chain, address);
-    if (data) waiting_data = address;
+    if (data) waiting_data = waiting_data ? waiting_data : address;
     else waiting_load = address, waiting_chain = NULL; /* who waits for this one waits for that one too */
 }
 
@@ -55,8 +55,8 @@ static void store(const void *address) {
     /* To the same address it is always in order: ADD [m], r */
     if (waiting_load && waiting_load != address) problem("gravacao depois de leitura", waiting_load, address);
     if (waiting_chain && waiting_chain != address && !takes) problem("gravacao fora da corrente", waiting_chain, address);
-    if (!data && waiting_data) problem("gravacao depois de leitura de dados", waiting_data, address);
-    if (!data && waiting_store) problem("gravacao depois de gravacao", waiting_store, address);
+    if (data != 1 && waiting_data && waiting_data != address) problem("gravacao depois de leitura de dados", waiting_data, address);
+    if (data != 1 && waiting_store) problem("gravacao depois de gravacao", waiting_store, address);
     waiting_store = address;
 }
 

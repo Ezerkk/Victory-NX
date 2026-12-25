@@ -7,7 +7,8 @@ earlier store. ARM promises nothing of that. So, before an access that may be to
   * a store waits for the stores before it too.
 Data is an exception: what goes through the vector registers, and the blocks that REP copies or fills. Programs do not
 use it to tell other threads that something is ready; an ordinary store or the system does that. So data waits only for
-the ordinary loads before it, and only an ordinary store waits for it.
+the ordinary loads before it, and only an ordinary store waits for it. An ordinary load whose value chooses nothing
+(decide.py) cannot be a sign from another thread either: as a load, it counts as data.
 What has a barrier since the last access needs no other. A load of up to 8 bytes can do without: there is a kind of
 load that all the rest waits for, cheaper than a barrier. It is used unless what comes next is always a store that has
 to wait for other stores anyway, since that barrier takes care of the loads at no cost.
@@ -37,6 +38,7 @@ SIMPLE, STORED, DATA, CHAIN = 1, 2, 4, 8  # what may be waiting: ordinary loads,
 BLOCKS = {M.MOVSB, M.MOVSW, M.MOVSD, M.MOVSQ, M.STOSB, M.STOSW, M.STOSD, M.STOSQ}
 ITSELF, BARRIER, CHAINED = "itself", "barrier", "chained"  # how a load makes the rest wait
 FACTORY = InstructionInfoFactory()
+OURS, CONSTANT, SHARED = "ours", "constant", "shared"  # whose is the memory
 
 
 def indivisible(ins):
@@ -74,11 +76,11 @@ class Stack:
         self.frame = bool(changes) and all(is_copy(ins, Register.RBP, Register.RSP) for ins in changes)
         given = [k for k, ins in enumerate(code) if self._gives_away(ins)]
         self.private = not given
-        if self.private:
-            return
         self.places = self._follow(code, after, start)
         frames = {self.places[k] for k, ins in enumerate(code) if is_copy(ins, Register.RBP, Register.RSP)}
         self.frame_place = frames.pop() if self.frame and len(frames) == 1 else None
+        if self.private:
+            return
         starts = [self._start(code[k], self.places[k]) for k in given]
         # Where RSP was rounded, the distance to what is above it is not known: only one side can be used
         known = None not in starts and len({side for side, _ in starts}) == 1
@@ -162,24 +164,38 @@ class Stack:
             ins.op_count > 1 and ins.op0_kind == OpKind.MEMORY and any(map(self.is_stack, sources))
 
 
+def may_do_nothing(ins):
+    """Shifts by CL and repeated comparisons leave the flags alone when the count is 0."""
+    if ins.is_string_instruction:
+        return ins.has_rep_prefix or ins.has_repne_prefix
+    return ins.op_count > 0 and ins.op_kind(ins.op_count - 1) == OpKind.REGISTER and ins.op_register(ins.op_count - 1) == Register.CL and \
+        ins.mnemonic in (M.SHL, M.SAL, M.SHR, M.SAR, M.ROL, M.ROR, M.RCL, M.RCR, M.SHLD, M.SHRD)
+
+
+def where(ins, used, stack, rsp, constant):
+    """Whose memory it is: only of this function, constant, or of anyone."""
+    if ins.mnemonic == M.LEAVE:  # reads where RBP says, which is the stack
+        return OURS
+    if used.base == Register.RSP and ins.mnemonic in IMPLICIT and (
+            ins.mnemonic not in (M.PUSH, M.POP, M.CALL) or ins.op_count == 0 or ins.op0_kind != OpKind.MEMORY or
+            ins.memory_base != Register.RSP or used.displacement != ins.memory_displacement):
+        return OURS
+    if stack.only_ours(used, rsp):
+        return OURS
+    if ins.is_ip_rel_memory_operand and used.base == used.index == Register.NONE and constant(ins.ip_rel_memory_address):
+        return CONSTANT
+    if used.segment == Register.FS and used.base == used.index == Register.NONE and used.displacement == 0 and used.access == OpAccess.READ:
+        return CONSTANT  # where the variables of the thread are
+    return SHARED
+
+
 def accesses(ins, stack, rsp, constant):
     """(loads, stores) of memory that other threads may see."""
     loads = stores = False
     for used in FACTORY.info(ins).used_memory():
-        if used.access in NOT_AN_ACCESS:
-            continue
-        if used.base == Register.RSP and ins.mnemonic in IMPLICIT and (
-                ins.mnemonic not in (M.PUSH, M.POP, M.CALL) or ins.op_count == 0 or ins.op0_kind != OpKind.MEMORY or
-                ins.memory_base != Register.RSP or used.displacement != ins.memory_displacement):
-            continue
-        if stack.only_ours(used, rsp):
-            continue
-        if ins.is_ip_rel_memory_operand and used.base == used.index == Register.NONE and constant(ins.ip_rel_memory_address):
-            continue
-        loads |= used.access in READS
-        stores |= used.access in WRITES
-    if ins.mnemonic == M.LEAVE:  # reads where RBP says, which is the stack
-        loads = False
+        if used.access not in NOT_AN_ACCESS and where(ins, used, stack, rsp, constant) == SHARED:
+            loads |= used.access in READS
+            stores |= used.access in WRITES
     return loads, stores
 
 
@@ -188,26 +204,27 @@ def small_load(ins):
     return not indivisible(ins) and not ins.is_string_instruction and 0 < MemorySizeExt.size(ins.memory_size) <= 8
 
 
-def plan(code, following, constant, start):
+def plan(code, following, constant, start, loose=()):
     """For each instruction: (the barrier that goes before it, or None; how its load makes the rest wait, or None; does its
     address take `chain`?).
-    `following`: the addresses each one may go to."""
+    `following`: the addresses each one may go to. `loose`: the positions of the loads that choose nothing (decide.py)."""
     if not code:
         return []
     index = {ins.ip: k for k, ins in enumerate(code)}
     after = [[index[a] for a in targets if a in index] for targets in following]
     stack = Stack(code, after, index[start])
     data = [is_data(ins) for ins in code]
+    apart = [data[k] or k in loose for k in range(len(code))]  # its load is of data
     facts = []
     for k, ins in enumerate(code):
         call = ins.flow_control in (FLOW.CALL, FLOW.INDIRECT_CALL)
         leaves = call or ins.flow_control == FLOW.RETURN or any(a not in index for a in following[k])
         rsp = None if stack.private else stack.places[k]
         facts.append((*accesses(ins, stack, rsp, constant), indivisible(ins), ins.mnemonic in FENCES, call, leaves))
-    small = [loads and not data[k] and small_load(ins) for k, (ins, (loads, *_)) in enumerate(zip(code, facts))]
+    small = [loads and not apart[k] and small_load(ins) for k, (ins, (loads, *_)) in enumerate(zip(code, facts))]
     addressed = [not ins.is_string_instruction and OpKind.MEMORY in [ins.op_kind(i) for i in range(ins.op_count)] for ins in code]
     chained = [False] * len(code)
-    last = [loads and leaves and not atomic for loads, _, atomic, _, _, leaves in facts]  # no one after it to wait
+    last = [loads and leaves and not atomic and not apart[k] for k, (loads, _, atomic, _, _, leaves) in enumerate(facts)]  # no one after it to wait
 
     def step(k, before, ordered):
         """(what has to be waited for before the instruction, what is waiting after it)"""
@@ -217,10 +234,10 @@ def plan(code, following, constant, start):
             need |= before & (STORED | DATA)
         done = need & STORED | (SIMPLE | DATA if need & (SIMPLE | DATA) else 0)  # a barrier does not choose the loads
         waiting = before & ~done | (STORED if stores else 0)
-        if done & SIMPLE or loads and not data[k]:  # what waits for this load waits for the ones that it waited for
+        if done & SIMPLE or loads and not apart[k]:  # what waits for this load waits for the ones that it waited for
             waiting &= ~CHAIN
         if loads and not ordered:
-            waiting |= DATA if data[k] else SIMPLE
+            waiting |= DATA if apart[k] else SIMPLE
         if chained[k]:
             waiting |= CHAIN
         return need, 0 if atomic or fence else STORED | DATA if call else waiting
@@ -263,7 +280,7 @@ def plan(code, following, constant, start):
         for k in range(len(code) - 1, -1, -1):
             loads, stores, atomic, fence, _, leaves = facts[k]
             if loads or stores:
-                now = addressed[k] and (atomic or loads and not data[k] or not leaves and all(fine[target] for target in after[k]))
+                now = addressed[k] and (atomic or loads and not apart[k] or not leaves and all(fine[target] for target in after[k]))
             else:
                 now = not leaves and (fence or all(fine[target] for target in after[k]))
             if now != fine[k]:
