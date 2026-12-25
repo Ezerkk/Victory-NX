@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
+#include "patience.h"
 #include <sys/stat.h>
 
 void test_note(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -769,9 +770,9 @@ static void *stop_it(void *unused) {
     return NULL;
 }
 int test_break(void) {
-    const Result patience = appletSetDelayTimeToAbortOnGpuError(86400000000000ull);
-    if (R_FAILED(patience)) { /* it would be closed: this is known, and nothing else is learned */
-        test_note("pulado: o sistema não aceitou esperar (%#x)", patience);
+    const unsigned patience = patience_start();
+    if (patience < 30) { /* it would be closed: this is known, and nothing else is learned */
+        test_note("pulado: o sistema só aceitou esperar %u s (%#x)", patience, patience_refused);
         return 0;
     }
     const uint32_t *in;
@@ -795,6 +796,6 @@ int test_break(void) {
     /* The system closes who made the video card stop, 7 to 9 seconds later, unless it was asked to wait: then the file
      * would still say that this test is running */
     svcSleepThread(20000000000ll);
-    test_note("parou e voltou %u vezes, e 20 s depois o sistema não fechou o programa; %s; %s", faults, told[0], told[1]);
+    test_note("parou e voltou %u vezes, e 20 s depois o sistema não fechou o programa; aceitou esperar %u s, e pode fechar depois disso; %s; %s", faults, patience, told[0], told[1]);
     return 0;
 }
