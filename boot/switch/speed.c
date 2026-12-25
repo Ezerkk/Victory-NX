@@ -7,20 +7,25 @@
 #include <stdio.h>
 #include <switch.h>
 
-enum { HANDHELD = 0x00020004 }; /* processor 1020 MHz, video card 384 MHz, memory 1331.2 MHz */
+/* The processor at 1020 MHz and the memory at 1331.2 MHz in both: the video card at 460.8 MHz, and if refused at 384 MHz */
+static const u32 handheld[] = {0x92220008, 0x00020004};
 static u32 usual; /* 0: nothing was changed */
 
 void speed_start(void) {
-    u32 before = 0, after = 0;
+    u32 before = 0;
     Result result = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &before);
-    if (R_SUCCEEDED(result)) result = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, HANDHELD);
     if (R_FAILED(result)) {
-        printf("velocidade: o sistema não deixou mudar (%#x); fica como estava\n", result);
+        printf("velocidade: não consegui ler o modo (%#x); fica como estava\n", result);
         return;
     }
-    usual = before;
-    apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &after);
-    printf("velocidade: modo portátil era %#x, pedi %#x, ficou %#x\n", before, HANDHELD, after);
+    for (size_t i = 0; i < sizeof handheld / sizeof *handheld; ++i) {
+        u32 after = 0;
+        result = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, handheld[i]);
+        if (R_SUCCEEDED(result)) usual = before;
+        apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &after);
+        printf("velocidade: modo portátil era %#x, pedi %#x (resposta %#x), ficou %#x\n", before, handheld[i], result, after);
+        if (after == handheld[i]) return;
+    }
 }
 
 void speed_report(void) {
