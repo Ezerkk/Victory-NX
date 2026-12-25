@@ -1799,7 +1799,9 @@ void BindInputs(const Ready& r, const Regs& regs, uint32_t vertices, uint32_t in
     }
     dkCmdBufBindVtxAttribState(cmd, attributes, last);
     dkCmdBufBindVtxBufferState(cmd, states, used);
-    if (used) dkCmdBufBindVtxBuffers(cmd, 0, buffers, used);
+    /* One at a time: deko3d 0.5.0 asks for 5 words for each, and writes 6. With three, what is past the end of a block of
+     * commands was written too, and the video card stops. OlympusPort found it. One always fits. */
+    for (uint32_t i = 0; i < used; ++i) dkCmdBufBindVtxBuffers(cmd, i, buffers + i, 1);
 }
 int fills_asked = 1; // by video_fills
 /* A draw that writes no color and puts the same depth in all there is to draw on, as games do to clear it, is done as a

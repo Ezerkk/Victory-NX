@@ -769,6 +769,11 @@ static void *stop_it(void *unused) {
     return NULL;
 }
 int test_break(void) {
+    const Result patience = appletSetDelayTimeToAbortOnGpuError(86400000000000ull);
+    if (R_FAILED(patience)) { /* it would be closed: this is known, and nothing else is learned */
+        test_note("pulado: o sistema não aceitou esperar (%#x)", patience);
+        return 0;
+    }
     const uint32_t *in;
     uint32_t *out;
     memory = memalign(256, TEST_MEMORY);
@@ -787,6 +792,9 @@ int test_break(void) {
         check_failed("placa de vídeo", 0, problems, 0, 1);
     }
     CHECK(strstr(told[0], "0x1000"));
-    test_note("parou e voltou %u vezes; %s; %s", faults, told[0], told[1]);
+    /* The system closes who made the video card stop, 7 to 9 seconds later, unless it was asked to wait: then the file
+     * would still say that this test is running */
+    svcSleepThread(20000000000ll);
+    test_note("parou e voltou %u vezes, e 20 s depois o sistema não fechou o programa; %s; %s", faults, told[0], told[1]);
     return 0;
 }

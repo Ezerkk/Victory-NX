@@ -30,7 +30,7 @@ O que já foi reaproveitado:
 | `video/texture.cpp` | Adaptado de `switch/gpulib/shim/gow3_texture.cpp` do OlympusPort, de KaueSantosOFC, que segue `tiling.comp` e `image_info.cpp` do shadPS4 |
 | `video/draw.cpp`, `video/corners.h` | Adaptados de `gow3_render.cpp`, `gow3_render_dk.cpp` e `gow3_render_common.cpp` (`switch/gpulib/shim` do OlympusPort, de KaueSantosOFC), com as regras do shadPS4 |
 | `shaders/bounds.h` | Ideia de limitar os lugares calculados conforme `BoundStorageAccesses`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC; o código foi escrito para este projeto |
-| `video/fault.h` | Leitura do erro da placa conforme `gow3_dk_sys.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, e o deko3d, de fincs (zlib) |
+| `video/fault.h` | Leitura do erro da placa conforme `gow3_dk_sys.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, e o deko3d, de fincs (zlib); que o sistema fecha o programa depois, e que `dkCmdBufBindVtxBuffers` escreve mais do que reserva, também foi achado pelo OlympusPort |
 | `video/commands.h` | O defeito do deko3d 0.5.0 e a ideia da correção são do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `third_party/deko3d/o2n-deko3d.patch`), de traumzip e contribuidores; o código daqui foi escrito para este projeto |
 | `shaders/patches/control_flow.patch` | Correções do shadPS4, commit `620a7e1` |
 | `shaders/patches/user_data.patch` | Correção nossa em `switch/gpulib/shim/xbyak_interp.cpp` do OlympusPort, de KaueSantosOFC |
