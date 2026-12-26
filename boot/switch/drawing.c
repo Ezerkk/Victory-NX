@@ -86,6 +86,18 @@ void drawing_written(void) {
     video_written();
     pthread_mutex_unlock(&lock);
 }
+/* Only of the thread that runs the commands, as looks.h wants, and without what the lock is for */
+void drawing_touched(uint64_t address, uint64_t size) { video_touched(address, size); }
+void drawing_sent(bool first) { video_sent(first); }
+static atomic_bool looking;
+void device_thread(void *(*run)(void *), void *argument); /* of devices.h, whose Event is not the one of libnx */
+static void *look(void *nothing) {
+    host_thread(700, "conferência"); /* as one of the program */
+    video_look();
+    return nothing;
+}
+void drawing_start(void) { if (!atomic_exchange(&looking, true)) device_thread(look, NULL); }
+void drawing_stop(void) { if (atomic_exchange(&looking, false)) video_look_stop(); }
 bool drawing_something(void) { return something; }
 uint64_t drawing_frames(void) { return atomic_load(&frames); }
 bool drawing_window(void *window) {
@@ -141,6 +153,8 @@ void drawing_report(void) {
         for (int k = 0; k < 2; ++k) if (s.near_frames[k]) printf(", %s: %.2f ms em %llu", k ? "de perto" : "direta", (double)s.near_time[k] / 1e6 / (double)s.near_frames[k], (unsigned long long)s.near_frames[k]);
         printf("\n");
     }
+    if (frames) printf("desenho: conferência do que mudou, por quadro: %.0f adiantadas pela outra thread, %.0f na hora; %llu quadros em que ela ainda não tinha acabado\n",
+                       (double)(s.looked_ahead - before.looked_ahead) / (double)frames, (double)(s.looked_here - before.looked_here) / (double)frames, (unsigned long long)(s.looked_late - before.looked_late));
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {
         double total = 0;

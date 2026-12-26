@@ -474,7 +474,7 @@ static void test_computed(void) {
 }
 
 /* Corners that stay the same are copied once, and when they change the draw does too, in the same frame */
-static void test_kept(void) {
+static void keep(bool ahead) { /* ahead: as the game does it, with another thread that looks before */
     enum { CORNERS = 48, FRAMES = 40 };
     static const float squares[2][4][2] = {{{0, 0}, {SIDE / 2, 0}, {0, SIDE}, {SIDE / 2, SIDE}}, {{SIDE / 2, 0}, {SIDE, 0}, {SIDE / 2, SIDE}, {SIDE, SIDE}}};
     uint32_t *const table = (uint32_t *)(memory + 0x6100); /* how many corners there are, in the two places that say it */
@@ -490,6 +490,10 @@ static void test_kept(void) {
         float at[CORNERS][2];
         for (int i = 0; i < CORNERS; ++i) memcpy(at[i], squares[right][(const int[]){0, 1, 2, 2, 1, 3}[i % 6]], 8);
         corners(CORNERS, at, touched ? green_color : red_color);
+        if (ahead) {
+            video_sent(1);
+            svcSleepThread(200000);
+        }
         draw(CORNERS);
         const bool looks = !frame || frame == FRAMES - 1 || frame == FRAMES || frame >= 2 * FRAMES - 1;
         if (!looks) { video_present(FIRST, SIDE, SIDE, 0); continue; }
@@ -504,6 +508,21 @@ static void test_kept(void) {
     if (problem_here) fail("pontos guardados: %s; %s", problem_here, said);
     if (after.kept_used == before.kept_used || after.kept_changed - before.kept_changed != 2)
         fail("pontos guardados: %llu bytes, %llu mudaram", (unsigned long long)(after.kept_used - before.kept_used), (unsigned long long)(after.kept_changed - before.kept_changed));
+    if (ahead && after.looked_ahead == before.looked_ahead) fail("a outra thread não conferiu nada");
+}
+static void test_kept(void) { keep(false); }
+static void *look_ahead(void *unused) { video_look(); return unused; }
+static void test_ahead(void) {
+    pthread_t other;
+    if (pthread_create(&other, NULL, look_ahead, NULL)) fail("a thread que confere não começou");
+    jmp_buf outside;
+    memcpy(&outside, &failed, sizeof failed);
+    const bool good = !setjmp(failed);
+    if (good) keep(true);
+    memcpy(&failed, &outside, sizeof failed);
+    video_look_stop();
+    pthread_join(other, NULL);
+    if (!good) longjmp(failed, 1);
 }
 
 /* A rectangle that puts one depth everywhere is a clear; one that leaves something out is not */
@@ -706,7 +725,7 @@ static void test_same_frame(void) {
     EACH("textura que virou superfície", red);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_fill, test_gamma, test_changed, test_same_frame};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_ahead, test_fill, test_gamma, test_changed, test_same_frame};
 enum { TESTS = sizeof tests / sizeof *tests };
 static void *run(void *unused) {
     (void)unused;
@@ -771,7 +790,7 @@ int test_draw(void) {
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     for (int pass = 1; pass < PASSES; ++pass) { CHECK_EQ(compiled[pass], 0); CHECK_EQ(translated[pass], 0); }
     CHECK_EQ(unlike, 0);
-    test_note("17 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+    test_note("18 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
               milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;

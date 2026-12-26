@@ -83,6 +83,7 @@ static void write_memory(uint64_t address, const void *from, size_t size) {
         __atomic_store_n((uint64_t *)(uintptr_t)address, value, __ATOMIC_RELEASE);
     } else memmove((void *)(uintptr_t)address, from, size);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (current == queues) drawing_touched(address, size);
 }
 static bool from_shared(uint64_t address, uint32_t place, size_t size) { /* GDS: only the shaders write there, so zeros */
     if (place > SHARED || size > SHARED - place) return false;
@@ -206,6 +207,7 @@ static void occlusion(const uint32_t *p) {
     const uint64_t value = pixels | 1ull << 63;
     for (int i = 0; i < OCCLUSION_PAIRS; ++i) results[2 * i] = value;
     pixels += 0x2ffffff;
+    drawing_touched((uintptr_t)results, OCCLUSION_PAIRS * 16);
 }
 static void copy_dma(const uint32_t *p) {
     const uint32_t to = p[0] >> 20 & 3, from = p[0] >> 29 & 3, size = p[5] & 0x1fffff;
@@ -222,6 +224,7 @@ static void copy_dma(const uint32_t *p) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (uint32_t i = 0; i < size / 4; ++i) ((uint32_t *)(uintptr_t)address)[i] = p[1];
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    drawing_touched(address, size);
     drawing_written();
 }
 static void copy_data(const uint32_t *p) {
@@ -369,6 +372,7 @@ static void *run_queue(void *argument) {
         q->depth = work.constants_size ? 1 : 0;
         q->levels[0] = (Level){work.constants, work.constants + work.constants_size};
         if (q == queues) {
+            drawing_sent(frame_starts);
             if (frame_starts) early = ahead_next(work.commands);
             frame_starts = false;
             ahead_read((uintptr_t)work.commands, work.size * 4);
@@ -396,13 +400,17 @@ void gpu_wake(void) {
     pthread_mutex_lock(&lock);
     pthread_cond_broadcast(&work_arrived);
     pthread_mutex_unlock(&lock);
+    drawing_stop();
 }
 
 static void add_work(Queue *q, Work work) { /* with the lock */
     while (frame_ended || q->count == WORKS) pthread_cond_wait(&work_done, &lock);
     q->works[(q->first + q->count++) % WORKS] = work;
     ++waiting;
-    if (!q->started) device_thread(run_queue, q);
+    if (!q->started) {
+        device_thread(run_queue, q);
+        if (q == queues) drawing_start();
+    }
     q->started = true;
     pthread_cond_broadcast(&work_arrived);
 }

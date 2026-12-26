@@ -35,7 +35,7 @@
 #include "glsl.h"
 #include "indices.h"
 #include "fill.h"
-#include "kept.h"
+#include "looks.h"
 #include "once.h"
 #include "outputs.h"
 #include "pack.h"
@@ -465,8 +465,10 @@ DkGpuAddr Push(const void* data, uint32_t size) {
 }
 uint64_t Sample(uint64_t address, uint64_t span, uint32_t points);
 /* What has been the same for a while in the program's memory has a copy that stays */
+Video::Looks looks;
 struct Same {
     Video::Steady steady;
+    Video::Looks::Ticket ticket; // for the next frame
     Place place;
     uint64_t used = 0;
     uint32_t highest = 0, highest_of = 0; // of the indices; highest_of: which kind of them, or 0 if nobody looked
@@ -484,7 +486,12 @@ DkGpuAddr Keep(uint64_t key, uint64_t address, uint32_t size) { // 0: it has to 
     Same& k = kept[key];
     k.used = frame;
     const auto* const from = reinterpret_cast<const uint8_t*>(uintptr_t(address));
-    if (!k.steady.Look(from, size, frame)) {
+    Video::Parts parts;
+    looks.Get(k.ticket, &parts);
+    const bool same = k.steady.Look(from, size, frame, parts);
+    const Video::Parts next = k.steady.Next(size, frame + 1);
+    k.ticket = looks.AskParts(from, size, next.first, next.count);
+    if (!same) {
         stats.kept_changed += k.place.chunk != nullptr;
         Release(k);
         return 0;
@@ -992,6 +999,7 @@ void GiveBack(const Slot::Back& back) { // when the video card is done with it
     if (!Video::Store(back.address, back.mode, back.bytes * 8, back.width, back.height, 0, back.width, back.height, rows.data())) return;
     t.sum = Readable(back.address, t.bytes) ? Sample(back.address, t.bytes, Few) : 0; // it is still the same surface
     for (uint32_t i = 0; i < 2 && back.bytes == 4 && back.height > 4; ++i) memcpy(&t.seen[i], &rows[(size_t(i) * 4 * back.width + i * 4) * 4], 4);
+    looks.Wrote(back.address, t.bytes);
     ++stats.returned;
 }
 bool TakeClear(uint64_t address) { // the table is known from now on
@@ -1031,6 +1039,7 @@ struct Texture {
     uint32_t levels = 1, slices = 1;
     uint64_t address = 0, span = 0, checked = 0, used = 0, uploaded = 0; // the last three: frames
     Video::Glance glance;
+    Video::Looks::Ticket ticket; // for the next frame
     uint32_t news = 0; // Changes::Of(address) when it was read
     std::unordered_map<uint64_t, uint32_t> descriptors;
     bool bad = false;
@@ -1076,10 +1085,13 @@ Texture* TextureFor(const AmdGpu::Image& image) {
             Video::Decoded again;
             if (Video::Decode(image, true, 2048, again)) Upload(t, again);
             t.glance.Take(memory, t.span);
+            t.ticket = looks.AskGlance(memory, t.span, t.glance.Next());
             ++stats.reloaded;
             return &t;
         }
-        if (t.glance.Same(memory, t.span)) return &t;
+        const bool same = t.glance.Same(memory, t.span, looks.Get(t.ticket));
+        t.ticket = looks.AskGlance(memory, t.span, t.glance.Next());
+        if (same) return &t;
         t.glance.Take(memory, t.span); // before it is read: what comes in the meantime is new again
         Video::Decoded again;
         if (Video::Decode(image, true, 2048, again)) Upload(t, again);
@@ -2410,6 +2422,10 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
 extern "C" void video_changed(uint64_t address, uint64_t size) { changes.Tell(address, size); }
 /* Something was written in the program's memory in the middle of the frame: what is in the ring may be old */
 extern "C" void video_written(void) { Old(); }
+extern "C" void video_touched(uint64_t address, uint64_t size) { looks.Wrote(address, size); }
+extern "C" void video_sent(int first) { first ? looks.Start() : looks.Distrust(); }
+extern "C" void video_look(void) { looks.Work([](uint64_t address, uint64_t size) { return Readable(address, size); }); }
+extern "C" void video_look_stop(void) { looks.Stop(); }
 
 extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra) {
     const struct Timed { Timed() { Spent(VIDEO_OUTSIDE); } ~Timed() { Spent(VIDEO_SUBMIT); } } timed;
@@ -2463,7 +2479,10 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
     return bytes;
 }
 
-extern "C" void video_stats(VideoStats* out) { *out = stats; }
+extern "C" void video_stats(VideoStats* out) {
+    *out = stats;
+    out->looked_ahead = looks.ahead, out->looked_here = looks.here, out->looked_late = looks.late;
+}
 extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? always : 0; }
 extern "C" void video_near(int always) { near_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }
@@ -2475,6 +2494,7 @@ extern "C" void video_break(void) {
 }
 
 extern "C" void video_stop(void) {
+    looks.Quiet();
     End();
     video_window(nullptr);
     dkQueueWaitIdle(queue);

@@ -75,6 +75,14 @@ int main() {
         bool same = true;
         for (int i = 0; i < 100; ++i) same &= g.Same(data.data(), span);
         check("a textura que não muda", same);
+        for (int i = 0; i < 40; ++i) { // what someone else looked at before gives the same answers
+            uint64_t now[2], then[2];
+            Video::Glance other_one = g;
+            Video::Glance::Some(data.data(), span, g.Next(), now);
+            Video::Glance::Some(other.data(), span, g.Next(), then);
+            same &= !other_one.Same(data.data(), span, then) && g.Same(other.data(), span, now);
+        }
+        check("o que foi olhado antes", same);
         check("outra textura no lugar é vista na hora", !g.Same(other.data(), span));
         const auto looks = [&](uint32_t from, uint32_t size) { // how many until the change is seen, at the worst time to begin
             auto touched = data;
@@ -90,13 +98,11 @@ int main() {
             return most;
         };
         for (uint32_t i = 0; i < 8; ++i) {
-            const uint32_t at = uint32_t(uint64_t(span) * i / 8), step = std::max(64u, span / 4096 & ~63u);
+            const uint32_t at = uint32_t(uint64_t(span) * i / 8) & ~63u, step = std::max(64u, span / 4096 & ~63u);
             const auto piece = [&](uint32_t lines) { return looks(at, std::min(lines * step + 64, span - at)); }; // so many whole ones
-            check("uma parte em 128 é vista na hora", looks(at, std::min(span / 64 + 64, span - at)) == 1);
-            check("quatro linhas, em 9 quadros", piece(4) <= 9);
-            check("duas, em 23", piece(2) <= 23);
-            check("uma, em 32", piece(1) <= 32);
-            if (span <= 262144) check("e um byte, onde estiver", looks(at + (span - at) / 3, 1) <= 32);
+            check("uma parte em 64 é vista na hora", looks(at, std::min(std::max(span / 64, 64u) + 64, span - at)) == 1);
+            check("uma linha, em 16 quadros", piece(1) <= 16);
+            if (span <= 262144) check("e um byte, onde estiver", looks(at + (span - at) / 3, 1) <= 16);
         }
     }
     if (!wrong) puts("pontos guardados: ok");

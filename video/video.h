@@ -49,6 +49,7 @@ typedef struct {
     unsigned moved;                     /* draws that ask for their depth to be moved, what is not done */
     unsigned heavy_turn;                /* how many times these were measured, each one in a few frames */
     VideoHeavy heaviest[VIDEO_HEAVIEST];
+    uint64_t looked_ahead, looked_here, looked_late; /* what may have changed: seen by video_look before, and not; and frames when that was still busy */
     uint64_t compared, repeated;        /* of those, the ones that were looked at, and the ones that the frame before had */
     uint64_t shaded[VIDEO_KINDS], unshaded; /* pixels that a shader gave colors to; draws whose shader only gave colors that no one writes */
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
@@ -80,6 +81,12 @@ int video_present(uint64_t address, uint32_t width, uint32_t height, int bgra); 
  * changed. This one may be called at any time, by any thread. */
 void video_changed(uint64_t address, uint64_t size);
 void video_written(void); /* the program's memory changed in the middle of a frame */
+/* For a thread of its own, if there is a core with nothing to do: it looks at what may have changed before who draws gets
+ * there. Until video_look_stop. Without video_sent it does nothing; with it, who draws tells of all that it writes */
+void video_sent(int first);                          /* the program sent commands, and wrote all that is for them. first: of this frame */
+void video_touched(uint64_t address, uint64_t size); /* who runs the commands wrote here */
+void video_look(void);
+void video_look_stop(void);
 /* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say`;
  * every draw of it also goes to the file `all`, if it is not NULL */
 void video_photo(uint32_t *pixels, const char *all);

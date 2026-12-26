@@ -16,6 +16,10 @@ void drawing_report(void);
 uint64_t drawing_frames(void);      /* how many were shown */
 void drawing_changed(uint64_t address, uint64_t size); /* all of this is new: a picture of a film. From any thread */
 void drawing_written(void);         /* the program's memory changed in the middle of a frame */
+void drawing_touched(uint64_t address, uint64_t size); /* the commands of the graphics wrote here. Always, before drawing_written if it is the case */
+void drawing_sent(bool first);      /* the program sent commands. first: of a frame */
+void drawing_start(void);           /* a second thread, which works ahead of who draws; and its end, for devices_stop */
+void drawing_stop(void);
 void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720; and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
 enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
@@ -29,6 +33,10 @@ static inline void drawing_present(const void *surface, uint32_t width, uint32_t
 static inline void drawing_report(void) {}
 static inline void drawing_changed(uint64_t address, uint64_t size) { (void)address, (void)size; }
 static inline void drawing_written(void) {}
+static inline void drawing_touched(uint64_t address, uint64_t size) { (void)address, (void)size; }
+static inline void drawing_sent(bool first) { (void)first; }
+static inline void drawing_start(void) {}
+static inline void drawing_stop(void) {}
 enum { DEVICE_STACK = 256 << 10 };
 #endif
 #endif

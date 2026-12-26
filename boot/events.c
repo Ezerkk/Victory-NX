@@ -23,7 +23,7 @@ static pthread_cond_t arrived = PTHREAD_COND_INITIALIZER; /* for all: there are 
 static Queue queues[QUEUES];
 
 static pthread_mutex_t device_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_t device_threads[1 + 1 + 1 + 64]; /* the screen, the sound and the queues of the video card */
+static pthread_t device_threads[1 + 1 + 1 + 1 + 64]; /* the screen, the sound, who looks for what changed and the queues of the video card */
 static int device_count;
 volatile bool devices_stopping;
 
