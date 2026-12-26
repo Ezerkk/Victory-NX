@@ -475,7 +475,9 @@ static void test_computed(void) {
 
 /* Corners that stay the same are copied once, and when they change the draw does too, in the same frame */
 static void keep(bool ahead) { /* ahead: as the game does it, with another thread that looks before */
-    enum { CORNERS = 48, FRAMES = 40 };
+    /* Another size in the second time: what is at the same place with the same size is known as one that changes, and is not kept */
+    enum { MOST = 60, FRAMES = 40 };
+    const int CORNERS = ahead ? MOST : 48;
     static const float squares[2][4][2] = {{{0, 0}, {SIDE / 2, 0}, {0, SIDE}, {SIDE / 2, SIDE}}, {{SIDE / 2, 0}, {SIDE, 0}, {SIDE / 2, SIDE}, {SIDE, SIDE}}};
     uint32_t *const table = (uint32_t *)(memory + 0x6100); /* how many corners there are, in the two places that say it */
     const uint32_t few[2] = {table[2], table[6]};
@@ -487,7 +489,7 @@ static void keep(bool ahead) { /* ahead: as the game does it, with another threa
         const bool right = frame >= FRAMES, touched = frame == 2 * FRAMES;
         begin(PLAIN, FIRST, TRIANGLES);
         r[0xa08e] = 15;
-        float at[CORNERS][2];
+        float at[MOST][2];
         for (int i = 0; i < CORNERS; ++i) memcpy(at[i], squares[right][(const int[]){0, 1, 2, 2, 1, 3}[i % 6]], 8);
         corners(CORNERS, at, touched ? green_color : red_color);
         if (ahead) {

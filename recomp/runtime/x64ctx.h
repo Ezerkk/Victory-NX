@@ -136,6 +136,17 @@ void x64_order_takes(int on); /* do the next accesses take it? */
 #define X64_LOADED() X64_ORDER_LOADS()
 #endif
 
+/* This memory will be read, or written, after the next barriers (recomp/soon.py). It changes nothing: with X64_NOT_SOON it is
+ * left out, to measure what it gives. sure: it always gets there */
+#if defined(X64_ORDER_WATCH)
+void x64_order_soon(uint64_t address, int sure);
+#define X64_SOON(address, write, sure) x64_order_soon(address, sure)
+#elif defined(__aarch64__) && !defined(X64_NOT_SOON)
+#define X64_SOON(address, write, sure) __builtin_prefetch((const void *)(uintptr_t)(address), write, 3)
+#else
+#define X64_SOON(address, write, sure) (void)(address)
+#endif
+
 /* A load that everything after it waits for. ARM has an instruction for that, which costs about half of a barrier, but
  * it refuses an address that is not a multiple of the size. */
 #if defined(__aarch64__) && !defined(X64_UNORDERED)

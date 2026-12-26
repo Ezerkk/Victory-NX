@@ -17,6 +17,7 @@ import jumptables
 import order
 import ps4
 import simd
+import soon
 from instructions import FLAGS, HANDLERS, STOPS, Translator
 
 FLOW = FlowControl
@@ -335,6 +336,10 @@ class Program:
         self.missing += [(start, *place) for place in t.missing_at[missing:]]
         following = [[index[a] for a in targets if a in index] for targets in following]
         labels = {index[a]: f"L_{a:x}" for a in {int(a, 16) for body in bodies for a in GOTO.findall("\n".join(body))}}
+        early = {}
+        for k, said in soon.soon(code, self.following(start), plan).items():
+            early[k] = [f"X64_SOON({t.plain_address(code[at])}, {int(write)}, {int(sure)});" for at, write, sure in said]
+            self.barriers["avisos"] += len(said)
         shift = int(bool(code) and code[0].ip != start)
         if shift:
             labels[index[start]] = f"L_{start:x}"
@@ -342,7 +347,7 @@ class Program:
             following = [[index[start] + 1], *([k + 1 for k in targets] for targets in following)]
             labels = {k + 1: label for k, label in labels.items()}
         plain = {k for k, (barrier, how, takes) in enumerate(plan) if not barrier and not how and not takes}
-        return calls.Function(f"{t.prefix}f_{start:x}", start, code, bodies, following, labels, shift), plain
+        return calls.Function(f"{t.prefix}f_{start:x}", start, code, bodies, following, labels, shift, early), plain
 
 
 def flag_names(bits):

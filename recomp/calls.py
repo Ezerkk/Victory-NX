@@ -141,12 +141,14 @@ def spread(bodies, following, labels):
 class Function:
     """A function, before it is written."""
 
-    def __init__(self, name, start, code, bodies, following, labels, shift):
-        """`code`: its instructions; `shift`: how many bodies there are before the first one of them."""
+    def __init__(self, name, start, code, bodies, following, labels, shift, early={}):
+        """`code`: its instructions; `shift`: how many bodies there are before the first one of them; `early`: {position of an
+        instruction: lines that go before it and only name registers with what they will have later} (soon.py)."""
         self.name, self.start = name, start
         self.texts, self.after, self.labels, where = spread(bodies, following, labels)
         self.code = code
         self.where = where[shift:]
+        self.early = {self.where[k]: lines for k, lines in early.items()}
         self.joins = [0] * len(self.texts)
         for targets in self.after:
             for target in targets:
@@ -729,6 +731,7 @@ class Calls:
         for k, text in enumerate(texts):
             if k in f.labels:
                 body.append(f"{f.labels[k]}:;")
+            body += ["    " + line for line in f.early.get(k, ())]
             if self.watch:
                 body += self._saw(f, k, places.get(k, start))
             if sites[k]:

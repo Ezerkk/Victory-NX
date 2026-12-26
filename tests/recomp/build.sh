@@ -39,6 +39,7 @@ done
 pids=()
 "$PY" tests/recomp/test_order.py & pids+=($!)
 "$PY" tests/recomp/test_decide.py & pids+=($!)
+"$PY" tests/recomp/test_soon.py & pids+=($!)
 "$PY" tests/recomp/test_registers.py & pids+=($!)
 "$PY" tests/recomp/test_calls.py & pids+=($!)
 "$PY" tests/recomp/forms.py "$out" & pids+=($!)

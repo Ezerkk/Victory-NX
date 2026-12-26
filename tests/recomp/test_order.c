@@ -104,6 +104,28 @@ static double cost(int way) {
     }
     return (double)(now() - begin) / REPEAT;
 }
+
+/* Nanoseconds to go over an object of 8 lines, with everything in order: as it is, or saying first which lines it will need
+ * (recomp/soon.py). far: each one is somewhere that is not in the cache */
+static double object(uint8_t *memory, size_t size, int loads, int early, int far) {
+    enum { OBJECT = 512, TIMES = 200000 };
+    const size_t count = size / OBJECT;
+    const uint64_t begin = now();
+    for (size_t i = 0; i < TIMES; ++i) {
+        uint8_t *const at = memory + (far ? i * 7919 % count : i % 8) * OBJECT;
+        uint64_t value = i;
+#define EACH(code) code(0) code(64) code(128) code(192) code(256) code(320) code(384) code(448)
+#define SOON_LOAD(n) "prfm pldl1keep, [%1, " #n "]\n\t"
+#define SOON_STORE(n) "prfm pstl1keep, [%1, " #n "]\n\t"
+#define LOAD(n) "add x9, %1, " #n "\n\tldar %0, [x9]\n\t"
+#define STORE(n) "dmb ishst\n\tstr %0, [%1, " #n "]\n\t"
+        if (early && loads) __asm__ volatile(EACH(SOON_LOAD) : "+r"(value) : "r"(at) : "memory");
+        if (early && !loads) __asm__ volatile(EACH(SOON_STORE) : "+r"(value) : "r"(at) : "memory");
+        if (loads) __asm__ volatile(EACH(LOAD) : "+r"(value) : "r"(at) : "x9", "memory");
+        else __asm__ volatile(EACH(STORE) : "+r"(value) : "r"(at) : "memory");
+    }
+    return (double)(now() - begin) / TIMES;
+}
 #endif
 
 int main(void) {
@@ -112,6 +134,7 @@ int main(void) {
     FILE *file = fopen(REPORT, "w");
     static const int cores[PAIRS][2] = {{1, 2}, {2, 1}, {0, 2}};
     uint64_t with = 0, without = 0, time_with = 0, time_without = 0;
+    char soon[80] = "";
     for (int i = 0; i < 2 * PAIRS; ++i) {
         const int *const pair = cores[i / 2], data = i % 2;
         const uint64_t a = late(x64_functions, data, pair[0], pair[1]), b = late(x64_unordered_functions, data, pair[0], pair[1]);
@@ -133,9 +156,22 @@ int main(void) {
         const double ns = cost(i);
         if (file) fprintf(file, "%s: %.2f ns\n", ways[i], ns);
     }
+    const size_t large = 32 << 20;
+    uint8_t *const memory = aligned_alloc(4096, large);
+    if (memory) {
+        double ns[8];
+        memset(memory, 1, large);
+        for (int i = 0; i < 8; ++i) {
+            ns[i] = object(memory, large, i >> 1 & 1, i & 1, i >> 2);
+            if (file) fprintf(file, "objeto de 8 linhas %s, %s%s: %.0f ns\n", i >> 2 ? "fora do cache" : "no cache", i >> 1 & 1 ? "leituras" : "gravacoes",
+                              i & 1 ? ", avisando antes" : "", ns[i]);
+        }
+        free(memory);
+        snprintf(soon, sizeof soon, "; 8 linhas: gravar %.0f/%.0f ns, ler %.0f/%.0f", ns[4], ns[5], ns[6], ns[7]);
+    }
 #endif
     if (file) fclose(file);
-    test_note("atrasadas: %llu com barreiras, %llu sem; tempo com barreiras: %llu%%", (unsigned long long)with, (unsigned long long)without,
-              (unsigned long long)(time_with * 100 / (time_without ? time_without : 1)));
+    test_note("atrasadas: %llu com barreiras, %llu sem; tempo com barreiras: %llu%%%s", (unsigned long long)with, (unsigned long long)without,
+              (unsigned long long)(time_with * 100 / (time_without ? time_without : 1)), soon);
     return with != 0;
 }

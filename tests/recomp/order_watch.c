@@ -16,6 +16,9 @@ static const void *waiting_data; /* the same, of data */
 static const void *waiting_store; /* of either kind */
 static int data; /* the next accesses are of data (2: only the loads): what is data is order.py's own decision too */
 static long checked, in_chain;
+static uint64_t soon[4096]; /* what X64_SOON said that will surely be used, and was not yet */
+static int soon_count;
+static long said;
 static int bad, number;
 
 void x64_trap(X64Ctx *ctx, uint64_t address, const char *what) {
@@ -40,7 +43,18 @@ static void problem(const char *what, const void *first, const void *second) {
     if (bad++ < 10) printf("ordem: %s: %s sem barreira (%p, %p)\n", programs[number].name, what, first, second);
 }
 
+void x64_order_soon(uint64_t address, int sure) {
+    ++said;
+    if (sure && soon_count < (int)(sizeof soon / sizeof *soon)) soon[soon_count++] = address;
+}
+
+static void used(const void *address) {
+    for (int i = soon_count; i-- > 0;)
+        if (soon[i] == (uint64_t)(uintptr_t)address) soon[i] = soon[--soon_count];
+}
+
 static void load(const void *address) {
+    used(address);
     if (!seen_by_others(address)) return;
     ++checked;
     if (waiting_load) problem("leitura depois de leitura", waiting_load, address);
@@ -50,6 +64,7 @@ static void load(const void *address) {
 }
 
 static void store(const void *address) {
+    used(address);
     if (!seen_by_others(address)) return;
     ++checked;
     /* To the same address it is always in order: ADD [m], r */
@@ -86,6 +101,7 @@ void *__tsan_memmove(void *to, const void *from, size_t size) { load(from); stor
 void *__tsan_memset(void *to, int value, size_t size) { store(to); return memset(to, value, size); }
 /* Atomic ones: the store waits for the earlier ones by itself, the load does not */
 static void atomic(const void *address) {
+    used(address);
     if (seen_by_others(address) && waiting_load) problem("atomica depois de leitura", waiting_load, address);
     if (seen_by_others(address) && waiting_chain && !takes) problem("atomica fora da corrente", waiting_chain, address);
 }
@@ -113,10 +129,11 @@ int main(void) {
         for (int round = 0; round < PROGRAM_ROUNDS; ++round) {
             recomp_load(image);
             waiting_load = waiting_chain = waiting_data = waiting_store = NULL;
-            takes = 0;
+            takes = soon_count = 0;
             recomp_run_program(image, number, round, output);
+            if (soon_count && bad++ < 10) printf("ordem: %s: %d avisos de memoria que nao foi usada\n", programs[number].name, soon_count);
         }
     }
-    printf("ordem: %ld acessos de %d programas, %ld leituras encadeadas, %d fora de ordem\n", checked, done, in_chain, bad);
-    return bad != 0 || checked == 0 || in_chain == 0;
+    printf("ordem: %ld acessos de %d programas, %ld leituras encadeadas, %ld avisos, %d erros\n", checked, done, in_chain, said, bad);
+    return bad != 0 || checked == 0 || in_chain == 0 || said == 0;
 }

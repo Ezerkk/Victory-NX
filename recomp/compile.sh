@@ -6,6 +6,7 @@
 #
 # LDAR=1 orders every load by itself, without the chains of recomp/order.py: slower, to compare.
 # UNORDERED=1 leaves the order of the memory out, only to measure what it costs: threads may see things too early.
+# NOT_SOON=1 leaves out what recomp/soon.py says, only to measure what it gives.
 # The objects stay in FOLDER/obj: running it again only compiles what changed. JOBS says how many at the same time.
 # It only shows file names, numbers and what the compiler says, without lines of the code.
 set -euo pipefail
@@ -24,6 +25,7 @@ TMP=$(cygpath -m "$PWD/$objects" 2>/dev/null || echo "$PWD/$objects"); export TM
 options=("${flags[@]/#-g/-g0}" "${translated[@]}" "${generated[@]}" -fno-diagnostics-show-caret -I"$folder")
 [[ -z ${LDAR:-} ]] || options+=(-DX64_LDAR)
 [[ -z ${UNORDERED:-} ]] || options+=(-DX64_UNORDERED)
+[[ -z ${NOT_SOON:-} ]] || options+=(-DX64_NOT_SOON)
 printf '%s\n' "${options[@]}" > "$objects/options.new"
 cmp -s "$objects/options.new" "$objects/options" || cp "$objects/options.new" "$objects/options"
 
