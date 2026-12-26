@@ -390,35 +390,39 @@ static void test_resized(void) {
     const uint8_t *a = pixels + 4 * (SIDE + SIDE / 4), *b = pixels + 4 * (SIDE * SIDE - 2);
     if (!good) fail("outra resolução: %02x%02x%02x%02x e %02x%02x%02x%02x; %s", a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], said);
 }
-/* The image made larger by FSR, and the menu over it. A photo is a screen of 1280x720 */
+/* The image made larger by each filter, and the menu over it. A photo is a screen of 1280x720 */
+static const char *const filters[VIDEO_FILTERS] = {"simples", "nitidez", "SGSR", "FSR", "FSR da AMD"};
 static void test_filter(void) {
     static uint32_t seen[1280 * 720], over[64 * 40];
-    for (size_t i = 0; i < sizeof over / sizeof *over; ++i) over[i] = 0xffff0000; /* blue */
-    memset(seen, 0, sizeof seen);
-    video_filter(VIDEO_FSR);
-    video_anisotropy(16);
-    video_overlay(over, 60, 40, 64);
-    video_photo(seen, NULL);
-    look(FIFTH);
-    begin(PLAIN, FIFTH, STRIP);
-    corners(4, whole, red_color);
-    draw(4);
-    begin(PLAIN, FIFTH, STRIP);
-    corners(4, left, green_color);
-    draw(4);
-    quiet = true; /* what it tells is for the game */
-    look(FIFTH);
-    quiet = false;
-    video_overlay(NULL, 0, 0, 0);
-    video_filter(VIDEO_BILINEAR);
-    video_anisotropy(1);
     static const struct { int x, y; uint32_t color; const char *what; } points[] = {
         {0, 0, 0xff00ff00, "canto"}, {600, 100, 0xff00ff00, "esquerda"}, {680, 100, 0xff0000ff, "direita"}, {1279, 719, 0xff0000ff, "outro canto"},
-        {640, 360, 0xffff0000, "menu"}, {611, 341, 0xffff0000, "canto do menu"}, {668, 378, 0xffff0000, "outro canto do menu"}, {600, 360, 0xff00ff00, "ao lado do menu"}, {640, 335, 0, NULL}, {680, 360, 0xff0000ff, "ao outro lado do menu"}};
-    for (size_t i = 0; i < sizeof points / sizeof *points; ++i) {
-        const uint32_t got = seen[points[i].y * 1280 + points[i].x];
-        for (int c = 0; points[i].what && c < 32; c += 8)
-            if (abs((int)(got >> c & 255) - (int)(points[i].color >> c & 255)) > 1) fail("filtro: %s é %08x, esperado %08x; %s", points[i].what, got, points[i].color, said);
+        {640, 360, 0xffff0000, "menu"}, {611, 341, 0xffff0000, "canto do menu"}, {668, 378, 0xffff0000, "outro canto do menu"}, {600, 360, 0xff00ff00, "ao lado do menu"}, {680, 360, 0xff0000ff, "ao outro lado do menu"}};
+    for (size_t i = 0; i < sizeof over / sizeof *over; ++i) over[i] = 0xffff0000; /* blue */
+    for (int filter = VIDEO_SHARP; filter < VIDEO_FILTERS; ++filter) {
+        memset(seen, 0, sizeof seen);
+        video_filter(filter);
+        video_anisotropy(16);
+        video_overlay(over, 60, 40, 64);
+        video_photo(seen, NULL);
+        look(FIFTH);
+        begin(PLAIN, FIFTH, STRIP);
+        corners(4, whole, red_color);
+        draw(4);
+        video_written(); /* the corners change in the middle of the frame */
+        begin(PLAIN, FIFTH, STRIP);
+        corners(4, left, green_color);
+        draw(4);
+        quiet = true; /* what it tells is for the game */
+        look(FIFTH);
+        quiet = false;
+        video_overlay(NULL, 0, 0, 0);
+        video_filter(VIDEO_BILINEAR);
+        video_anisotropy(1);
+        for (size_t i = 0; i < sizeof points / sizeof *points; ++i) {
+            const uint32_t got = seen[points[i].y * 1280 + points[i].x];
+            for (int c = 0; c < 32; c += 8)
+                if (abs((int)(got >> c & 255) - (int)(points[i].color >> c & 255)) > 1) fail("filtro %s: %s é %08x, esperado %08x; %s", filters[filter], points[i].what, got, points[i].color, said);
+        }
     }
 }
 
@@ -736,6 +740,34 @@ static void measure_computing(int way) {
     measured_computing[way] = frames ? (double)(end.card[VIDEO_COMPUTE] - start.card[VIDEO_COMPUTE]) / 1e6 / (double)frames : 0;
 }
 
+/* Each filter with an image of 1280x720 where half of the pixels are by an edge, in the screen of the console and in the TV */
+static double measured_filter[2][VIDEO_FILTERS];
+static void measure_filters(void) {
+    enum { PLACE = 0xf000000, WIDE = 1280, HIGH = 720, BARS = 160 };
+    const float values[6] = {WIDE / 2, WIDE / 2, -HIGH / 2, HIGH / 2, 1, 0};
+    video_scale(2, 0);
+    for (int i = 0; i <= BARS; ++i) {
+        const float x = (float)SIDE * (float)(i - 1) / BARS, to = i ? x + (float)SIDE / BARS / 2 : SIDE, from = i ? x : 0;
+        begin(PLAIN, PLACE, STRIP);
+        r[0xa00d] = r[0xa091] = r[0xa095] = WIDE | HIGH << 16;
+        r[0xa319] = WIDE / 8 - 1;
+        r[0xa31a] = WIDE * HIGH / 64 - 1;
+        memcpy(r + 0xa10f, values, sizeof values);
+        corners(4, (const float[4][2]){{from, 0}, {to, 0}, {from, SIDE}, {to, SIDE}}, i ? green_color : red_color);
+        video_written();
+        draw(4);
+    }
+    video_present(PLACE, WIDE, HIGH, 0);
+    for (int tv = 0; tv < 2; ++tv)
+        for (int filter = 0; filter < VIDEO_FILTERS; ++filter) {
+            video_filter(filter);
+            measured_filter[tv][filter] = video_filter_time(PLACE, tv ? 1920 : 1280, tv ? 1080 : 720);
+        }
+    video_filter(VIDEO_BILINEAR);
+    for (int tv = 0; tv < 2; ++tv)
+        for (int filter = 0; filter < VIDEO_FILTERS; ++filter) if (measured_filter[tv][filter] <= 0) fail("filtro %s: sem medida; %s", filters[filter], said);
+}
+
 /* What was seen to be there earlier in the same frame does not count after something is written, or drawn, in the place */
 static void test_same_frame(void) {
     enum { PLACE = TEST_LARGE + 0x8000, TEXELS = 16 };
@@ -829,6 +861,7 @@ static void *run(void *unused) {
             for (int way = 0; way < VIDEO_WAYS; ++way) measure(way);
             for (int way = 0; way < 4; ++way) measure_computing(way);
             video_near(1);
+            measure_filters();
         }
         if (pass == VIDEO_WAYS && !stats.pieces) fail("nenhum pedaço foi mandado antes do fim");
         video_stats(&stats);
@@ -861,9 +894,10 @@ int test_draw(void) {
         CHECK_EQ(translated[pass], 0);
     }
     CHECK_EQ(unlike, 0);
-    test_note("20 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+    test_note("20 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f; filtros da imagem de 720, na tela do console: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR; na TV: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR (%.2f como o da AMD)", compiled[0],
               milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
-              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
+              measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3],
+              measured_filter[0][0], measured_filter[0][1], measured_filter[0][2], measured_filter[0][3], measured_filter[1][0], measured_filter[1][1], measured_filter[1][2], measured_filter[1][3], measured_filter[1][4]);
     return 0;
 }
 

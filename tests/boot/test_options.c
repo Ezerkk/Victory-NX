@@ -27,6 +27,7 @@ int main(int count, char **arguments) {
     char small[20];
     CHECK(!options_write(&wanted, small, sizeof small));
 
+    CHECK(reads("filtro=nitidez", true, 720, 1080, 1, FILTER_SHARP) && reads("filtro=sgsr", true, 720, 1080, 1, FILTER_SGSR));
     Options spoken = OPTIONS_START;
     CHECK(options_read(&spoken, "idioma=portugues\n") && spoken.language == 17);
     CHECK(!options_read(&spoken, "idioma=klingon\n") && spoken.language == 17);
@@ -58,7 +59,7 @@ int main(int count, char **arguments) {
     Page page = {pixels, font};
     for (int i = 0; i < 2 * OPTION_COUNT * 3 * 2; ++i) { /* every text stays inside, and all of it is opaque */
         menu.row = i % OPTION_COUNT;
-        o = (Options){i & 1 ? 720 : 1440, i & 8 ? 720 : 1440, 16, i / OPTION_COUNT % 2, i % 7 == 6 ? LANGUAGE_BRAZIL : i % 7};
+        o = (Options){i & 1 ? 720 : 1440, i & 8 ? 720 : 1440, 16, i / OPTION_COUNT % FILTERS, i % 7 == 6 ? LANGUAGE_BRAZIL : i % 7};
         page_clear(&page);
         menu_draw(&menu, &o, i % 3, &page);
         for (int y = 0; y < PAGE_HEIGHT; ++y)

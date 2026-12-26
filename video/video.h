@@ -100,8 +100,9 @@ void video_pieces(int always); /* 1: each draw goes alone to the video card. 0: 
  * frames: the colors that are already drawn go on */
 void video_scale(int halves, int all);
 /* These too, at any time between two frames */
-enum { VIDEO_BILINEAR, VIDEO_FSR };
+enum { VIDEO_BILINEAR, VIDEO_SHARP, VIDEO_SGSR, VIDEO_FSR, VIDEO_FSR_ALONE, VIDEO_FILTERS }; /* alone: as AMD has it, to compare how long they take */
 void video_filter(int filter); /* from the image to a screen that has as many pixels, or more */
+double video_filter_time(uint64_t address, uint32_t width, uint32_t height); /* ms of the video card to put this surface in a screen of this size, for the tests */
 void video_anisotropy(int most); /* 1, as at the start: what the program asks; or up to 16 for the textures that have smaller versions */
 /* An opaque picture in the middle of the screen, over the image, in pixels of a screen of 1280x720: RGBA, a row each `stride`. NULL: none, as at the start */
 void video_overlay(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride);

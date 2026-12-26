@@ -23,7 +23,7 @@ static pthread_mutex_t asked_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { int halves, anisotropy, filter; bool options, menu; uint32_t *pixels, width, height; } asked = {.halves = 2, .anisotropy = 1, .filter = VIDEO_BILINEAR, .options = true};
 void drawing_options(int lines, int anisotropy, int filter) {
     pthread_mutex_lock(&asked_lock);
-    asked.halves = lines / 360, asked.anisotropy = anisotropy, asked.filter = filter == FILTER_FSR ? VIDEO_FSR : VIDEO_BILINEAR;
+    asked.halves = lines / 360, asked.anisotropy = anisotropy, asked.filter = (const int[FILTERS]){[FILTER_SHARP] = VIDEO_SHARP, [FILTER_SGSR] = VIDEO_SGSR, [FILTER_FSR] = VIDEO_FSR}[filter];
     asked.options = true;
     pthread_mutex_unlock(&asked_lock);
 }

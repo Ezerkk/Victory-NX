@@ -4,7 +4,7 @@
 #define VICTORY_OPTIONS_H
 #include <stdbool.h>
 #include <stddef.h>
-enum { FILTER_BILINEAR, FILTER_FSR, FILTERS };
+enum { FILTER_BILINEAR, FILTER_SHARP, FILTER_SGSR, FILTER_FSR, FILTERS };
 enum { LANGUAGE_CONSOLE = -1, LANGUAGE_ENGLISH = 1, LANGUAGE_FRENCH, LANGUAGE_SPANISH, LANGUAGE_GERMAN, LANGUAGE_ITALIAN, LANGUAGE_BRAZIL = 17 };
 typedef struct {
     int handheld, docked; /* lines of the image, out of the dock and in it: 720, 1080 or 1440 */

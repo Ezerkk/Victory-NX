@@ -39,12 +39,14 @@ static const char *about(const Options *options, int row, bool docked) {
     case OPTION_LANGUAGE: return "Vale na próxima vez que você abrir o jogo.";
     default:
         if (options->filter == FILTER_BILINEAR) return "Bilinear: a imagem só é ajustada à tela.";
-        return lines > screen ? "FSR: sem efeito agora, a imagem é maior que a tela." : lines == screen ? "FSR: agora só realça os detalhes." : "FSR: aumenta a imagem com contornos mais nítidos.";
+        if (lines > screen) return "Sem efeito agora: a imagem é maior que a tela.";
+        if (lines == screen) return "Agora só realça os detalhes: a imagem é igual à tela.";
+        return options->filter == FILTER_SHARP ? "Nitidez: ajusta à tela e realça os detalhes." : options->filter == FILTER_SGSR ? "SGSR: contornos mais nítidos, em uma etapa só." : "FSR: contornos mais nítidos, em três etapas.";
     }
 }
 void menu_draw(const Menu *menu, const Options *options, bool docked, Page *page) {
     static const char *const names[OPTION_COUNT] = {"Resolução no portátil", "Resolução na TV", "Filtro anisotrópico", "Filtro da imagem", "Idioma do jogo"};
-    static const char *const filters[FILTERS] = {"Bilinear", "FSR 1"};
+    static const char *const filters[FILTERS] = {"Bilinear", "Nitidez", "SGSR", "FSR 1"};
     const uint32_t back = RGB(16, 18, 30), line = RGB(255, 150, 60), light = RGB(240, 240, 250), dim = RGB(150, 155, 175);
     fill(page, 0, 0, MENU_WIDTH, MENU_HEIGHT, line);
     fill(page, 3, 3, MENU_WIDTH - 6, MENU_HEIGHT - 6, back);

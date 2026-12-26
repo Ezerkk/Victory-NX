@@ -12,7 +12,7 @@ static const char layout[] =
     "resolucao_tv=%s\n"
     "# Filtro anisotrópico das texturas: 1 (como o jogo pede), 2, 4, 8 ou 16.\n"
     "anisotropico=%s\n"
-    "# Da imagem para a tela: bilinear ou fsr.\n"
+    "# Da imagem para a tela: bilinear, nitidez, sgsr ou fsr.\n"
     "filtro=%s\n"
     "# Idioma dos textos: console (o do Switch), portugues, ingles, espanhol, frances, alemao ou italiano.\n"
     "idioma=%s\n";
@@ -21,7 +21,7 @@ static const struct { const char *name; size_t at; int count; Value values[7]; }
     [OPTION_HANDHELD] = {"resolucao_portatil", offsetof(Options, handheld), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_DOCKED] = {"resolucao_tv", offsetof(Options, docked), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_ANISOTROPY] = {"anisotropico", offsetof(Options, anisotropy), 5, {{"1", 1}, {"2", 2}, {"4", 4}, {"8", 8}, {"16", 16}}},
-    [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"fsr", FILTER_FSR}}},
+    [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"nitidez", FILTER_SHARP}, {"sgsr", FILTER_SGSR}, {"fsr", FILTER_FSR}}},
     [OPTION_LANGUAGE] = {"idioma", offsetof(Options, language), 7, {{"console", LANGUAGE_CONSOLE}, {"portugues", LANGUAGE_BRAZIL}, {"ingles", LANGUAGE_ENGLISH}, {"espanhol", LANGUAGE_SPANISH},
                                                                     {"frances", LANGUAGE_FRENCH}, {"alemao", LANGUAGE_GERMAN}, {"italiano", LANGUAGE_ITALIAN}}}};
 int options_language(int of_switch) {

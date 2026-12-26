@@ -2384,15 +2384,32 @@ extern "C" void video_dispatch(const uint32_t* raw) {
 /* ---- From the image to the screen (filter.h) ---- */
 int filter_asked; // by video_filter
 bool filter_bad;  // it did not work: no more of it
-struct { DkImage image; Place place; uint32_t width = 0, height = 0; } between; // what Easu makes, for Rcas
-static bool Pass(const std::string& glsl, const DkImageView& from, uint32_t wide, uint32_t high, const DkImage& to, uint32_t width, uint32_t height) {
+struct Halfway { DkImage image; Place place; uint32_t width = 0, height = 0; } edges, larger; // what Edges and Easu make, for who comes after
+static bool Make(Halfway& b, DkImageFormat format, uint32_t width, uint32_t height) {
+    if (b.width == width && b.height == height) return true;
+    if (b.place.chunk) slots[slot].dead.push_back(b.place);
+    b = {};
+    if (!MakeImage(b.image, b.place, DkImageType_2D, format, width, height, 1, 1, SurfaceFlags)) return false;
+    b.width = width, b.height = height;
+    return true;
+}
+static bool Pass(const std::string& glsl, const Video::FilterSizes& sizes, const DkImageView& from, const Halfway* more, const DkImage& to, uint32_t width, uint32_t height) {
     DkShader vertex, pixel;
     if (!Module(Video::FilterVertex, SHADER_VERTEX, vertex) || !Module(glsl, SHADER_PIXEL, pixel)) return false;
-    const uint32_t id = Describe(from), sampler = SamplerFor(AmdGpu::Sampler{}, false);
-    if (!id) return false;
-    slots[slot].dead_descriptors.push_back(id);
+    AmdGpu::Sampler smooth{};
+    smooth.clamp_x.Assign(AmdGpu::ClampMode::ClampLastTexel), smooth.clamp_y.Assign(AmdGpu::ClampMode::ClampLastTexel);
+    smooth.xy_mag_filter.Assign(AmdGpu::Filter::Bilinear), smooth.xy_min_filter.Assign(AmdGpu::Filter::Bilinear);
+    const uint32_t sampler = SamplerFor(smooth, false);
+    DkResHandle read[2];
+    for (uint32_t i = 0; i < (more ? 2u : 1u); ++i) {
+        DkImageView view = from;
+        if (i) dkImageViewDefaults(&view, &more->image);
+        const uint32_t id = Describe(view);
+        if (!id) return false;
+        slots[slot].dead_descriptors.push_back(id);
+        read[i] = dkMakeTextureHandle(id, sampler);
+    }
     alignas(256) uint8_t numbers[256] = {};
-    const Video::FilterSizes sizes = {{float(wide) / float(width), float(high) / float(height)}, {int(wide) - 1, int(high) - 1}};
     memcpy(numbers, &sizes, sizeof sizes);
     const DkGpuAddr at = Push(numbers, sizeof numbers);
     if (!at) return false;
@@ -2423,28 +2440,27 @@ static bool Pass(const std::string& glsl, const DkImageView& from, uint32_t wide
     DkShader const* const shaders[] = {&vertex, &pixel};
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, at, sizeof numbers);
-    dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(id, sampler));
+    dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, read, more ? 2 : 1);
     dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
     Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     return true;
 }
-/* False: nothing was done, and the image has to go there in the simple way */
-static bool Filter(const DkImageView& from, uint32_t wide, uint32_t high, const DkImage& to, uint32_t width, uint32_t height) {
-    if (filter_asked != VIDEO_FSR || filter_bad || wide > width || high > height) return false;
+/* The image is a part of a texture. False: nothing was done, and the image has to go there in the simple way */
+static bool Filter(const DkImageView& from, uint32_t texture_width, uint32_t texture_height, uint32_t wide, uint32_t high, const DkImage& to, uint32_t width, uint32_t height) {
+    if (filter_asked == VIDEO_BILINEAR || filter_bad || wide > width || high > height) return false;
+    const Video::FilterSizes sizes = {{float(wide) / float(width), float(high) / float(height)}, {int(wide) - 1, int(high) - 1}, {1.f / float(texture_width), 1.f / float(texture_height)}};
     bool good = true;
-    if (wide == width && high == height) good = Pass(Video::FilterRcas, from, wide, high, to, width, height);
+    if (filter_asked < VIDEO_FSR) good = Pass(filter_asked == VIDEO_SGSR ? Video::FilterSgsr : Video::FilterSharp, sizes, from, nullptr, to, width, height);
+    else if (wide == width && high == height) good = Pass(Video::FilterRcas, sizes, from, nullptr, to, width, height);
     else {
-        if (between.width != width || between.height != height) {
-            if (between.place.chunk) slots[slot].dead.push_back(between.place);
-            between.place = {};
-            between.width = between.height = 0;
-            good = MakeImage(between.image, between.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, width, height, 1, 1, SurfaceFlags);
-            if (good) between.width = width, between.height = height;
-        }
-        DkImageView larger;
-        good = good && Pass(Video::FilterEasu, from, wide, high, between.image, width, height);
-        if (good) dkImageViewDefaults(&larger, &between.image);
-        good = good && Pass(Video::FilterRcas, larger, width, height, to, width, height);
+        const Video::FilterSizes same = {{1, 1}, {int(width) - 1, int(height) - 1}, {1.f / float(width), 1.f / float(height)}};
+        good = Make(larger, DkImageFormat_RGBA8_Unorm, width, height);
+        if (filter_asked == VIDEO_FSR_ALONE) good = good && Pass(Video::FilterEasuAlone, sizes, from, nullptr, larger.image, width, height);
+        else good = good && Make(edges, DkImageFormat_RGBA16_Float, wide + 2, high + 2) && Pass(Video::FilterEdges, sizes, from, nullptr, edges.image, wide + 2, high + 2) &&
+                    Pass(Video::FilterEasu, sizes, from, &edges, larger.image, width, height);
+        DkImageView made;
+        if (good) dkImageViewDefaults(&made, &larger.image);
+        good = good && Pass(Video::FilterRcas, same, made, nullptr, to, width, height);
     }
     if (!good) Say("o filtro da imagem não funcionou, e fica o simples");
     filter_bad = !good;
@@ -2475,7 +2491,7 @@ static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, co
         const uint32_t wide = Video::Larger(std::min(width, surface->width), surface->halves), high = Video::Larger(std::min(height, surface->height), surface->halves);
         const DkImageRect all = {0, 0, 0, wide, high, 1}, screen = {0, 0, 0, to_width, to_height, 1};
         Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-        if (!Filter(from, wide, high, image, to_width, to_height)) dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
+        if (!Filter(from, surface->Wide(), surface->High(), wide, high, image, to_width, to_height)) dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
         Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     }
     const DkScissor all = {0, 0, to_width, to_height};
@@ -2661,6 +2677,28 @@ extern "C" void video_near(int always) { near_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
 extern "C" void video_filter(int filter) { filter_asked = filter; filter_bad = false; }
+extern "C" double video_filter_time(uint64_t address, uint32_t width, uint32_t height) {
+    constexpr int Times = 16;
+    const auto found = targets.find(address);
+    const Room room = Reserve(32);
+    DkImage image;
+    Place place;
+    if (found == targets.end() || !found->second.place.chunk || !room.cpu || !MakeImage(image, place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, width, height, 1, 1, SurfaceFlags)) return -1;
+    slots[slot].dead.push_back(place);
+    Tiled(false);
+    const Target& t = found->second;
+    Show(image, width, height, &t, t.width, t.height, false); // the shaders, and what is in between, are made here
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufReportCounter(cmd, DkCounter_Timestamp, room.gpu);
+    for (int i = 0; i < Times; ++i) Show(image, width, height, &t, t.width, t.height, false);
+    dkCmdBufReportCounter(cmd, DkCounter_Timestamp, room.gpu + 16);
+    End();
+    dkQueueWaitIdle(queue);
+    uint64_t clocks[4];
+    memcpy(clocks, room.cpu, sizeof clocks);
+    Begin();
+    return filter_bad ? -1 : double(dkTimestampToNs(clocks[3] - clocks[1])) / 1e6 / Times;
+}
 extern "C" void video_anisotropy(int most) { anisotropy_asked = uint32_t(std::clamp(most, 1, 16)); }
 extern "C" void video_overlay(const uint32_t* pixels, uint32_t width, uint32_t height, uint32_t stride) {
     if (overlay.picture.place.chunk) slots[slot].dead.push_back(overlay.picture.place);
@@ -2721,7 +2759,7 @@ extern "C" void video_stop(void) {
     free_descriptors.clear();
     white = {};
     overlay = {};
-    between = {};
+    edges = larger = {};
     filter_bad = false;
     probed.clear();
     descriptor_count = sampler_count = code_used = slot = 0;

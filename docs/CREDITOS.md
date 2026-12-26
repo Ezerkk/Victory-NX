@@ -33,6 +33,8 @@ O que já foi reaproveitado:
 | `video/fault.h` | Leitura do erro da placa conforme `gow3_dk_sys.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, e o deko3d, de fincs (zlib); que o sistema fecha o programa depois, e que `dkCmdBufBindVtxBuffers` escreve mais do que reserva, também foi achado pelo OlympusPort |
 | `video/commands.h` | O defeito do deko3d 0.5.0 e a ideia da correção são do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `third_party/deko3d/o2n-deko3d.patch`), de traumzip e contribuidores; o código daqui foi escrito para este projeto |
 | `video/filter.h` | Adaptado do FSR 1 (`ffx_fsr1.h`, AMD FidelityFX Super Resolution 1.0), da Advanced Micro Devices, Inc. (MIT; o aviso está no arquivo), pela cópia do shadPS4 no OlympusPort |
+| `video/filter.h` (SGSR) | Adaptado do [Snapdragon Game Super Resolution 1](https://github.com/SnapdragonGameStudios/snapdragon-gsr) (`sgsr1_shader_mobile_edge_direction.frag`, commit `d926f074`), da Qualcomm Innovation Center, Inc. (BSD-3-Clause; o aviso está no arquivo) |
+| `video/filter.h` (nitidez e contornos do FSR) | As ideias do bilinear com nitidez em uma etapa e de achar os contornos uma vez por ponto da imagem são do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `upsharp_fsh.glsl` e `upeasa_fsh.glsl`), de traumzip e contribuidores; o código daqui foi escrito para este projeto |
 | `shaders/patches/control_flow.patch` | Correções do shadPS4, commit `620a7e1` |
 | `shaders/patches/user_data.patch` | Correção nossa em `switch/gpulib/shim/xbyak_interp.cpp` do OlympusPort, de KaueSantosOFC |
 | `shaders/patches/max_f64.patch` | Mudança nossa em `frontend/translate/vector_alu.cpp` do shadPS4 (V_MAX_F64 com inteiros de 32 bits) |
