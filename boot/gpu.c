@@ -436,6 +436,7 @@ void gpu_queue_flip(uint32_t buffer, int64_t argument, const uint32_t *commands)
     flips[flip_last % 64].buffer = buffer;
     flips[flip_last++ % 64].argument = argument;
     pthread_mutex_unlock(&lock);
+    guest_thread_sent();
 }
 void gpu_frame_done(void) {
     pthread_mutex_lock(&lock);

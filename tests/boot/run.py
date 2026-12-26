@@ -14,7 +14,7 @@ CASES = [(None, 0, ["o programa terminou: 0", "primeiro quadro entregue à tela:
                     "arquivo: /app0/dados.bin\n", "leituras: ", " 0 com erro, ", "  de dados.bin: ", " 0x0+", " 0xa+0", "memória usada de verdade: ", "medida: 121 quadros, 1 desenhos", "adiantar o jogo: ", "medida: shaders ps: 1, 64 bytes", "medida: shaders vs: 1, 64 bytes",
                     "medida: traduções de shaders: 2, com erro: 0, ",
                     "medida: tipos de primitiva: 1\n  4: 1 desenhos", ": 1280x720, formato 10, número 0, ordem 0, amostras 1, organização 14: 1",
-                    "medida: texturas: 1\n", "formato 10, número 0, organização 8, tipo 9: 1 texturas"]),
+                    "medida: texturas: 1\n", "esperas, ms por quadro:", "sonos de 'principal', em ms por quadro: ", " vezes, pede ","quadros de 'principal', em ms: ", ": trabalha ", "formato 10, número 0, organização 8, tipo 9: 1 texturas"]),
          ("a", 3, ["PAROU: função que ainda não existe", "scePadSetLightBar", "retornos: ", "sceKernelOpen sceKernelRead sceKernelClose"]),
          ("q", 3, ["PAROU: quebrou ao escrever em 0x1230"]),
          ("g", 3, ["PAROU: quebrou ao escrever em 0x1230", "na placa de vídeo, fila 0, comando 0x37"]),

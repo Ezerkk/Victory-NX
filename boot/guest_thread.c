@@ -2,7 +2,9 @@
  * The program's threads: each one is a thread of this system with its own registers (X64Ctx), variables and stack. The
  * rules of each function, its errors and the marks of who waits for what follow runtime_thread.c and runtime_kernel.c
  * of PS4 Core, by HayatoG, which run the original x86 code instead. */
+#include "../src/victory_imports.h"
 #include "devices.h"
+#include "pace.h"
 #include "runtime.h"
 #include <pthread.h>
 #include <sched.h>
@@ -43,6 +45,7 @@ typedef struct Thread {
     char waits_name[32];
     uint64_t waits_since;
     struct { const char *kind; uint64_t time, told; } waited[WAITS]; /* in all, by kind */
+    Pace pace;
     struct Thread *next;
 } Thread;
 
@@ -53,6 +56,9 @@ static _Thread_local Thread *current;
 static _Thread_local int32_t other_error; /* of a thread that is not the program's */
 static const X64Image *image;
 static uint8_t *image_memory;
+/* The two that make a frame (pace.h): the first one of the program and the one that sends, and how many were sent */
+static Thread *main_thread, *sender;
+static uint64_t sent;
 static Attributes const usual = {ATTRIBUTES, 0, 1, 700, 4, GUEST_STACK, PAGE, 0x7f};
 
 void guest_thread_image(const X64Image *new_image, uint8_t *memory) { image = new_image; image_memory = memory; }
@@ -60,9 +66,20 @@ X64Ctx *guest_context(void) { return current ? &current->ctx : NULL; }
 int32_t *runtime_errno(void) { return current ? &current->error : &other_error; }
 void *runtime_thread_self(void) { return current; }
 
+static void end_of_frame(void) {
+    const uint64_t frame = __atomic_load_n(&sent, __ATOMIC_ACQUIRE);
+    if (pace_ended(&current->pace, frame)) pace_frame(&current->pace, frame, now_ns(), host_thread_time(current->host_number));
+}
+void guest_thread_sent(void) {
+    if (!current) return;
+    __atomic_store_n(&sender, current, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&sent, 1, __ATOMIC_RELEASE);
+    end_of_frame();
+}
 void runtime_wait_begin(const char *kind, const void *object, const char *name, const void *const *owner, uintptr_t frame) {
     (void)owner; (void)frame;
     if (!current) return;
+    if (current == main_thread) end_of_frame(); /* it always waits for something in a frame */
     current->waits_object = object;
     snprintf(current->waits_name, sizeof current->waits_name, "%s", name ? name : "");
     current->waits_since = now_ns();
@@ -73,7 +90,14 @@ void runtime_wait_end(void) {
     int i = 0;
     while (i < WAITS - 1 && current->waited[i].kind && current->waited[i].kind != current->waits) ++i; /* the last one takes the rest */
     current->waited[i].kind = current->waits;
-    current->waited[i].time += now_ns() - current->waits_since;
+    const uint64_t time = now_ns() - current->waits_since;
+    current->waited[i].time += time;
+    Thread *const other = current == main_thread ? __atomic_load_n(&sender, __ATOMIC_ACQUIRE) : main_thread;
+    const bool sleep = !strcmp(current->waits, "sleep");
+    current->pace.waited[sleep ? PACE_SLEEP : !strcmp(current->waits, "event flag") ? PACE_FLAG : PACE_OTHER] += time;
+    /* The address that a call leaves in the stack of the program: where it goes on after this */
+    if (sleep)
+        pace_slept(&current->pace, X64_M64(current->ctx.rsp) - (uintptr_t)image_memory, (uint64_t)(uintptr_t)current->waits_object * 1000, time, other && other != current && !other->waits);
     current->waits = NULL;
 }
 void guest_thread_waits(uint64_t frames) {
@@ -93,6 +117,9 @@ void guest_thread_waits(uint64_t frames) {
         if (named) printf(";");
     }
     printf("\n");
+    static Pace told[2];
+    Thread *const both[2] = {main_thread, __atomic_load_n(&sender, __ATOMIC_ACQUIRE)};
+    for (int i = 0; i < 2; ++i) if (both[i] && (!i || both[1] != both[0])) pace_tell(both[i]->name, &both[i]->pace, &told[i]);
     pthread_mutex_unlock(&lock);
 }
 
@@ -215,6 +242,7 @@ uint64_t guest_thread_main(uint64_t (*work)(X64Ctx *ctx, void *argument)) {
     Thread *t = prepare(&attributes, "principal");
     if (!t) boot_stop("sem memória para a primeira thread");
     t->work = work;
+    main_thread = t;
     const int error = start(t);
     if (error) boot_stop("a primeira thread não começou (erro %d)", error);
     pthread_join(t->host, NULL);
@@ -417,7 +445,16 @@ static ABI int32_t key_set(uint32_t key, void *value) {
 static ABI void *key_get(uint32_t key) { return key < KEYS && current ? current->values[key] : NULL; }
 
 /* Only the ones that the game imports */
+/* The one of src/, which knows nothing of who tells the waits */
+static ABI int32_t wait_flag(VictoryEventFlag *flag, uint64_t pattern, uint32_t mode, uint64_t *result, uint32_t *microseconds) {
+    runtime_wait_begin("event flag", flag, NULL, NULL, 0);
+    const int32_t error = ef_wait(flag, pattern, mode, result, microseconds);
+    runtime_wait_end();
+    return error;
+}
+
 const GuestExport guest_thread_exports[] = {
+    GUEST_EXPORT("sceKernelWaitEventFlag", wait_flag),
     GUEST_EXPORT("scePthreadAttrInit", attr_init), GUEST_EXPORT("scePthreadAttrDestroy", attr_destroy),
     GUEST_EXPORT("scePthreadAttrGet", attr_get), GUEST_EXPORT("scePthreadAttrGetaffinity", attr_get_affinity),
     GUEST_EXPORT("scePthreadAttrSetaffinity", attr_set_affinity), GUEST_EXPORT("scePthreadAttrSetdetachstate", attr_set_detached),

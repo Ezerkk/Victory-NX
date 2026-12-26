@@ -117,16 +117,19 @@ static void describe(const X64Ctx *ctx) {
     printf("\n");
 }
 
+static void waits(void) { /* since the last time */
+    static uint64_t told;
+    const uint64_t frames = video_frames();
+    guest_thread_waits(frames - told);
+    told = frames;
+}
 void boot_progress(void) {
     printf("--- aos %.0f s, %zu MiB usados\n", boot_seconds(), host_used() >> 20);
     video_report();
     gpu_report();
     files_report();
     audio_report();
-    static uint64_t told;
-    const uint64_t frames = video_frames();
-    guest_thread_waits(frames - told);
-    told = frames;
+    waits();
 }
 void boot_report(void) {
     if (!image) return;
@@ -139,6 +142,7 @@ void boot_report(void) {
     movie_report();
     pad_report();
     census_report();
+    waits();
     guest_thread_report(describe);
     fflush(stdout);
 }

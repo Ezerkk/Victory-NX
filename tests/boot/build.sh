@@ -47,5 +47,7 @@ if bash tests/film/build.sh --check >/dev/null; then
 fi
 clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_cores.c -o "$out/cores.exe"
 "./$out/cores.exe"
+clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_pace.c -o "$out/pace.exe"
+"./$out/pace.exe"
 PC_ONLY=1 bash boot/build.sh "$out/game" game
 "$PY" -I tests/boot/run.py "$out/game/game.exe" "$out/game/image.bin" "$out/run" "${film[@]}"
