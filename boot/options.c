@@ -13,13 +13,21 @@ static const char layout[] =
     "# Filtro anisotrópico das texturas: 1 (como o jogo pede), 2, 4, 8 ou 16.\n"
     "anisotropico=%s\n"
     "# Da imagem para a tela: bilinear ou fsr.\n"
-    "filtro=%s\n";
+    "filtro=%s\n"
+    "# Idioma dos textos: console (o do Switch), portugues, ingles, espanhol, frances, alemao ou italiano.\n"
+    "idioma=%s\n";
 typedef struct { const char *text; int value; } Value;
-static const struct { const char *name; size_t at; int count; Value values[5]; } known[OPTION_COUNT] = {
+static const struct { const char *name; size_t at; int count; Value values[7]; } known[OPTION_COUNT] = {
     [OPTION_HANDHELD] = {"resolucao_portatil", offsetof(Options, handheld), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_DOCKED] = {"resolucao_tv", offsetof(Options, docked), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_ANISOTROPY] = {"anisotropico", offsetof(Options, anisotropy), 5, {{"1", 1}, {"2", 2}, {"4", 4}, {"8", 8}, {"16", 16}}},
-    [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"fsr", FILTER_FSR}}}};
+    [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"fsr", FILTER_FSR}}},
+    [OPTION_LANGUAGE] = {"idioma", offsetof(Options, language), 7, {{"console", LANGUAGE_CONSOLE}, {"portugues", LANGUAGE_BRAZIL}, {"ingles", LANGUAGE_ENGLISH}, {"espanhol", LANGUAGE_SPANISH},
+                                                                    {"frances", LANGUAGE_FRENCH}, {"alemao", LANGUAGE_GERMAN}, {"italiano", LANGUAGE_ITALIAN}}}};
+int options_language(int of_switch) {
+    static const signed char ps4[] = {0, 1, 2, 4, 5, 3, 11, 9, 6, 7, 8, 10, 18, 22, 20, 11, 10, 17};
+    return of_switch >= 0 && of_switch < (int)sizeof ps4 ? ps4[of_switch] : LANGUAGE_ENGLISH;
+}
 static int *of(Options *options, int which) { return (int *)((char *)options + known[which].at); }
 static int place(const Options *options, int which) { /* of its value in the list */
     for (int i = 0; i < known[which].count; ++i) if (known[which].values[i].value == *of((Options *)options, which)) return i;
@@ -69,7 +77,7 @@ bool options_read(Options *options, const char *text) {
 bool options_write(const Options *options, char *text, size_t size) {
     const char *values[OPTION_COUNT];
     for (int i = 0; i < OPTION_COUNT; ++i) values[i] = known[i].values[place(options, i)].text;
-    const int length = snprintf(text, size, layout, values[OPTION_HANDHELD], values[OPTION_DOCKED], values[OPTION_ANISOTROPY], values[OPTION_FILTER]);
+    const int length = snprintf(text, size, layout, values[OPTION_HANDHELD], values[OPTION_DOCKED], values[OPTION_ANISOTROPY], values[OPTION_FILTER], values[OPTION_LANGUAGE]);
     return length > 0 && (size_t)length < size;
 }
 bool options_save(const Options *options, const char *path) {
@@ -90,6 +98,7 @@ Options options_load(const char *path) {
         fclose(file);
         if (!options_read(&options, text)) printf("opções: há uma linha que não entendi em %s\n", path);
     }
-    printf("opções: resolução %d no portátil e %d na TV, anisotrópico %d, filtro %s\n", options.handheld, options.docked, options.anisotropy, known[OPTION_FILTER].values[place(&options, OPTION_FILTER)].text);
+    printf("opções: resolução %d no portátil e %d na TV, anisotrópico %d, filtro %s, idioma %s\n", options.handheld, options.docked, options.anisotropy, known[OPTION_FILTER].values[place(&options, OPTION_FILTER)].text,
+           known[OPTION_LANGUAGE].values[place(&options, OPTION_LANGUAGE)].text);
     return options;
 }

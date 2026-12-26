@@ -15,6 +15,17 @@ bool menu_press(Menu *menu, Options *options, unsigned pressed) {
     return by != 0;
 }
 
+static const char *language(int which) {
+    switch (which) {
+    case LANGUAGE_BRAZIL: return "Português (BR)";
+    case LANGUAGE_ENGLISH: return "Inglês";
+    case LANGUAGE_SPANISH: return "Espanhol";
+    case LANGUAGE_FRENCH: return "Francês";
+    case LANGUAGE_GERMAN: return "Alemão";
+    case LANGUAGE_ITALIAN: return "Italiano";
+    default: return "Do console";
+    }
+}
 static void fill(Page *page, int x, int y, int width, int height, uint32_t color) {
     for (int j = y; j < y + height; ++j)
         for (int i = x; i < x + width; ++i) page->pixels[j * PAGE_WIDTH + i] = color;
@@ -25,23 +36,25 @@ static const char *about(const Options *options, int row, bool docked) {
     case OPTION_HANDHELD: return options->handheld > 720 ? "Imagem melhor, mas pesa: só com a placa acelerada." : "A tela do console tem 720 linhas.";
     case OPTION_DOCKED: return options->docked > 1080 ? "Imagem melhor, mas pesa: só com a placa acelerada." : "Usada quando o console está na dock.";
     case OPTION_ANISOTROPY: return "Chão e paredes vistos de lado ficam mais nítidos.";
+    case OPTION_LANGUAGE: return "Vale na próxima vez que você abrir o jogo.";
     default:
         if (options->filter == FILTER_BILINEAR) return "Bilinear: a imagem só é ajustada à tela.";
         return lines > screen ? "FSR: sem efeito agora, a imagem é maior que a tela." : lines == screen ? "FSR: agora só realça os detalhes." : "FSR: aumenta a imagem com contornos mais nítidos.";
     }
 }
 void menu_draw(const Menu *menu, const Options *options, bool docked, Page *page) {
-    static const char *const names[OPTION_COUNT] = {"Resolução no portátil", "Resolução na TV", "Filtro anisotrópico", "Filtro da imagem"};
+    static const char *const names[OPTION_COUNT] = {"Resolução no portátil", "Resolução na TV", "Filtro anisotrópico", "Filtro da imagem", "Idioma do jogo"};
     static const char *const filters[FILTERS] = {"Bilinear", "FSR 1"};
     const uint32_t back = RGB(16, 18, 30), line = RGB(255, 150, 60), light = RGB(240, 240, 250), dim = RGB(150, 155, 175);
     fill(page, 0, 0, MENU_WIDTH, MENU_HEIGHT, line);
     fill(page, 3, 3, MENU_WIDTH - 6, MENU_HEIGHT - 6, back);
-    page_text(page, 2, 1, line, "Victory-Nx: opções de imagem");
+    page_text(page, 2, 1, line, "Victory-Nx: opções");
     for (int i = 0; i < OPTION_COUNT; ++i) {
         const int row = 3 + 2 * i;
         const bool here = i == menu->row;
         char value[32];
         if (i == OPTION_FILTER) snprintf(value, sizeof value, "%s", filters[options->filter]);
+        else if (i == OPTION_LANGUAGE) snprintf(value, sizeof value, "%s", language(options->language));
         else if (i == OPTION_ANISOTROPY && options->anisotropy == 1) snprintf(value, sizeof value, "Do jogo");
         else snprintf(value, sizeof value, i == OPTION_ANISOTROPY ? "%dx" : "%dp", i == OPTION_ANISOTROPY ? options->anisotropy : i == OPTION_DOCKED ? options->docked : options->handheld);
         if (here) fill(page, GLYPH, row * LINE - 6, MENU_WIDTH - 2 * GLYPH, LINE + 4, RGB(60, 62, 100));
@@ -50,6 +63,6 @@ void menu_draw(const Menu *menu, const Options *options, bool docked, Page *page
         if (here) page_text(page, 35, row, line, "<"), page_text(page, 53, row, line, ">");
         page_text(page, 38, row, here ? light : dim, value);
     }
-    page_text(page, 2, 11, light, about(options, menu->row, docked));
-    page_text(page, 2, 13, dim, "Direcionais: escolher e mudar    B: salvar e fechar");
+    page_text(page, 2, 13, light, about(options, menu->row, docked));
+    page_text(page, 2, 15, dim, "Direcionais: escolher e mudar    B: salvar e fechar");
 }

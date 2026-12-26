@@ -183,6 +183,26 @@ static void use_options(void) {
     printf("opções: agora %d linhas (%s), anisotrópico %d, filtro %d\n", lines, docked ? "na TV" : "no portátil", options.anisotropy, options.filter);
     drawing_options(lines, options.anisotropy, options.filter);
 }
+/* The program asks the PS4 for its language as it starts (runtime_services.c of PS4 Core), so this comes before it */
+static void use_language(void) {
+    int language = options.language;
+    if (language == LANGUAGE_CONSOLE) {
+        u64 code = 0;
+        SetLanguage here = SetLanguage_ENUS;
+        Result result = setInitialize();
+        if (R_SUCCEEDED(result)) {
+            result = setGetSystemLanguage(&code);
+            if (R_SUCCEEDED(result)) result = setMakeLanguage(code, &here);
+            setExit();
+        }
+        if (R_FAILED(result)) printf("idioma: não consegui ler o do console (%#x)\n", result);
+        language = options_language(R_SUCCEEDED(result) ? (int)here : -1);
+    }
+    char number[12];
+    snprintf(number, sizeof number, "%d", language);
+    setenv("TLG_LANGUAGE", number, 1);
+    printf("idioma: o jogo recebe o %d do PS4\n", language);
+}
 static void show_menu(const uint16_t *font) {
     static uint32_t *pixels;
     if (!pixels && !(pixels = malloc(sizeof(uint32_t) * PAGE_WIDTH * PAGE_HEIGHT))) return;
@@ -242,6 +262,7 @@ int main(void) {
     AppletOperationMode mode = appletGetOperationMode();
     docked = mode == AppletOperationMode_Console;
     use_options();
+    use_language();
     profile_start(&GAME_IMAGE);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);

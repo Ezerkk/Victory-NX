@@ -20,12 +20,18 @@ int main(int count, char **arguments) {
     CHECK(reads("outra=1\nanisotropico=4\n", false, 720, 1080, 4, FILTER_BILINEAR));
     remove(arguments[1]);
     CHECK(options_load(arguments[1]).docked == 1080); /* made here */
-    Options wanted = {1440, 720, 8, FILTER_FSR};
+    Options wanted = {1440, 720, 8, FILTER_FSR, LANGUAGE_BRAZIL};
     CHECK(options_save(&wanted, arguments[1]));
     const Options back = options_load(arguments[1]);
     CHECK(!memcmp(&back, &wanted, sizeof back));
     char small[20];
     CHECK(!options_write(&wanted, small, sizeof small));
+
+    Options spoken = OPTIONS_START;
+    CHECK(options_read(&spoken, "idioma=portugues\n") && spoken.language == 17);
+    CHECK(!options_read(&spoken, "idioma=klingon\n") && spoken.language == 17);
+    CHECK(options_read(&spoken, "idioma = console\n") && spoken.language == LANGUAGE_CONSOLE);
+    CHECK(options_language(17) == 17 && options_language(1) == 1 && options_language(3) == 4 && options_language(5) == 3 && options_language(-1) == 1 && options_language(18) == 1);
 
     /* The menu: closed it does nothing; every value of every row, both ways */
     Menu menu = {0};
@@ -33,7 +39,7 @@ int main(int count, char **arguments) {
     const Options start = o;
     CHECK(!menu_press(&menu, &o, MENU_RIGHT) && !memcmp(&o, &start, sizeof o));
     menu.open = true;
-    static const int steps[OPTION_COUNT] = {3, 3, 5, FILTERS};
+    static const int steps[OPTION_COUNT] = {3, 3, 5, FILTERS, 7};
     for (int row = 0; row < OPTION_COUNT; ++row) {
         CHECK(menu.row == row);
         for (int i = 0; i < steps[row]; ++i) {
@@ -52,7 +58,7 @@ int main(int count, char **arguments) {
     Page page = {pixels, font};
     for (int i = 0; i < 2 * OPTION_COUNT * 3 * 2; ++i) { /* every text stays inside, and all of it is opaque */
         menu.row = i % OPTION_COUNT;
-        o = (Options){i & 1 ? 720 : 1440, i & 8 ? 720 : 1440, 16, i / OPTION_COUNT % 2};
+        o = (Options){i & 1 ? 720 : 1440, i & 8 ? 720 : 1440, 16, i / OPTION_COUNT % 2, i % 7 == 6 ? LANGUAGE_BRAZIL : i % 7};
         page_clear(&page);
         menu_draw(&menu, &o, i % 3, &page);
         for (int y = 0; y < PAGE_HEIGHT; ++y)
