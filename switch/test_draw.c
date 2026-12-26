@@ -369,6 +369,59 @@ static void test_sides(void) {
     if (strcmp(seen, "10101010")) fail("lados dos triângulos: vi %s, esperado 10101010", seen);
 }
 
+/* Another resolution in the middle of the game: what is there, and is not drawn again, goes on */
+static int halves = 2, all;
+static void test_resized(void) {
+    static const int others[] = {4, 3, 2};
+    begin(PLAIN, FIRST, STRIP);
+    corners(4, whole, red_color);
+    draw(4);
+    look(FIRST);
+    bool good = true;
+    for (int i = 0; good && i < 3; ++i) {
+        video_scale(others[i], 1);
+        begin(PLAIN, FIRST, STRIP);
+        corners(4, left, i & 1 ? red_color : green_color);
+        draw(4);
+        look(FIRST);
+        good = !memcmp(pixels + 4 * (SIDE + SIDE / 4), i & 1 ? red : green, 4) && !memcmp(pixels + 4 * (SIDE * SIDE - 2), red, 4) && !memcmp(pixels + 4 * (SIDE / 2 + 6), red, 4);
+    }
+    video_scale(halves, all);
+    const uint8_t *a = pixels + 4 * (SIDE + SIDE / 4), *b = pixels + 4 * (SIDE * SIDE - 2);
+    if (!good) fail("outra resolução: %02x%02x%02x%02x e %02x%02x%02x%02x; %s", a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], said);
+}
+/* The image made larger by FSR, and the menu over it. A photo is a screen of 1280x720 */
+static void test_filter(void) {
+    static uint32_t seen[1280 * 720], over[64 * 40];
+    for (size_t i = 0; i < sizeof over / sizeof *over; ++i) over[i] = 0xffff0000; /* blue */
+    memset(seen, 0, sizeof seen);
+    video_filter(VIDEO_FSR);
+    video_anisotropy(16);
+    video_overlay(over, 60, 40, 64);
+    video_photo(seen, NULL);
+    look(FIFTH);
+    begin(PLAIN, FIFTH, STRIP);
+    corners(4, whole, red_color);
+    draw(4);
+    begin(PLAIN, FIFTH, STRIP);
+    corners(4, left, green_color);
+    draw(4);
+    quiet = true; /* what it tells is for the game */
+    look(FIFTH);
+    quiet = false;
+    video_overlay(NULL, 0, 0, 0);
+    video_filter(VIDEO_BILINEAR);
+    video_anisotropy(1);
+    static const struct { int x, y; uint32_t color; const char *what; } points[] = {
+        {0, 0, 0xff00ff00, "canto"}, {600, 100, 0xff00ff00, "esquerda"}, {680, 100, 0xff0000ff, "direita"}, {1279, 719, 0xff0000ff, "outro canto"},
+        {640, 360, 0xffff0000, "menu"}, {611, 341, 0xffff0000, "canto do menu"}, {668, 378, 0xffff0000, "outro canto do menu"}, {600, 360, 0xff00ff00, "ao lado do menu"}, {640, 335, 0, NULL}, {680, 360, 0xff0000ff, "ao outro lado do menu"}};
+    for (size_t i = 0; i < sizeof points / sizeof *points; ++i) {
+        const uint32_t got = seen[points[i].y * 1280 + points[i].x];
+        for (int c = 0; points[i].what && c < 32; c += 8)
+            if (abs((int)(got >> c & 255) - (int)(points[i].color >> c & 255)) > 1) fail("filtro: %s é %08x, esperado %08x; %s", points[i].what, got, points[i].color, said);
+    }
+}
+
 /* The surface of the screen has the blue first and no alpha, and what is seen has to be opaque. Each draw reads what the one
  * before it made, and there is an image in between with the depth from -w to w. */
 static void test_screen(void) {
@@ -729,11 +782,11 @@ static void test_same_frame(void) {
     EACH("textura que virou superfície", red);
 }
 
-static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_ahead, test_fill, test_gamma, test_changed, test_same_frame};
+static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_ahead, test_fill, test_gamma, test_changed, test_same_frame, test_resized, test_filter};
 enum { TESTS = sizeof tests / sizeof *tests };
 /* With 1.5 times the size, a point that is alone gets mixed with the ones next to it when it is read. These have none */
 static bool even(void (*test)(void)) {
-    static void (*const those[])(void) = {test_mixing, test_depth, test_stencil, test_clear, test_sides, test_screen, test_light, test_computed, test_fill, test_same_frame};
+    static void (*const those[])(void) = {test_mixing, test_depth, test_stencil, test_clear, test_sides, test_screen, test_light, test_computed, test_fill, test_same_frame, test_resized, test_filter};
     for (size_t i = 0; i < sizeof those / sizeof *those; ++i) if (those[i] == test) return true;
     return false;
 }
@@ -754,7 +807,8 @@ static void *run(void *unused) {
         video_pieces(pass == VIDEO_WAYS ? 1 : -1);
         video_near(pass & 1);
         larger = pass >= PLAIN_PASSES;
-        video_scale(pass < PLAIN_PASSES ? 2 : pass == PLAIN_PASSES ? 4 : 3, pass >= PLAIN_PASSES);
+        halves = pass < PLAIN_PASSES ? 2 : pass == PLAIN_PASSES ? 4 : 3, all = larger;
+        video_scale(halves, all);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (pass == PASSES - 1 && !even(tests[i])) continue;
@@ -807,7 +861,7 @@ int test_draw(void) {
         CHECK_EQ(translated[pass], 0);
     }
     CHECK_EQ(unlike, 0);
-    test_note("18 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+    test_note("20 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
               milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;

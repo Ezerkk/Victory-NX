@@ -3,11 +3,14 @@
  * It starts with the first draw, and the window comes when there is something to show (boot/switch/main.c). */
 #include "../boot.h"
 #include "../drawing.h"
+#include "../options.h"
 #include "video.h"
 #include "shaders.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <switch.h>
 #include <sys/stat.h>
 
@@ -15,15 +18,46 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static enum { NEVER, WORKS, FAILS } state;
 static bool something;
 static _Atomic uint64_t frames;
-static int halves = 2; /* of video_scale */
-void drawing_lines(int lines) { halves = lines / 360; }
+/* What was asked by who has the menu, which does not wait for who draws */
+static pthread_mutex_t asked_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { int halves, anisotropy, filter; bool options, menu; uint32_t *pixels, width, height; } asked = {.halves = 2, .anisotropy = 1, .filter = VIDEO_BILINEAR, .options = true};
+void drawing_options(int lines, int anisotropy, int filter) {
+    pthread_mutex_lock(&asked_lock);
+    asked.halves = lines / 360, asked.anisotropy = anisotropy, asked.filter = filter == FILTER_FSR ? VIDEO_FSR : VIDEO_BILINEAR;
+    asked.options = true;
+    pthread_mutex_unlock(&asked_lock);
+}
+void drawing_menu(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride) {
+    uint32_t *copy = pixels ? malloc((size_t)width * height * 4) : NULL;
+    for (uint32_t y = 0; copy && y < height; ++y) memcpy(copy + (size_t)y * width, pixels + (size_t)y * stride, (size_t)width * 4);
+    pthread_mutex_lock(&asked_lock);
+    free(asked.pixels);
+    asked.pixels = copy, asked.width = width, asked.height = height;
+    asked.menu = true;
+    pthread_mutex_unlock(&asked_lock);
+}
+static void take_asked(void) { /* with the lock of who draws, between two frames */
+    pthread_mutex_lock(&asked_lock);
+    if (asked.options) {
+        video_scale(asked.halves, 0);
+        video_anisotropy(asked.anisotropy);
+        video_filter(asked.filter);
+    }
+    if (asked.menu) {
+        video_overlay(asked.pixels, asked.width, asked.height, asked.width);
+        free(asked.pixels);
+        asked.pixels = NULL;
+    }
+    asked.options = asked.menu = false;
+    pthread_mutex_unlock(&asked_lock);
+}
 static void say(const char *text) { printf("desenho: %s\n", text); }
 static bool enter(void) { /* with the lock, if it is true */
     pthread_mutex_lock(&lock);
     if (state == NEVER) {
         mkdir("sdmc:/switch/victory-nx/shaders", 0777);
-        video_scale(halves, 0);
         state = video_start("sdmc:/switch/victory-nx/shaders", say) ? WORKS : FAILS;
+        if (state == WORKS) take_asked();
         puts(state == WORKS ? "desenho: a placa de vídeo está pronta" : "desenho: a placa de vídeo não começou");
     }
     if (state == WORKS) return true;
@@ -75,6 +109,7 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
         something = true;
         puts("desenho: primeiro quadro com imagem");
     }
+    take_asked();
     atomic_fetch_add(&frames, 1);
     pthread_mutex_lock(&ended_lock);
     video_stats(&ended);
@@ -108,8 +143,7 @@ bool drawing_window(void *window) {
         if (i == 300) return false;
         svcSleepThread(10000000);
     }
-    /* The screen of the console has 1280x720. On the TV, an image that was made with more is shown with more */
-    const bool more = halves > 2 && appletGetOperationMode() == AppletOperationMode_Console;
+    const bool more = appletGetOperationMode() == AppletOperationMode_Console; /* the TV; the screen of the console has 1280x720 */
     video_window(window, more ? 1920 : 1280, more ? 1080 : 720);
     pthread_mutex_unlock(&lock);
     return true;

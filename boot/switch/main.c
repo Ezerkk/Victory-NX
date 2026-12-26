@@ -4,7 +4,7 @@
  * sdmc:/switch/victory-nx/dados. */
 #include "../boot.h"
 #include "../drawing.h"
-#include "../options.h"
+#include "../menu.h"
 #include "../../switch/demand.h"
 #include "../../switch/exception.h"
 #include "../../switch/page.h"
@@ -173,6 +173,49 @@ static void open_screen(Framebuffer *screen) { /* for the text */
     framebufferMakeLinear(screen);
 }
 
+/* ---- The menu over the image (menu.h), and what is chosen in it ---- */
+#define OPTIONS_FILE FOLDER "/opcoes.txt"
+static Options options;
+static Menu menu;
+static bool docked;
+static void use_options(void) {
+    const int lines = docked ? options.docked : options.handheld;
+    printf("opções: agora %d linhas (%s), anisotrópico %d, filtro %d\n", lines, docked ? "na TV" : "no portátil", options.anisotropy, options.filter);
+    drawing_options(lines, options.anisotropy, options.filter);
+}
+static void show_menu(const uint16_t *font) {
+    static uint32_t *pixels;
+    if (!pixels && !(pixels = malloc(sizeof(uint32_t) * PAGE_WIDTH * PAGE_HEIGHT))) return;
+    Page page = {pixels, font};
+    menu_draw(&menu, &options, docked, &page);
+    drawing_menu(pixels, MENU_WIDTH, MENU_HEIGHT, PAGE_WIDTH);
+}
+static void close_menu(void) {
+    menu.open = false;
+    drawing_menu(NULL, 0, 0, 0);
+    host_pad_hold(false);
+    options_save(&options, OPTIONS_FILE);
+}
+static void use_menu(u64 down, u64 held, bool image, const uint16_t *font) {
+    const bool asked = down && held & HidNpadButton_Minus && held & HidNpadButton_StickR && !(held & (HidNpadButton_StickL | HidNpadButton_Plus));
+    if (!menu.open) {
+        if (!asked || !image) return;
+        menu.open = true;
+        host_pad_hold(true);
+        show_menu(font);
+        return;
+    }
+    static const struct { u64 button; unsigned what; } keys[] = {
+        {HidNpadButton_AnyUp, MENU_UP}, {HidNpadButton_AnyDown, MENU_DOWN}, {HidNpadButton_AnyLeft, MENU_LEFT}, {HidNpadButton_AnyRight, MENU_RIGHT}, {HidNpadButton_B, MENU_CLOSE}};
+    unsigned pressed = 0;
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i) if (down & keys[i].button) pressed |= keys[i].what;
+    if (asked || !image) pressed = MENU_CLOSE;
+    if (!pressed) return;
+    if (menu_press(&menu, &options, pressed)) use_options();
+    if (menu.open) show_menu(font);
+    else close_menu();
+}
+
 /* As in switch/main.c: an application asks the system to close it, instead of going back to the loader */
 extern u32 __nx_applet_exit_mode;
 
@@ -195,8 +238,10 @@ int main(void) {
     open_screen(&screen);
     exception_handler = catch_crash;
     speed_start();
-    const Options options = options_load(FOLDER "/opcoes.txt");
-    drawing_lines(options.lines);
+    options = options_load(OPTIONS_FILE);
+    AppletOperationMode mode = appletGetOperationMode();
+    docked = mode == AppletOperationMode_Console;
+    use_options();
     profile_start(&GAME_IMAGE);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -211,7 +256,6 @@ int main(void) {
     bool image = false, text = false; /* what has the screen, and what was asked to have it */
     hidInitializeTouchScreen();
     bool touched = false;
-    AppletOperationMode mode = appletGetOperationMode();
     while (appletMainLoop()) {
         padUpdate(&pad);
         /* A finger on the screen, which the program does not use, marks in the log when something went wrong */
@@ -220,7 +264,7 @@ int main(void) {
         if (touching && !touched && !atomic_load(&stopped)) boot_mark();
         touched = touching;
         /* While it runs, each button alone is of the program */
-        const u64 buttons = padGetButtonsDown(&pad) ? padGetButtons(&pad) : 0;
+        const u64 down = padGetButtonsDown(&pad), buttons = down ? padGetButtons(&pad) : 0;
         const u64 both = HidNpadButton_Plus | HidNpadButton_Minus, sticks = HidNpadButton_StickL | HidNpadButton_StickR;
         if ((buttons & both) == both || (atomic_load(&stopped) && buttons & HidNpadButton_Plus)) break;
         if ((buttons & sticks) == sticks) { /* for one that does not stop and does not go on */
@@ -251,7 +295,13 @@ int main(void) {
             open_screen(&screen);
         }
         const AppletOperationMode mode_now = appletGetOperationMode();
-        if (options.lines > 720 && mode_now != mode && (!image || drawing_window(nwindowGetDefault()))) mode = mode_now;
+        if (mode_now != mode && (!image || drawing_window(nwindowGetDefault()))) { /* the screen is another one, and the resolution of it */
+            mode = mode_now;
+            docked = mode == AppletOperationMode_Console;
+            use_options();
+            if (menu.open) show_menu(font);
+        }
+        use_menu(down, buttons, image, font);
         if (image) {
             svcSleepThread(16000000);
             continue;
@@ -260,13 +310,14 @@ int main(void) {
         Page page = {(uint32_t *)framebufferBegin(&screen, &stride), font};
         page_clear(&page);
         page_text(&page, 1, 0, RGB(255, 150, 60), atomic_load(&stopped) ? "Victory-Nx: parou. Aperte + para sair; o texto está em " FOLDER "/jogo.txt"
-                                                                       : "Victory-Nx: rodando. + e - juntos saem; os dois analógicos apertados trocam entre este texto e a imagem");
+                                                                       : "Victory-Nx: rodando. + e -: sair. Os dois analógicos: imagem. - e analógico direito: menu");
         for (int i = 0; i < SHOWN; ++i) {
             const char *line = lines[(line_count + 1 + i) % SHOWN];
             page_text(&page, 1, i + 2, !strncmp(line, "PAROU", 5) ? RGB(255, 100, 100) : RGB(235, 235, 245), line);
         }
         framebufferEnd(&screen);
     }
+    if (menu.open) options_save(&options, OPTIONS_FILE);
     save_output();
     speed_end();
     host_pad_stop();

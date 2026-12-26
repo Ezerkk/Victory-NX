@@ -18,6 +18,6 @@ switch_films_flags=(-DFILMS -isystem "$(cygpath -m "$switch_ffmpeg" 2>/dev/null 
 switch_films_libraries=(-L"$(cygpath -m "$switch_ffmpeg" 2>/dev/null || echo "$switch_ffmpeg")/lib" -lavformat -lavcodec -lswresample -lavutil
     -ldav1d -lbz2 -lssh2 -lmbedtls -lmbedx509 -lmbedcrypto -lz)
 # For the Switch, after the ones of switch/flags.sh. The core's warnings are about another system.
-switch_sources=(boot/sync.c boot/switch/core_switch.c boot/switch/host.c boot/switch/profile.c boot/switch/speed.c boot/options.c)
+switch_sources=(boot/sync.c boot/switch/core_switch.c boot/switch/host.c boot/switch/profile.c boot/switch/speed.c boot/options.c boot/menu.c)
 switch_flags=(-Dsigjmp_buf=jmp_buf -Wno-attributes)
 switch_core_flags=("${core_flags[@]}" "${switch_flags[@]}" -Iboot/switch -w -Werror=implicit-function-declaration -Werror=int-conversion)

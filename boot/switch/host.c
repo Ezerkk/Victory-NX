@@ -113,6 +113,13 @@ static uint8_t stick(s32 value) { /* a little off the middle is the middle */
 }
 static Mutex pad_lock;
 static bool pad_ended;
+static enum { PLAYS, WAITS, HELD } pad_held; /* waits: the menu closed, and its buttons are still down */
+void host_pad_hold(bool held) {
+    mutexLock(&pad_lock);
+    if (held) pad_held = HELD;
+    else if (pad_held == HELD) pad_held = WAITS;
+    mutexUnlock(&pad_lock);
+}
 void host_pad_stop(void) { /* who has main() closes the controllers when it returns, with the program's threads still there */
     mutexLock(&pad_lock);
     pad_ended = true;
@@ -136,7 +143,10 @@ void host_pad(HostPad *pad) {
     padUpdate(&state);
     const u64 pressed = padGetButtons(&state);
     const HidAnalogStickState left = padGetStickPos(&state, 0), right = padGetStickPos(&state, 1);
+    if (pad_held == WAITS && !pressed) pad_held = PLAYS;
+    const bool held = pad_held != PLAYS;
     mutexUnlock(&pad_lock);
+    if (held) return; /* as if nothing was touched */
     for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i) if (pressed & buttons[i].here) pad->buttons |= buttons[i].there;
     pad->sticks[0] = stick(left.x);
     pad->sticks[1] = stick(-left.y); /* down is more */

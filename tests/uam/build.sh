@@ -11,6 +11,8 @@ mkdir -p "$out"
 TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$TMP TMPDIR=$TMP
 clang -std=c23 -O2 -ffp-contract=off -Wall -Wextra -Werror -c tests/uam/same.c -o "$out/same.o"
 clang++ -static -o "$out/same.exe" "$out/same.o" out/uam/pc/libuam.a
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo -Ishaders tests/video/test_filter.cpp out/uam/pc/libuam.a -o "$out/filter.exe"
+timeout 60 "$out/filter.exe"
 printf '%s\n' tests/uam/*.glsl > "$out/ours.txt"
 seq -f '#%g' 1 400 >> "$out/ours.txt"
 split -n r/4 "$out/ours.txt" "$out/ours."

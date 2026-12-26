@@ -12,7 +12,9 @@ void drawing_fill(uint64_t address, uint64_t size);
 void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra);
 bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. Again when the console goes in or out of the dock. False: who draws does not answer */
-void drawing_lines(int lines);      /* how many the image is made with: 720, as at the start, 1080 or 1440. Before the first draw */
+/* What who plays chooses, from the next frame on, and from any thread: how many lines the image is made with (720, 1080 or 1440), and the others as options.h has them */
+void drawing_options(int lines, int anisotropy, int filter);
+void drawing_menu(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride); /* over the image, as video_overlay. It is copied */
 void drawing_report(void);
 uint64_t drawing_frames(void);      /* how many were shown */
 void drawing_changed(uint64_t address, uint64_t size); /* all of this is new: a picture of a film. From any thread */

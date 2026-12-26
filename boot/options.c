@@ -3,31 +3,56 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char start[] =
-    "# Victory-Nx: opções. Feche o jogo, mude aqui e abra de novo.\n"
-    "# Resolução em que o jogo é desenhado: 720, 1080 ou 1440.\n"
-    "# Acima de 720 a imagem fica melhor, e a placa de vídeo trabalha muito mais: é para quem usa overclock.\n"
-    "resolucao=720\n";
+static const char layout[] =
+    "# Victory-Nx: opções. O menu do jogo (segure - e aperte o analógico direito) muda este arquivo.\n"
+    "# Para mudar aqui, feche o jogo antes.\n"
+    "# Resolução em que o jogo é desenhado, fora da dock e nela: 720, 1080 ou 1440.\n"
+    "# Quanto maior, mais bonita a imagem e mais trabalho para a placa de vídeo.\n"
+    "resolucao_portatil=%s\n"
+    "resolucao_tv=%s\n"
+    "# Filtro anisotrópico das texturas: 1 (como o jogo pede), 2, 4, 8 ou 16.\n"
+    "anisotropico=%s\n"
+    "# Da imagem para a tela: bilinear ou fsr.\n"
+    "filtro=%s\n";
+typedef struct { const char *text; int value; } Value;
+static const struct { const char *name; size_t at; int count; Value values[5]; } known[OPTION_COUNT] = {
+    [OPTION_HANDHELD] = {"resolucao_portatil", offsetof(Options, handheld), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
+    [OPTION_DOCKED] = {"resolucao_tv", offsetof(Options, docked), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
+    [OPTION_ANISOTROPY] = {"anisotropico", offsetof(Options, anisotropy), 5, {{"1", 1}, {"2", 2}, {"4", 4}, {"8", 8}, {"16", 16}}},
+    [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"fsr", FILTER_FSR}}}};
+static int *of(Options *options, int which) { return (int *)((char *)options + known[which].at); }
+static int place(const Options *options, int which) { /* of its value in the list */
+    for (int i = 0; i < known[which].count; ++i) if (known[which].values[i].value == *of((Options *)options, which)) return i;
+    return 0;
+}
+void options_step(Options *options, Option which, int by) {
+    const int count = known[which].count;
+    *of(options, which) = known[which].values[(place(options, which) + by % count + count) % count].value;
+}
 
 static bool blank(char c) { return c == ' ' || c == '\t' || c == '\r'; }
+static void trim(const char **text, size_t *size) {
+    while (*size && blank(**text)) ++*text, --*size;
+    while (*size && blank((*text)[*size - 1])) --*size;
+}
+static bool is(const char *text, size_t size, const char *what) { return size == strlen(what) && !memcmp(text, what, size); }
 static bool one(Options *options, const char *line, size_t size) {
-    while (size && blank(*line)) ++line, --size;
-    while (size && blank(line[size - 1])) --size;
+    trim(&line, &size);
     if (!size || *line == '#') return true;
-    static const char name[] = "resolucao";
-    const size_t length = sizeof name - 1;
-    if (size <= length || memcmp(line, name, length)) return false;
-    line += length, size -= length;
-    while (size && blank(*line)) ++line, --size;
-    if (!size || *line != '=') return false;
-    ++line, --size;
-    while (size && blank(*line)) ++line, --size;
-    static const struct { const char *text; int lines; } known[] = {{"720", 720}, {"1080", 1080}, {"1440", 1440}};
-    for (size_t i = 0; i < sizeof known / sizeof *known; ++i) {
-        const size_t digits = strlen(known[i].text);
-        if (size < digits || memcmp(line, known[i].text, digits) || (size > digits && !(size == digits + 1 && (line[digits] == 'p' || line[digits] == 'P')))) continue;
-        options->lines = known[i].lines;
-        return true;
+    const char *equal = memchr(line, '=', size), *value = equal + 1;
+    if (!equal) return false;
+    size_t name_size = (size_t)(equal - line), value_size = size - name_size - 1;
+    trim(&line, &name_size);
+    trim(&value, &value_size);
+    if (is(line, name_size, "resolucao")) return true; /* of the first versions, for both: the dock has its own now */
+    for (int which = 0; which < OPTION_COUNT; ++which) {
+        if (!is(line, name_size, known[which].name)) continue;
+        if (which <= OPTION_DOCKED && value_size && (value[value_size - 1] | 32) == 'p') --value_size;
+        for (int i = 0; i < known[which].count; ++i) {
+            if (!is(value, value_size, known[which].values[i].text)) continue;
+            *of(options, which) = known[which].values[i].value;
+            return true;
+        }
     }
     return false;
 }
@@ -41,20 +66,30 @@ bool options_read(Options *options, const char *text) {
         text += size + 1;
     }
 }
+bool options_write(const Options *options, char *text, size_t size) {
+    const char *values[OPTION_COUNT];
+    for (int i = 0; i < OPTION_COUNT; ++i) values[i] = known[i].values[place(options, i)].text;
+    const int length = snprintf(text, size, layout, values[OPTION_HANDHELD], values[OPTION_DOCKED], values[OPTION_ANISOTROPY], values[OPTION_FILTER]);
+    return length > 0 && (size_t)length < size;
+}
+bool options_save(const Options *options, const char *path) {
+    char text[2048];
+    FILE *file = options_write(options, text, sizeof text) ? fopen(path, "wb") : NULL;
+    bool good = file && fwrite(text, 1, strlen(text), file) == strlen(text);
+    if (file && fclose(file)) good = false;
+    printf("opções: %s %s\n", good ? "salvei" : "não consegui salvar", path);
+    return good;
+}
 Options options_load(const char *path) {
     Options options = OPTIONS_START;
     FILE *file = fopen(path, "rb");
-    if (!file) {
-        file = fopen(path, "wb");
-        const bool made = file && fwrite(start, 1, sizeof start - 1, file) == sizeof start - 1;
-        if (file) fclose(file);
-        printf("opções: %s %s\n", made ? "criei" : "não consegui criar", path);
-    } else {
+    if (!file) options_save(&options, path);
+    else {
         char text[4096];
         text[fread(text, 1, sizeof text - 1, file)] = 0;
         fclose(file);
         if (!options_read(&options, text)) printf("opções: há uma linha que não entendi em %s\n", path);
     }
-    printf("opções: resolução %d\n", options.lines);
+    printf("opções: resolução %d no portátil e %d na TV, anisotrópico %d, filtro %s\n", options.handheld, options.docked, options.anisotropy, known[OPTION_FILTER].values[place(&options, OPTION_FILTER)].text);
     return options;
 }

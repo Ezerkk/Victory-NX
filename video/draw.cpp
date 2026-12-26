@@ -32,6 +32,7 @@
 #include "constants.h"
 #include "corners.h"
 #include "fault.h"
+#include "filter.h"
 #include "glsl.h"
 #include "indices.h"
 #include "fill.h"
@@ -540,9 +541,14 @@ uint32_t Describe(const DkImageView& view) {
     Barrier(DkBarrier_None, DkInvalidateFlags_Descriptors);
     return id;
 }
+uint32_t anisotropy_asked = 1; // by video_anisotropy
 uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
     auto& made = samplers;
-    const uint64_t key = Mix(Mix(Mix(0, s.raw0), s.raw1), shadow);
+    const auto smooth = [](AmdGpu::Filter f) { return f == AmdGpu::Filter::Bilinear || f == AmdGpu::Filter::AnisoLinear ? DkFilter_Linear : DkFilter_Nearest; };
+    /* What the program asks, or more in what it smooths and that has smaller versions: the ground and the walls, not the menus */
+    uint32_t most = s.xy_min_filter == AmdGpu::Filter::AnisoLinear ? 1u << std::min(uint32_t(s.max_aniso.Value()), 4u) : 1;
+    if (!shadow && smooth(s.xy_min_filter) == DkFilter_Linear && smooth(s.xy_mag_filter) == DkFilter_Linear && s.mip_filter != AmdGpu::MipFilter::None && s.MaxLod() > 0) most = std::max(most, anisotropy_asked);
+    const uint64_t key = Mix(Mix(Mix(0, s.raw0), s.raw1), uint64_t(most) << 1 | shadow);
     auto& last = last_samplers[(key ^ key >> 32) % std::size(last_samplers)];
     if (last.key == key && key) return last.id;
     if (const auto found = made.find(key); found != made.end()) {
@@ -559,7 +565,6 @@ uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
         default: return DkWrapMode_ClampToEdge;
         }
     };
-    const auto smooth = [](AmdGpu::Filter f) { return f == AmdGpu::Filter::Bilinear || f == AmdGpu::Filter::AnisoLinear ? DkFilter_Linear : DkFilter_Nearest; };
     DkSampler d;
     dkSamplerDefaults(&d);
     d.wrapMode[0] = wrap(s.clamp_x);
@@ -568,6 +573,7 @@ uint32_t SamplerFor(const AmdGpu::Sampler& s, bool shadow) {
     d.magFilter = smooth(s.xy_mag_filter);
     d.minFilter = smooth(s.xy_min_filter);
     d.mipFilter = s.mip_filter == AmdGpu::MipFilter::Point ? DkMipFilter_Nearest : s.mip_filter == AmdGpu::MipFilter::Linear ? DkMipFilter_Linear : DkMipFilter_None;
+    d.maxAnisotropy = float(most);
     d.compareEnable = shadow;
     d.compareOp = DkCompareOp(1 + int(s.depth_compare_func.Value()));
     d.lodClampMin = s.MinLod();
@@ -894,12 +900,44 @@ DkStencilOp StencilOpOf(AmdGpu::StencilFunc f) { // as shadPS4's LiverpoolToVK::
     default: return DkStencilOp_Keep; // Keep, and the operations of bits, that have no equal
     }
 }
+uint32_t HalvesFor(const Target& t, uint32_t width, uint32_t height) { return !t.returns && (scale_all || Video::OfTheScreen(width, height)) ? scale_asked : Video::Same; }
+/* Another scale was chosen: what is already drawn goes on in an image with the new size, because not everything is drawn again
+ * in each frame. False: this one starts again, which is good for depths and for lights */
+void Become(Target& t, Target& other);
+bool Resize(Target& t) {
+    const uint32_t halves = HalvesFor(t, t.whole_width, t.whole_height);
+    if (halves != t.halves) {
+        const auto f = t.format;
+        if (f != DkImageFormat_RGBA8_Unorm && f != DkImageFormat_RGBA8_Unorm_sRGB && f != DkImageFormat_BGRA8_Unorm && f != DkImageFormat_BGRA8_Unorm_sRGB) return false;
+        Target other;
+        other.width = t.width;
+        other.height = t.height;
+        other.halves = halves;
+        if (!MakeImage(other.image, other.place, DkImageType_2D, f, other.Wide(), other.High(), 1, 1, SurfaceFlags)) return false;
+        DkImageView source, destination;
+        dkImageViewDefaults(&source, &t.image);
+        dkImageViewDefaults(&destination, &other.image);
+        source.format = destination.format = DkImageFormat_RGBA8_Unorm; // as it is in the memory
+        const DkImageRect from = {0, 0, 0, t.Wide(), t.High(), 1}, to = {0, 0, 0, other.Wide(), other.High(), 1};
+        WaitDraws(t.last);
+        Doing(VIDEO_COPY);
+        dkCmdBufBlitImage(cmd, &source, &from, &destination, &to, DkBlitFlag_FilterLinear, 0);
+        Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+        pictures.Forget();
+        if (t.cut) Forget(*t.cut);
+        t.cut.reset();
+        Become(t, other);
+        t.halves = halves;
+    }
+    t.asked = scale_asked;
+    return true;
+}
 /* depth: what is in front; and a stencil next to it, when the program has one */
 Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageFormat format, Shape shape, bool depth) {
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
     const bool was_depth = IsDepth(t.format), same = !depth || t.format == format || t.format == DkImageFormat_ZF32_X24S8; // a stencil that is not used does no harm
-    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape && t.asked == scale_asked) return &t;
+    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape && (t.asked == scale_asked || Resize(t))) return &t;
     if (t.place.chunk) Forget(t);
     pictures.Forget(); // there may have been a texture in this place
     t.width = t.whole_width = width;
@@ -909,7 +947,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     t.bytes = uint64_t(width) * height * shape.bytes;
     t.returns = !depth && t.bytes <= MostReturned && video_returns(address);
     t.asked = scale_asked;
-    t.halves = !t.returns && (scale_all || Video::OfTheScreen(width, height)) ? scale_asked : Video::Same;
+    t.halves = HalvesFor(t, width, height);
     if (!MakeImage(t.image, t.place, DkImageType_2D, format, t.Wide(), t.High(), 1, 1, SurfaceFlags)) {
         Say("sem memória para uma superfície de %ux%u", t.Wide(), t.High());
         return nullptr;
@@ -2343,6 +2381,88 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     TraceEnd();
 }
 
+/* ---- From the image to the screen (filter.h) ---- */
+int filter_asked; // by video_filter
+bool filter_bad;  // it did not work: no more of it
+struct { DkImage image; Place place; uint32_t width = 0, height = 0; } between; // what Easu makes, for Rcas
+static bool Pass(const std::string& glsl, const DkImageView& from, uint32_t wide, uint32_t high, const DkImage& to, uint32_t width, uint32_t height) {
+    DkShader vertex, pixel;
+    if (!Module(Video::FilterVertex, SHADER_VERTEX, vertex) || !Module(glsl, SHADER_PIXEL, pixel)) return false;
+    const uint32_t id = Describe(from), sampler = SamplerFor(AmdGpu::Sampler{}, false);
+    if (!id) return false;
+    slots[slot].dead_descriptors.push_back(id);
+    alignas(256) uint8_t numbers[256] = {};
+    const Video::FilterSizes sizes = {{float(wide) / float(width), float(high) / float(height)}, {int(wide) - 1, int(high) - 1}};
+    memcpy(numbers, &sizes, sizeof sizes);
+    const DkGpuAddr at = Push(numbers, sizeof numbers);
+    if (!at) return false;
+    DkImageView view;
+    dkImageViewDefaults(&view, &to);
+    dkCmdBufBindRenderTarget(cmd, &view, nullptr);
+    bound_now = 0;
+    const DkViewport viewport = {0, 0, float(width), float(height), 0, 1};
+    const DkViewportSwizzle order = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
+    const DkScissor all = {0, 0, width, height};
+    dkCmdBufSetViewports(cmd, 0, &viewport, 1);
+    dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
+    dkCmdBufSetScissors(cmd, 0, &all, 1);
+    DkRasterizerState rasterizer;
+    DkDepthStencilState depth;
+    DkColorState colors;
+    DkColorWriteState writes;
+    dkRasterizerStateDefaults(&rasterizer);
+    dkDepthStencilStateDefaults(&depth);
+    dkColorStateDefaults(&colors);
+    dkColorWriteStateDefaults(&writes);
+    rasterizer.cullMode = DkFace_None;
+    depth.depthTestEnable = depth.depthWriteEnable = false;
+    dkCmdBufBindRasterizerState(cmd, &rasterizer);
+    dkCmdBufBindDepthStencilState(cmd, &depth);
+    dkCmdBufBindColorState(cmd, &colors);
+    dkCmdBufBindColorWriteState(cmd, &writes);
+    DkShader const* const shaders[] = {&vertex, &pixel};
+    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, at, sizeof numbers);
+    dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(id, sampler));
+    dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+    return true;
+}
+/* False: nothing was done, and the image has to go there in the simple way */
+static bool Filter(const DkImageView& from, uint32_t wide, uint32_t high, const DkImage& to, uint32_t width, uint32_t height) {
+    if (filter_asked != VIDEO_FSR || filter_bad || wide > width || high > height) return false;
+    bool good = true;
+    if (wide == width && high == height) good = Pass(Video::FilterRcas, from, wide, high, to, width, height);
+    else {
+        if (between.width != width || between.height != height) {
+            if (between.place.chunk) slots[slot].dead.push_back(between.place);
+            between.place = {};
+            between.width = between.height = 0;
+            good = MakeImage(between.image, between.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, width, height, 1, 1, SurfaceFlags);
+            if (good) between.width = width, between.height = height;
+        }
+        DkImageView larger;
+        good = good && Pass(Video::FilterEasu, from, wide, high, between.image, width, height);
+        if (good) dkImageViewDefaults(&larger, &between.image);
+        good = good && Pass(Video::FilterRcas, larger, width, height, to, width, height);
+    }
+    if (!good) Say("o filtro da imagem não funcionou, e fica o simples");
+    filter_bad = !good;
+    return good;
+}
+/* What goes over the image, for a screen of 1280x720 (video_overlay) */
+struct { Texture picture; uint32_t width = 0, height = 0; } overlay;
+static void Over(const DkImage& image, uint32_t to_width, uint32_t to_height) {
+    if (!overlay.picture.place.chunk) return;
+    DkImageView from, to;
+    dkImageViewDefaults(&from, &overlay.picture.image);
+    dkImageViewDefaults(&to, &image);
+    const uint32_t width = overlay.width * to_width / ScreenWidth, height = overlay.height * to_height / ScreenHeight;
+    const DkImageRect all = {0, 0, 0, overlay.width, overlay.height, 1}, middle = {(to_width - width) / 2, (to_height - height) / 2, 0, width, height, 1};
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufBlitImage(cmd, &from, &all, &to, &middle, DkBlitFlag_FilterLinear, 0);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+}
 /* The surface as the screen has it, or a photo: with the size of the image, and opaque, because the PS4 does not look at the alpha of what it shows and the
  * Switch does. Without a surface, black. */
 static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
@@ -2352,10 +2472,10 @@ static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, co
         DkImageView from;
         dkImageViewDefaults(&from, &surface->image);
         from.format = bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm; // as it is in the memory
-        const DkImageRect all = {0, 0, 0, Video::Larger(std::min(width, surface->width), surface->halves), Video::Larger(std::min(height, surface->height), surface->halves), 1},
-                          screen = {0, 0, 0, to_width, to_height, 1};
+        const uint32_t wide = Video::Larger(std::min(width, surface->width), surface->halves), high = Video::Larger(std::min(height, surface->height), surface->halves);
+        const DkImageRect all = {0, 0, 0, wide, high, 1}, screen = {0, 0, 0, to_width, to_height, 1};
         Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-        dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
+        if (!Filter(from, wide, high, image, to_width, to_height)) dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
         Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     }
     const DkScissor all = {0, 0, to_width, to_height};
@@ -2363,6 +2483,7 @@ static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, co
     bound_now = 0;
     dkCmdBufSetScissors(cmd, 0, &all, 1);
     dkCmdBufClearColorFloat(cmd, 0, surface ? DkColorMask_A : DkColorMask_RGBA, 0, 0, 0, 1);
+    Over(image, to_width, to_height);
 }
 /* What an image of 4 bytes by pixel has, for `use`, after the video card does all that was asked */
 template <typename F> static bool Look(const DkImage& image, uint32_t width, uint32_t height, F use) {
@@ -2539,6 +2660,22 @@ extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? al
 extern "C" void video_near(int always) { near_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
+extern "C" void video_filter(int filter) { filter_asked = filter; filter_bad = false; }
+extern "C" void video_anisotropy(int most) { anisotropy_asked = uint32_t(std::clamp(most, 1, 16)); }
+extern "C" void video_overlay(const uint32_t* pixels, uint32_t width, uint32_t height, uint32_t stride) {
+    if (overlay.picture.place.chunk) slots[slot].dead.push_back(overlay.picture.place);
+    overlay.picture.place = {};
+    if (!pixels || !width || !height || !MakeImage(overlay.picture.image, overlay.picture.place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, width, height, 1, 1, DkImageFlags_Usage2DEngine)) return;
+    overlay.width = width;
+    overlay.height = height;
+    Video::Decoded one;
+    one.width = width;
+    one.height = height;
+    one.levels = 1;
+    one.data.emplace_back(size_t(width) * height * 4);
+    for (uint32_t y = 0; y < height; ++y) memcpy(one.data[0].data() + size_t(y) * width * 4, pixels + size_t(y) * stride, size_t(width) * 4);
+    Upload(overlay.picture, one);
+}
 extern "C" void video_scale(int halves, int all) { scale_asked = uint32_t(std::clamp(halves, 2, 4)); scale_all = all; }
 
 extern "C" void video_break(void) {
@@ -2583,6 +2720,9 @@ extern "C" void video_stop(void) {
     waited = 0;
     free_descriptors.clear();
     white = {};
+    overlay = {};
+    between = {};
+    filter_bad = false;
     probed.clear();
     descriptor_count = sampler_count = code_used = slot = 0;
     stats = {};
