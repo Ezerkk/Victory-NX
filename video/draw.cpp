@@ -41,6 +41,7 @@
 #include "pack.h"
 #include "probe.h"
 #include "saved.h"
+#include "scale.h"
 #include "texture.h"
 #include "translate.h"
 #include "trial.h"
@@ -68,6 +69,7 @@ DkMemBlock swap_memory, code_memory, table_memory, constant_memory;
 /* With two, one on the screen and one in line, who draws could only go on after the video card ended the frame before and the
  * screen changed */
 constexpr uint32_t ScreenImages = 3;
+uint32_t swap_width = ScreenWidth, swap_height = ScreenHeight; // of its images
 DkImage swap_images[ScreenImages];
 uint32_t code_used;
 VideoStats stats;
@@ -840,10 +842,15 @@ struct Shape { uint32_t bytes; bool whole; bool operator==(const Shape&) const =
 Shape ShapeOf(AmdGpu::DataFormat d, AmdGpu::NumberFormat n) { return {AmdGpu::NumBitsPerBlock(d) / 8, FormatOf(d, n) != DkImageFormat_R32_Float && n == AmdGpu::NumberFormat::Uint}; }
 constexpr Shape FourBytes = {4, false};
 constexpr uint64_t MostReturned = 1 << 20; // of a surface that goes back to the program's memory
+uint32_t scale_asked = Video::Same;   // by video_scale (scale.h)
+bool scale_all;                       // not only what is a part of the screen
 struct Target {
     DkImage image;
     Place place;
-    uint32_t width = 0, height = 0;
+    uint32_t width = 0, height = 0;             // for the program. The image has Wide and High
+    uint32_t halves = Video::Same, asked = Video::Same; // how much larger it is, and what was asked when it was made
+    uint32_t Wide() const { return Video::Larger(width, halves); }
+    uint32_t High() const { return Video::Larger(height, halves); }
     uint32_t whole_width = 0, whole_height = 0; // as the program asked: the image may be smaller (Cut)
     bool keep = false;                          // it has to have all of it
     DkImageFormat format = DkImageFormat_None;
@@ -892,20 +899,22 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     if (!address || !width || !height || width > 16384 || height > 16384 || format == DkImageFormat_None) return nullptr;
     Target& t = targets[address];
     const bool was_depth = IsDepth(t.format), same = !depth || t.format == format || t.format == DkImageFormat_ZF32_X24S8; // a stencil that is not used does no harm
-    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape) return &t;
+    if (t.place.chunk && t.whole_width >= width && t.whole_height >= height && was_depth == depth && same && t.shape == shape && t.asked == scale_asked) return &t;
     if (t.place.chunk) Forget(t);
     pictures.Forget(); // there may have been a texture in this place
     t.width = t.whole_width = width;
     t.height = t.whole_height = height;
     t.format = format;
     t.shape = shape;
-    if (!MakeImage(t.image, t.place, DkImageType_2D, format, width, height, 1, 1, SurfaceFlags)) {
-        Say("sem memória para uma superfície de %ux%u", width, height);
+    t.bytes = uint64_t(width) * height * shape.bytes;
+    t.returns = !depth && t.bytes <= MostReturned && video_returns(address);
+    t.asked = scale_asked;
+    t.halves = !t.returns && (scale_all || Video::OfTheScreen(width, height)) ? scale_asked : Video::Same;
+    if (!MakeImage(t.image, t.place, DkImageType_2D, format, t.Wide(), t.High(), 1, 1, SurfaceFlags)) {
+        Say("sem memória para uma superfície de %ux%u", t.Wide(), t.High());
         return nullptr;
     }
     ++stats.targets;
-    t.bytes = uint64_t(width) * height * shape.bytes;
-    t.returns = !depth && t.bytes <= MostReturned && video_returns(address);
     t.returned = 0;
     t.sum = Readable(address, t.bytes) ? Sample(address, t.bytes, Few) : 0;
     DkImageView view; // the program may use it before it clears it
@@ -913,7 +922,7 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
     if (depth) { DkImageView const* none = nullptr; dkCmdBufBindRenderTargets(cmd, &none, 0, &view); }
     else dkCmdBufBindRenderTarget(cmd, &view, nullptr);
     bound_now = 0;
-    const DkScissor all = {0, 0, width, height};
+    const DkScissor all = {0, 0, t.Wide(), t.High()};
     dkCmdBufSetScissors(cmd, 0, &all, 1);
     if (depth) dkCmdBufClearDepthStencil(cmd, true, 1.f, 0xff, 0);
     else dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
@@ -921,11 +930,11 @@ Target* TargetFor(uint64_t address, uint32_t width, uint32_t height, DkImageForm
 }
 /* The same content in another image, which has the smaller of both sizes of it */
 bool CopyTo(Target& to, Target& from) {
-    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.width, to.height, 1, 1, SurfaceFlags)) return false;
+    if (!to.place.chunk && !MakeImage(to.image, to.place, DkImageType_2D, to.format, to.Wide(), to.High(), 1, 1, SurfaceFlags)) return false;
     DkImageView source, destination;
     dkImageViewDefaults(&source, &from.image);
     dkImageViewDefaults(&destination, &to.image);
-    const DkImageRect all = {0, 0, 0, std::min(from.width, to.width), std::min(from.height, to.height), 1};
+    const DkImageRect all = {0, 0, 0, std::min(from.Wide(), to.Wide()), std::min(from.High(), to.High()), 1};
     WaitDraws(from.last);
     Doing(VIDEO_COPY);
     dkCmdBufCopyImage(cmd, &source, &all, &destination, &all, 0);
@@ -951,6 +960,7 @@ Target& Cut(Target& t, uint32_t width, uint32_t height, bool bound) {
         whole.width = t.whole_width;
         whole.height = t.whole_height;
         whole.format = t.format;
+        whole.halves = t.halves;
         if (CopyTo(whole, t)) Become(t, whole), t.keep = true;
     }
     const bool same = width == t.width && height == t.height;
@@ -961,6 +971,7 @@ Target& Cut(Target& t, uint32_t width, uint32_t height, bool bound) {
         t.cut->width = width;
         t.cut->height = height;
         t.cut->format = t.format;
+        t.cut->halves = t.halves;
         t.copied = ~0ull;
     }
     if (t.copied != t.last) {
@@ -1137,7 +1148,8 @@ void Clean() {
     if (!(frame % 30))
         for (auto it = outputs.all.begin(); it != outputs.all.end();)
             if (const auto now = it++; now->second.used + 120 < frame) Drop(now);
-    constexpr uint64_t Most = 700ull << 20, Old = 120;
+    constexpr uint64_t Old = 120;
+    const uint64_t Most = (700ull << 20) + (scale_asked * scale_asked - Video::Same * Video::Same) * (16ull << 20); // larger surfaces take more
     if (stats.image_bytes < Most || frame % 30) return;
     for (auto it = textures.begin(); it != textures.end();) {
         if (it->second.used + Old > frame || !it->second.place.chunk) { ++it; continue; }
@@ -1419,11 +1431,18 @@ void Recall(uint64_t key, std::vector<std::unique_ptr<Ready>>& same) {
         same.push_back(std::move(r));
     }
 }
+uint32_t grown = Video::Same; // of the surfaces of the draw that is being made
+Shaders::Stage Translated(const Regs& regs, HwStage hw) {
+    Shaders::Stage stage = Shaders::Translate(regs, hw);
+    if (hw == HwStage::Fragment && grown != Video::Same) stage.glsl = Video::AsAsked(std::move(stage.glsl), grown);
+    return stage;
+}
 /* around: Around of the same registers, or what a computation has instead */
 Ready* ShaderFor(const uint32_t* raw, HwStage hw, uint64_t around) {
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto params = Params(regs, hw);
     const uint32_t* settings = raw + (hw == HwStage::Vertex ? 0x2c4a : hw == HwStage::Compute ? 0x2e12 : 0x2c0a);
+    if (hw == HwStage::Fragment && grown != Video::Same) around = Mix(around, grown); // Translated
     const uint64_t key = Mix(Mix(Mix(Mix(around, params.hash), settings[0]), settings[1]), uint64_t(hw));
     const auto [place, unknown] = ready.try_emplace(key);
     auto& same = place->second;
@@ -1456,7 +1475,7 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw, uint64_t around) {
     const int stage = hw == HwStage::Vertex ? SHADER_VERTEX : hw == HwStage::Compute ? SHADER_COMPUTE : SHADER_PIXEL;
     try {
         const Making making{VIDEO_TRANSLATION};
-        r.stage = Shaders::Translate(regs, hw);
+        r.stage = Translated(regs, hw);
         if (hw == HwStage::Vertex) r.fetch = Shader::Gcn::ParseFetchShader(*r.stage.info);
         Point(r, regs, hw);
         r.resources = Resources(r);
@@ -1512,7 +1531,8 @@ DkBlendOp Operation(AmdGpu::BlendControl::BlendFunc f) {
 }
 /* The front of a triangle needs no care here: the console looks at it after it swaps the axis, where the PS4 does
  * (test_sides of switch/test_draw.c). */
-void SetViewport(const Regs& regs, bool& clamp) {
+struct Size { float x = 1, y = 1; }; // how many pixels of the image there are in one of the program
+void SetViewport(const Regs& regs, const Size& size, bool& clamp) {
     DkViewport vp;
     DkViewportSwizzle order{DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
     const auto& v = regs.viewports[0];
@@ -1530,6 +1550,7 @@ void SetViewport(const Regs& regs, bool& clamp) {
         if (ys >= 0) order.y = DkSwizzle_NegativeY;
         vp = {xo - std::abs(xs), yo - std::abs(ys), std::abs(xs) * 2, std::abs(ys) * 2, near, zo + zs};
     }
+    vp.x *= size.x, vp.width *= size.x, vp.y *= size.y, vp.height *= size.y;
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetViewportSwizzles(cmd, 0, &order, 1);
 }
@@ -1541,6 +1562,11 @@ DkScissor ScissorOf(const Regs& regs, uint32_t width, uint32_t height) {
     const auto& own = regs.viewport_scissors[0];
     if (regs.mode_control.vport_scissor_enable) cut(int(own.top_left_x), int(own.top_left_y), int(own.bottom_right_x), int(own.bottom_right_y));
     return {uint32_t(left), uint32_t(top), uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0))};
+}
+DkScissor Sized(const DkScissor& s, const Size& size) { // what ends where another one starts still does
+    const auto at = [](uint32_t place, float by) { return uint32_t(std::lround(float(place) * by)); };
+    const uint32_t left = at(s.x, size.x), top = at(s.y, size.y);
+    return {left, top, at(s.x + s.width, size.x) - left, at(s.y + s.height, size.y) - top};
 }
 void SetState(const Regs& regs, const uint32_t count, Target* const* color, const Target* depth, bool clamp) {
     DkColorState cs;
@@ -1953,7 +1979,7 @@ bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* dept
         const auto& c = regs.color_buffers[i];
         if (!color[i] || !c.info.fast_clear || !c.CmaskAddress() || !TakeClear(c.CmaskAddress())) continue;
         const auto value = ClearColor(c);
-        const DkScissor all = {0, 0, color[i]->width, color[i]->height};
+        const DkScissor all = {0, 0, color[i]->Wide(), color[i]->High()};
         dkCmdBufSetScissors(cmd, 0, &all, 1);
         dkCmdBufClearColorFloat(cmd, i, DkColorMask_RGBA, value[0], value[1], value[2], value[3]);
         ++stats.clears;
@@ -1965,7 +1991,7 @@ bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* dept
         const bool by_table = table && TakeClear(table), by_draw = regs.depth_render_control.depth_clear_enable && dc.depth_enable && dc.depth_write_enable;
         const bool stencil = HasStencil(regs, depth) && regs.depth_render_control.stencil_clear_enable; // as shadPS4
         if (by_table || by_draw || stencil) {
-            const DkScissor all = {0, 0, depth->width, depth->height};
+            const DkScissor all = {0, 0, depth->Wide(), depth->High()};
             dkCmdBufSetScissors(cmd, 0, &all, 1);
             dkCmdBufClearDepthStencil(cmd, by_table || by_draw, regs.depth_clear, stencil ? 0xff : 0, uint8_t(regs.stencil_clear));
             depth->last = serial;
@@ -1979,7 +2005,7 @@ bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* dept
 
 } // namespace
 
-extern "C" void video_window(void* window) {
+extern "C" void video_window(void* window, uint32_t width, uint32_t height) {
     if (swapchain) {
         dkQueueWaitIdle(queue);
         dkSwapchainDestroy(swapchain);
@@ -1992,8 +2018,8 @@ extern "C" void video_window(void* window) {
         dkImageLayoutMakerDefaults(&maker, device);
         maker.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine;
         maker.format = DkImageFormat_RGBA8_Unorm;
-        maker.dimensions[0] = ScreenWidth;
-        maker.dimensions[1] = ScreenHeight;
+        maker.dimensions[0] = swap_width = width;
+        maker.dimensions[1] = swap_height = height;
         dkImageLayoutInitialize(&layout, &maker);
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout), size = (uint32_t(dkImageLayoutGetSize(&layout)) + alignment - 1) & ~(alignment - 1);
         swap_memory = Block(size * ScreenImages, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
@@ -2076,6 +2102,13 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
         if (depth) smallest(depth);
     }
     if (!count && !depth) { ++stats.skipped; return; }
+    const Target* const leader = [&] { for (const Target* t : color) if (t) return t; return static_cast<const Target*>(depth); }();
+    const Size size = {float(leader->Wide()) / float(leader->width), float(leader->High()) / float(leader->height)};
+    grown = leader->halves;
+    if (depth && depth->halves != grown) {
+        static int told;
+        if (told++ < 3) Say("um desenho em superfícies de escalas diferentes: %ux%u e %ux%u", leader->Wide(), leader->High(), depth->Wide(), depth->High());
+    }
     ++serial;
     fed = false;
     traced.clear();
@@ -2145,9 +2178,10 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     Spent(VIDEO_PROGRAMS);
 
     bool clamp;
-    SetViewport(regs, clamp);
-    const DkScissor scissor = ScissorOf(regs, width, height);
-    dkCmdBufSetScissors(cmd, 0, &scissor, 1);
+    SetViewport(regs, size, clamp);
+    const DkScissor scissor = ScissorOf(regs, width, height), own = Sized(scissor, size);
+    dkCmdBufSetScissors(cmd, 0, &own, 1);
+    if (scale_asked != Video::Same && (primitive == DkPrimitive_Lines || primitive == DkPrimitive_LineStrip)) dkCmdBufSetLineWidth(cmd, size.y);
     SetState(regs, count, color, depth, clamp);
 
     Spent(VIDEO_SETUP);
@@ -2199,7 +2233,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     if (pixel && tell_program && tracing && !whole.empty()) {
         if (!pixel->probe_state) {
             if (pixel->stage.glsl.empty()) // it came from the card
-                try { pixel->stage.glsl = Shaders::Translate(regs, HwStage::Fragment).glsl; } catch (const std::exception&) {}
+                try { pixel->stage.glsl = Translated(regs, HwStage::Fragment).glsl; } catch (const std::exception&) {}
             const std::string copy = pixel->stage.buffers.size() < ProbeBinding ? Video::Probe(pixel->stage.glsl, ProbeBinding) : std::string();
             pixel->probe_state = !copy.empty() && Module(copy, SHADER_PIXEL, pixel->probe) ? 1 : -1;
         }
@@ -2305,21 +2339,22 @@ extern "C" void video_dispatch(const uint32_t* raw) {
     TraceEnd();
 }
 
-/* The surface as the screen has it: 1280x720 and opaque, because the PS4 does not look at the alpha of what it shows and the
+/* The surface as the screen has it, or a photo: with the size of the image, and opaque, because the PS4 does not look at the alpha of what it shows and the
  * Switch does. Without a surface, black. */
-static void Show(const DkImage& image, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
+static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
     DkImageView to;
     dkImageViewDefaults(&to, &image);
     if (surface) {
         DkImageView from;
         dkImageViewDefaults(&from, &surface->image);
         from.format = bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm; // as it is in the memory
-        const DkImageRect all = {0, 0, 0, std::min(width, surface->width), std::min(height, surface->height), 1}, screen = {0, 0, 0, ScreenWidth, ScreenHeight, 1};
+        const DkImageRect all = {0, 0, 0, Video::Larger(std::min(width, surface->width), surface->halves), Video::Larger(std::min(height, surface->height), surface->halves), 1},
+                          screen = {0, 0, 0, to_width, to_height, 1};
         Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
         dkCmdBufBlitImage(cmd, &from, &all, &to, &screen, DkBlitFlag_FilterLinear, 0);
         Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     }
-    const DkScissor all = {0, 0, ScreenWidth, ScreenHeight};
+    const DkScissor all = {0, 0, to_width, to_height};
     dkCmdBufBindRenderTarget(cmd, &to, nullptr);
     bound_now = 0;
     dkCmdBufSetScissors(cmd, 0, &all, 1);
@@ -2355,7 +2390,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     DkImage image;
     Place place;
     if (MakeImage(image, place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ScreenWidth, ScreenHeight, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
-        Show(image, surface, width, height, bgra);
+        Show(image, ScreenWidth, ScreenHeight, surface, width, height, bgra);
         Look(image, ScreenWidth, ScreenHeight, [&](const uint8_t* bytes, uint32_t size) { memcpy(photo, bytes, size); });
         slots[slot].dead.push_back(place);
     }
@@ -2364,18 +2399,19 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
         if (!t.place.chunk || !t.draws) continue;
         if (t.returned) tell("superfície %#llx: devolvida ao jogo; o primeiro ponto é %08x e um do meio %08x", (unsigned long long)where, t.seen[0], t.seen[1]);
         if (IsDepth(t.format) || !(t.shape == FourBytes)) { tell("superfície %#llx: %ux%u, formato %d, %llu desenhos", (unsigned long long)where, t.width, t.height, int(t.format), (unsigned long long)t.draws); continue; }
-        Look(t.image, t.width, t.height, [&](const uint8_t* bytes, uint32_t) {
+        const uint32_t wide = t.Wide(), high = t.High();
+        Look(t.image, wide, high, [&](const uint8_t* bytes, uint32_t) {
             uint64_t sum[4] = {}, lit = 0, count = 0;
-            std::vector<uint8_t> row(t.width * 4);
-            for (uint32_t y = t.height / 32; y < t.height; y += std::max(t.height / 16, 1u)) {
-                memcpy(row.data(), bytes + size_t(y) * t.width * 4, row.size()); // slow memory: a row at a time
-                for (uint32_t x = 0; x < t.width; ++x, ++count) {
+            std::vector<uint8_t> row(wide * 4);
+            for (uint32_t y = high / 32; y < high; y += std::max(high / 16, 1u)) {
+                memcpy(row.data(), bytes + size_t(y) * wide * 4, row.size()); // slow memory: a row at a time
+                for (uint32_t x = 0; x < wide; ++x, ++count) {
                     for (int c = 0; c < 4; ++c) sum[c] += row[4 * x + c];
                     lit += row[4 * x] > 8 || row[4 * x + 1] > 8 || row[4 * x + 2] > 8;
                 }
             }
             count = std::max<uint64_t>(count, 1);
-            tell("superfície %#llx: %ux%u, formato %d, %llu desenhos; média %u %u %u, alfa %u; %u%% não é preto", (unsigned long long)where, t.width, t.height, int(t.format),
+            tell("superfície %#llx: %ux%u, feita com %ux%u, formato %d, %llu desenhos; média %u %u %u, alfa %u; %u%% não é preto", (unsigned long long)where, t.width, t.height, wide, high, int(t.format),
                  (unsigned long long)t.draws, unsigned(sum[0] / count), unsigned(sum[1] / count), unsigned(sum[2] / count), unsigned(sum[3] / count), unsigned(lit * 100 / count));
         });
     }
@@ -2443,7 +2479,7 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
         Spent(VIDEO_ACQUIRE);
         Clock(VIDEO_SCREEN);
         segment = VIDEO_COPY;
-        Show(swap_images[at], good ? &found->second : nullptr, width, height, bgra);
+        Show(swap_images[at], swap_width, swap_height, good ? &found->second : nullptr, width, height, bgra);
         End();
         if (Broken() && stats.faults < MostFaults) Recover(false);
         dkQueuePresentImage(queue, swapchain, at);
@@ -2466,6 +2502,18 @@ extern "C" size_t video_read(uint64_t address, void* to, size_t size) {
     if (bytes > size || bytes > RingBytes / 4) return 0;
     DkImageView view;
     dkImageViewDefaults(&view, &t.image);
+    DkImage smaller;
+    if (t.halves != Video::Same) {
+        Place place;
+        if (!MakeImage(smaller, place, DkImageType_2D, t.format, t.width, t.height, 1, 1, SurfaceFlags)) return 0;
+        slots[slot].dead.push_back(place);
+        DkImageView to;
+        dkImageViewDefaults(&to, &smaller);
+        const DkImageRect from = {0, 0, 0, t.Wide(), t.High(), 1}, whole = {0, 0, 0, t.width, t.height, 1};
+        Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+        dkCmdBufBlitImage(cmd, &view, &from, &to, &whole, DkBlitFlag_FilterLinear, 0);
+        dkImageViewDefaults(&view, &smaller);
+    }
     const Room room = Reserve(bytes);
     if (!room.cpu) return 0;
     const DkImageRect all = {0, 0, 0, t.width, t.height, 1};
@@ -2487,6 +2535,7 @@ extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? al
 extern "C" void video_near(int always) { near_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }
 extern "C" void video_pieces(int always) { pieces_asked = always; }
+extern "C" void video_scale(int halves, int all) { scale_asked = uint32_t(std::clamp(halves, 2, 4)); scale_all = all; }
 
 extern "C" void video_break(void) {
     const Room room = Reserve(256);
@@ -2496,7 +2545,7 @@ extern "C" void video_break(void) {
 extern "C" void video_stop(void) {
     looks.Quiet();
     End();
-    video_window(nullptr);
+    video_window(nullptr, 0, 0);
     dkQueueWaitIdle(queue);
     dkQueueDestroy(queue);
     commands_destroy(cmd);

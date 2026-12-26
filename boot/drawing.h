@@ -11,7 +11,8 @@ void drawing_dispatch(const uint32_t *registers);
 void drawing_fill(uint64_t address, uint64_t size);
 void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra);
 bool drawing_something(void);       /* a frame with an image came */
-bool drawing_window(void *window);  /* where it is shown, or NULL. False: who draws does not answer */
+bool drawing_window(void *window);  /* where it is shown, or NULL. Again when the console goes in or out of the dock. False: who draws does not answer */
+void drawing_lines(int lines);      /* how many the image is made with: 720, as at the start, 1080 or 1440. Before the first draw */
 void drawing_report(void);
 uint64_t drawing_frames(void);      /* how many were shown */
 void drawing_changed(uint64_t address, uint64_t size); /* all of this is new: a picture of a film. From any thread */

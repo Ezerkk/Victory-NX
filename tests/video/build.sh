@@ -35,3 +35,5 @@ clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_fa
 timeout 60 "$out/fault.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_pack.cpp -o "$out/pack.exe"
 timeout 60 "$out/pack.exe" "$TMP/test.pack"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_scale.cpp -o "$out/scale.exe"
+timeout 60 "$out/scale.exe"

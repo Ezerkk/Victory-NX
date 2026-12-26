@@ -4,6 +4,7 @@
  * sdmc:/switch/victory-nx/dados. */
 #include "../boot.h"
 #include "../drawing.h"
+#include "../options.h"
 #include "../../switch/demand.h"
 #include "../../switch/exception.h"
 #include "../../switch/page.h"
@@ -194,6 +195,8 @@ int main(void) {
     open_screen(&screen);
     exception_handler = catch_crash;
     speed_start();
+    const Options options = options_load(FOLDER "/opcoes.txt");
+    drawing_lines(options.lines);
     profile_start(&GAME_IMAGE);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -208,6 +211,7 @@ int main(void) {
     bool image = false, text = false; /* what has the screen, and what was asked to have it */
     hidInitializeTouchScreen();
     bool touched = false;
+    AppletOperationMode mode = appletGetOperationMode();
     while (appletMainLoop()) {
         padUpdate(&pad);
         /* A finger on the screen, which the program does not use, marks in the log when something went wrong */
@@ -246,6 +250,8 @@ int main(void) {
             image = false;
             open_screen(&screen);
         }
+        const AppletOperationMode mode_now = appletGetOperationMode();
+        if (options.lines > 720 && mode_now != mode && (!image || drawing_window(nwindowGetDefault()))) mode = mode_now;
         if (image) {
             svcSleepThread(16000000);
             continue;

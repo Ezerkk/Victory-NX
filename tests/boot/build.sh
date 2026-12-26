@@ -51,5 +51,7 @@ clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_pace.c -o "$out/pace.
 "./$out/pace.exe"
 clang -std=gnu11 -O2 -Wall -Wextra -Werror -Irecomp/runtime -Isrc tests/boot/test_ahead.c -o "$out/ahead.exe"
 "./$out/ahead.exe"
+clang -std=gnu23 -O2 -Wall -Wextra -Werror -Iboot tests/boot/test_options.c boot/options.c -o "$out/options.exe"
+"./$out/options.exe" "$out/opcoes.txt"
 PC_ONLY=1 bash boot/build.sh "$out/game" game
 "$PY" -I tests/boot/run.py "$out/game/game.exe" "$out/game/image.bin" "$out/run" "${film[@]}"

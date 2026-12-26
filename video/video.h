@@ -71,7 +71,7 @@ int video_returns(uint64_t address);
 void video_reads(uint64_t address, uint32_t size);
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));
-void video_window(void *window); /* a NWindow, where video_present shows. NULL: nowhere, as at the start */
+void video_window(void *window, uint32_t width, uint32_t height); /* a NWindow, where video_present shows, and the size of the image that it gets. NULL: nowhere, as at the start */
 /* registers: the SHADER_REGISTERS of shaders.h */
 void video_draw(const uint32_t *registers, const VideoDraw *draw);
 void video_dispatch(const uint32_t *registers); /* how many groups is also in them */
@@ -90,11 +90,15 @@ void video_look_stop(void);
 /* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say`;
  * every draw of it also goes to the file `all`, if it is not NULL */
 void video_photo(uint32_t *pixels, const char *all);
-size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests. Its size, or 0 */
+size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests, with the size that the program knows. Its size, or 0 */
 void video_stats(VideoStats *out);
 void video_tiles(int always); /* from the next frame on, drawn in this one of VIDEO_SIDES. -1, as at the start: what takes less */
 void video_near(int always); /* computations: 0 read past the near cache, 1 through it. -1, as at the start: what takes less */
 void video_pieces(int always); /* 1: each draw goes alone to the video card. 0: only whole frames. -1, as at the start: when it has little to do */
+/* How many pixels the program's screen is drawn with, in halves of what it asks for: 2, as at the start, is 1280x720, 3 is
+ * 1920x1080 and 4 is 2560x1440. all: the surfaces that are not a part of the screen too, for the tests. Best before video_start:
+ * what is already drawn is lost */
+void video_scale(int halves, int all);
 void video_fills(int on); /* 0: a rectangle that clears a depth is drawn as any other, to compare */
 void video_break(void); /* the video card is asked for what it cannot do, and stops: for the test of what comes after */
 void video_stop(void);

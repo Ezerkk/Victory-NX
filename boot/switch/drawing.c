@@ -15,11 +15,14 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static enum { NEVER, WORKS, FAILS } state;
 static bool something;
 static _Atomic uint64_t frames;
+static int halves = 2; /* of video_scale */
+void drawing_lines(int lines) { halves = lines / 360; }
 static void say(const char *text) { printf("desenho: %s\n", text); }
 static bool enter(void) { /* with the lock, if it is true */
     pthread_mutex_lock(&lock);
     if (state == NEVER) {
         mkdir("sdmc:/switch/victory-nx/shaders", 0777);
+        video_scale(halves, 0);
         state = video_start("sdmc:/switch/victory-nx/shaders", say) ? WORKS : FAILS;
         puts(state == WORKS ? "desenho: a placa de vídeo está pronta" : "desenho: a placa de vídeo não começou");
     }
@@ -105,7 +108,9 @@ bool drawing_window(void *window) {
         if (i == 300) return false;
         svcSleepThread(10000000);
     }
-    video_window(window);
+    /* The screen of the console has 1280x720. On the TV, an image that was made with more is shown with more */
+    const bool more = halves > 2 && appletGetOperationMode() == AppletOperationMode_Console;
+    video_window(window, more ? 1920 : 1280, more ? 1080 : 720);
     pthread_mutex_unlock(&lock);
     return true;
 }

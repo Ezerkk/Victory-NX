@@ -23,7 +23,7 @@ static uint8_t *memory, pixels[SIDE * SIDE * 4];
 static uint32_t *r;
 static char problem[160], said[160], problems[900];
 static jmp_buf failed;
-enum { PASSES = VIDEO_WAYS + 1 }; /* one for each way of drawing, and one with each draw alone */
+enum { PLAIN_PASSES = VIDEO_WAYS + 1, PASSES = PLAIN_PASSES + 2 }; /* one for each way of drawing, one with each draw alone, and with 2 and 1.5 times the size */
 static double milliseconds[PASSES];
 static unsigned compiled[PASSES], translated[PASSES], unlike;
 static double making[2][VIDEO_MAKINGS]; /* ms, in the first pass and in the second */
@@ -729,6 +729,12 @@ static void test_same_frame(void) {
 
 static void (*const tests[])(void) = {test_picture, test_blocks, test_mixing, test_depth, test_only_depth, test_stencil, test_surface, test_clear, test_sides, test_screen, test_light, test_computed, test_kept, test_ahead, test_fill, test_gamma, test_changed, test_same_frame};
 enum { TESTS = sizeof tests / sizeof *tests };
+/* With 1.5 times the size, a point that is alone gets mixed with the ones next to it when it is read. These have none */
+static bool even(void (*test)(void)) {
+    static void (*const those[])(void) = {test_mixing, test_depth, test_stencil, test_clear, test_sides, test_screen, test_light, test_computed, test_fill, test_same_frame};
+    for (size_t i = 0; i < sizeof those / sizeof *those; ++i) if (those[i] == test) return true;
+    return false;
+}
 static void *run(void *unused) {
     (void)unused;
     static const char folder[] = "sdmc:/switch/victory-nx/teste-shaders";
@@ -745,11 +751,13 @@ static void *run(void *unused) {
         video_tiles(pass < VIDEO_WAYS ? pass : 0);
         video_pieces(pass == VIDEO_WAYS ? 1 : -1);
         video_near(pass & 1);
+        video_scale(pass < PLAIN_PASSES ? 2 : pass == PLAIN_PASSES ? 4 : 3, pass >= PLAIN_PASSES);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
+            if (pass == PASSES - 1 && !even(tests[i])) continue;
             if (!setjmp(failed)) { tests[i](); continue; }
             const size_t size = strlen(problems);
-            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass == 2 ? "em pedaços: " : pass ? "em blocos: " : "", problem);
+            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass == PASSES - 1 ? "com 1,5 vez o tamanho: " : pass == PLAIN_PASSES ? "com 2 vezes o tamanho: " : pass == VIDEO_WAYS ? "em pedaços: " : pass ? "em blocos: " : "", problem);
             *said = 0;
         }
         if (setjmp(failed)) { video_stop(); break; }
@@ -772,6 +780,7 @@ static void *run(void *unused) {
                  (unsigned long long)stats.skipped, said);
         video_stop();
     }
+    video_scale(2, 0);
     if (!*problems && *problem) snprintf(problems, sizeof problems, "%s", problem);
     return NULL;
 }
@@ -790,9 +799,12 @@ int test_draw(void) {
     pthread_attr_destroy(&attributes);
     free(memory);
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
-    for (int pass = 1; pass < PASSES; ++pass) { CHECK_EQ(compiled[pass], 0); CHECK_EQ(translated[pass], 0); }
+    for (int pass = 1; pass < PASSES; ++pass) {
+        CHECK_EQ(compiled[pass], 0);
+        if (pass < PLAIN_PASSES) CHECK_EQ(translated[pass], 0); /* the larger ones have their own translations */
+    }
     CHECK_EQ(unlike, 0);
-    test_note("18 tipos de desenho certos, também em blocos e em pedaços; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
+    test_note("18 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
               milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3]);
     return 0;
