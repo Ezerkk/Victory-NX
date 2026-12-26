@@ -61,7 +61,7 @@ cat out/tests/recomp.txt
 A64=$DKP/devkitA64/bin/aarch64-none-elf-gcc
 if [[ -x $A64 || -x $A64.exe ]]; then
     for s in src/*.c; do
-        "$A64" -std=gnu11 -O2 -Wall -Wextra -Werror -march=armv8-a+crc+crypto -mtune=cortex-a57 -fPIE -D__SWITCH__ \
+        "$A64" -std=gnu11 -O2 -Wall -Wextra -Werror -march=armv8-a+crc+crypto -mtune=cortex-a57 -fPIE -D__SWITCH__ -isystem "$DKP/libnx/include" \
             -c "$s" -o "out/tests/$(basename "${s%.c}").a64.o"
     done
     if [[ -f out/recomp/ps4/table.c ]]; then

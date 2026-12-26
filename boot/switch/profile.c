@@ -21,6 +21,7 @@ typedef struct {
     char name[32];
     u64 chosen_ticks, told_ticks;
     s32 usual; /* its priority from host_thread */
+    bool helper;
     uint32_t seen, waiting, translated, barriers[KINDS]; /* by kind: a load that the rest waits for, and DMB of loads, of stores and of all */
 } Watched;
 typedef struct { uint64_t key; uint32_t count, barriers; } Place; /* key: one of those, the thread, and the offset or the number of the function */
@@ -42,11 +43,11 @@ static u64 ticks_of(Handle handle) {
     u64 ticks = 0;
     return R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, TickCountInfo_Total)) ? ticks : 0;
 }
-void profile_thread(uint32_t handle, const char *name) {
+void profile_thread(uint32_t handle, const char *name, bool helper) {
     mutexLock(&lock);
     if (thread_count < THREADS) {
         Watched *w = &threads[thread_count++];
-        *w = (Watched){.handle = handle, .usual = USUAL_PRIORITY};
+        *w = (Watched){.handle = handle, .usual = USUAL_PRIORITY, .helper = helper};
         svcGetThreadPriority(&w->usual, handle);
         snprintf(w->name, sizeof w->name, "%s", name);
         w->chosen_ticks = w->told_ticks = ticks_of(handle);
@@ -144,6 +145,7 @@ void profile_start(const X64Image *image) {
     u32 setting = 0;
     const ApmPerformanceMode mode = appletGetPerformanceMode();
     if (R_SUCCEEDED(apmGetPerformanceConfiguration(mode, &setting))) printf("console: modo %s, configuração %#x\n", mode == ApmPerformanceMode_Boost ? "na TV" : "portátil", setting);
+    if (!envIsSyscallHinted(0x34) || !envIsSyscallHinted(0x35)) puts("avisos entre threads: este atalho não tem a chamada rápida"); /* src/event_flag.c */
     if (!envIsSyscallHinted(0x32) || !envIsSyscallHinted(0x33)) { puts("processador: este atalho não deixa medir"); return; }
     MemoryInfo code;
     u32 page;
@@ -201,7 +203,7 @@ static void put_in_order(const Watched *last, int count, u64 passed) { /* with t
     if (!(uint32_t)allowed) return;
     Share before[THREADS];
     memcpy(before, shares, sizeof before);
-    for (int i = 0; i < count; ++i) shares[i].busy = last[i].told_ticks, shares[i].usual = threads[i].usual;
+    for (int i = 0; i < count; ++i) shares[i].busy = last[i].told_ticks, shares[i].usual = threads[i].usual, shares[i].helper = threads[i].helper;
     share_cores(shares, count, passed, (uint32_t)allowed);
     char text[sizeof told] = "";
     uint32_t left = (uint32_t)allowed;
@@ -211,7 +213,8 @@ static void put_in_order(const Watched *last, int count, u64 passed) { /* with t
             if (s->own != turn) continue;
             if (s->now != before[i].now) svcSetThreadPriority(threads[i].handle, (u32)s->now);
             if (s->cores != before[i].cores && (before[i].cores || s->cores != (uint32_t)allowed))
-                svcSetThreadCoreMask(threads[i].handle, s->own ? __builtin_ctz(s->cores) : 31 - __builtin_clz(s->cores), s->cores);
+                /* the helpers in turns, so that they do not wait for each other in one core */
+                svcSetThreadCoreMask(threads[i].handle, s->own || (s->helper && i & 1) ? __builtin_ctz(s->cores) : 31 - __builtin_clz(s->cores), s->cores);
             if (!s->own) continue;
             left &= ~s->cores;
             const size_t at = strlen(text);

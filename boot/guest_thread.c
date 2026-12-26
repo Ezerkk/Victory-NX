@@ -56,8 +56,8 @@ static _Thread_local Thread *current;
 static _Thread_local int32_t other_error; /* of a thread that is not the program's */
 static const X64Image *image;
 static uint8_t *image_memory;
-/* The two that make a frame (pace.h): the first one of the program and the one that sends, and how many were sent */
-static Thread *main_thread, *sender;
+/* The first one of the program, whose frames are told apart (pace.h), and how many were sent to the video card */
+static Thread *main_thread;
 static uint64_t sent;
 static Attributes const usual = {ATTRIBUTES, 0, 1, 700, 4, GUEST_STACK, PAGE, 0x7f};
 
@@ -71,10 +71,8 @@ static void end_of_frame(void) {
     if (pace_ended(&current->pace, frame)) pace_frame(&current->pace, frame, now_ns(), host_thread_time(current->host_number));
 }
 void guest_thread_sent(void) {
-    if (!current) return;
-    __atomic_store_n(&sender, current, __ATOMIC_RELEASE);
     __atomic_fetch_add(&sent, 1, __ATOMIC_RELEASE);
-    end_of_frame();
+    if (current && current == main_thread) end_of_frame();
 }
 void runtime_wait_begin(const char *kind, const void *object, const char *name, const void *const *owner, uintptr_t frame) {
     (void)owner; (void)frame;
@@ -92,12 +90,11 @@ void runtime_wait_end(void) {
     current->waited[i].kind = current->waits;
     const uint64_t time = now_ns() - current->waits_since;
     current->waited[i].time += time;
-    Thread *const other = current == main_thread ? __atomic_load_n(&sender, __ATOMIC_ACQUIRE) : main_thread;
     const bool sleep = !strcmp(current->waits, "sleep");
     current->pace.waited[sleep ? PACE_SLEEP : !strcmp(current->waits, "event flag") ? PACE_FLAG : PACE_OTHER] += time;
     /* The address that a call leaves in the stack of the program: where it goes on after this */
     if (sleep)
-        pace_slept(&current->pace, X64_M64(current->ctx.rsp) - (uintptr_t)image_memory, (uint64_t)(uintptr_t)current->waits_object * 1000, time, other && other != current && !other->waits);
+        pace_slept(&current->pace, X64_M64(current->ctx.rsp) - (uintptr_t)image_memory, (uint64_t)(uintptr_t)current->waits_object * 1000, time);
     current->waits = NULL;
 }
 void guest_thread_waits(uint64_t frames) {
@@ -117,9 +114,8 @@ void guest_thread_waits(uint64_t frames) {
         if (named) printf(";");
     }
     printf("\n");
-    static Pace told[2];
-    Thread *const both[2] = {main_thread, __atomic_load_n(&sender, __ATOMIC_ACQUIRE)};
-    for (int i = 0; i < 2; ++i) if (both[i] && (!i || both[1] != both[0])) pace_tell(both[i]->name, &both[i]->pace, &told[i]);
+    static Pace told;
+    if (main_thread) pace_tell(main_thread->name, &main_thread->pace, &told);
     pthread_mutex_unlock(&lock);
 }
 
@@ -445,16 +441,22 @@ static ABI int32_t key_set(uint32_t key, void *value) {
 static ABI void *key_get(uint32_t key) { return key < KEYS && current ? current->values[key] : NULL; }
 
 /* Only the ones that the game imports */
-/* The one of src/, which knows nothing of who tells the waits */
+/* The ones of src/, which know nothing of who tells the waits. To set one also counts: it has a lock. */
 static ABI int32_t wait_flag(VictoryEventFlag *flag, uint64_t pattern, uint32_t mode, uint64_t *result, uint32_t *microseconds) {
     runtime_wait_begin("event flag", flag, NULL, NULL, 0);
     const int32_t error = ef_wait(flag, pattern, mode, result, microseconds);
     runtime_wait_end();
     return error;
 }
+static ABI int32_t set_flag(VictoryEventFlag *flag, uint64_t bits) {
+    runtime_wait_begin("event flag", flag, NULL, NULL, 0);
+    const int32_t error = ef_set(flag, bits);
+    runtime_wait_end();
+    return error;
+}
 
 const GuestExport guest_thread_exports[] = {
-    GUEST_EXPORT("sceKernelWaitEventFlag", wait_flag),
+    GUEST_EXPORT("sceKernelWaitEventFlag", wait_flag), GUEST_EXPORT("sceKernelSetEventFlag", set_flag),
     GUEST_EXPORT("scePthreadAttrInit", attr_init), GUEST_EXPORT("scePthreadAttrDestroy", attr_destroy),
     GUEST_EXPORT("scePthreadAttrGet", attr_get), GUEST_EXPORT("scePthreadAttrGetaffinity", attr_get_affinity),
     GUEST_EXPORT("scePthreadAttrSetaffinity", attr_set_affinity), GUEST_EXPORT("scePthreadAttrSetdetachstate", attr_set_detached),

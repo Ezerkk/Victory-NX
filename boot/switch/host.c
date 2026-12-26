@@ -3,6 +3,7 @@
  * the ones in the same places of a PS4 gamepad, as in switch/source/hle_pad.c of OlympusPort, by KaueSantosOFC. */
 #include "../boot.h"
 #include "../../switch/demand.h"
+#include "cores.h"
 #include "profile.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,7 @@ size_t host_used(void) { return demand_stats().committed; }
 /* Without this, all the threads stay in one core. Who is ready goes to any free core that its mask allows. First the
  * ones that sleep most of the time: sound and files, which the PS4 also puts first, and this folder's own. Then the busy
  * ones, which profile_report finds (cores.h), with those that the PS4 puts before the usual 700: who loads files for the program
- * may not wait for all the busy ones to stop. The rest take turns after them. In the fights of the game that left the
+ * may not wait for all the busy ones to stop. With them go the ones that help the first thread (701 to 704). The rest take turns after them. In the fights of the game that left the
  * first thread 2 ms by frame ready and without a core; with the busy ones among the rest, 5 (23/12/2026). */
 uint64_t host_thread(int priority, const char *name) {
     static uint32_t count;
@@ -38,8 +39,9 @@ uint64_t host_thread(int priority, const char *name) {
         while (!(cores >> core & 1)) core = (core + 1) % 64;
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, (u32)cores);
     }
-    svcSetThreadPriority(CUR_THREAD_HANDLE, priority <= 500 ? 0x39 : priority < 700 ? 0x3a : 0x3b);
-    profile_thread(threadGetCurHandle(), name);
+    const bool helper = priority > 700 && priority < 705;
+    svcSetThreadPriority(CUR_THREAD_HANDLE, priority <= 500 ? FIRST_PRIORITY : priority < 700 || helper ? HELPER_PRIORITY : USUAL_PRIORITY);
+    profile_thread(threadGetCurHandle(), name, helper);
     return threadGetCurHandle();
 }
 uint64_t host_thread_time(uint64_t thread) {
