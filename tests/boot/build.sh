@@ -45,5 +45,7 @@ if bash tests/film/build.sh --check >/dev/null; then
     film=(out/film/filme.mp4)
     PATH=$(dirname -- "$(command -v ffmpeg || echo "$local_tools/msys64/clang64/bin/ffmpeg")"):$PATH # its libraries, before Git's
 fi
+clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_cores.c -o "$out/cores.exe"
+"./$out/cores.exe"
 PC_ONLY=1 bash boot/build.sh "$out/game" game
 "$PY" -I tests/boot/run.py "$out/game/game.exe" "$out/game/image.bin" "$out/run" "${film[@]}"

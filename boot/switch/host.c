@@ -24,7 +24,7 @@ size_t host_used(void) { return demand_stats().committed; }
 
 /* Without this, all the threads stay in one core. Who is ready goes to any free core that its mask allows. First the
  * ones that sleep most of the time: sound and files, which the PS4 also puts first, and this folder's own. Then the busy
- * ones, which profile_report finds, with those that the PS4 puts before the usual 700: who loads files for the program
+ * ones, which profile_report finds (cores.h), with those that the PS4 puts before the usual 700: who loads files for the program
  * may not wait for all the busy ones to stop. The rest take turns after them. In the fights of the game that left the
  * first thread 2 ms by frame ready and without a core; with the busy ones among the rest, 5 (23/12/2026). */
 uint64_t host_thread(int priority, const char *name) {

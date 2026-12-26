@@ -7,9 +7,9 @@ none of it is in the cache, it is one wait after another. ARM also has an instru
 read, or written, soon: it changes nothing, whatever the address is, and no barrier waits for it. So the ones of
 the accesses that would wait are said as soon as their registers have what they will have.
 
-The way followed is the one that always happens after an instruction, calls included, and up to ACROSS conditional jumps that
-are not taken: compilers put there what they think is more likely. What is near something already said, or used before
-anything waits, is not said again.
+Only what will surely be used is said, calls included: nothing goes before a conditional jump that may skip it. In the game,
+on the console, the functions with only addresses of that kind got 22% slower: the memory is not needed, or the address is of
+nothing at all. What is near something already said, or used before anything waits, is not said again.
 """
 from iced_x86 import FlowControl, Mnemonic, OpKind, Register, RegisterExt
 
@@ -17,7 +17,7 @@ import order
 
 FLOW, M = FlowControl, Mnemonic
 KEPT = {Register.RBX, Register.RBP, Register.R12, Register.R13, Register.R14, Register.R15, Register.RSP}  # after a call
-NEAR, MOST, ACROSS, FAR = 32, 8, 1, 200  # bytes; said at one place; conditional jumps; instructions
+NEAR, MOST, FAR = 32, 8, 200  # bytes; said at one place; instructions
 ELSEWHERE = {M.BT, M.BTS, M.BTR, M.BTC, M.LEA, M.NOP}  # what they name is not all of the address, or is no access
 
 
@@ -35,7 +35,7 @@ def named(ins, frame):
 
 
 def soon(code, following, plan):
-    """{position: [(the instruction whose address it is, is it to write, does it always get there?)]}, to be said before it."""
+    """{position: [(the instruction whose address it is, is it to write?)]}, to be said before it."""
     index = {ins.ip: k for k, ins in enumerate(code)}
     joins = [0] * len(code)
     for targets in following:
@@ -53,7 +53,7 @@ def soon(code, following, plan):
         if first in inner:
             continue
         # One way, from where many may come to where it parts
-        since, groups, waits, jumps, place, k = {}, {}, [], [], 0, first
+        since, groups, waits, jumped, place, k = {}, {}, [], 0, 0, first
         way = []
         while k is not None and place < FAR:
             ins, (barrier, how, takes) = code[k], plan[k]
@@ -63,15 +63,16 @@ def soon(code, following, plan):
             info = named(ins, frame)
             if info:
                 registers, key, offset, written = info
-                start = max([since.get(r, 0) for r in registers])
+                known = max([since.get(r, 0) for r in registers])
+                start = max(known, jumped)
                 late = any(start <= w <= place for w in waits)
-                group = groups.setdefault((key, start), [])
+                group = groups.setdefault((key, known), [])
                 for one in group:
                     if abs(one[0] - offset) <= NEAR:
-                        one[3] |= written and (sum(j < place for j in jumps) == sum(j < one[1] for j in jumps))
+                        one[4] |= written and one[1] == start
                         break
                 else:
-                    group.append([offset, place, late, written])
+                    group.append([offset, start, place, late, written])
             call = ins.flow_control in (FLOW.CALL, FLOW.INDIRECT_CALL)
             if how or call or order.indivisible(ins) or ins.mnemonic in order.FENCES:
                 waits.append(place + .5)  # what comes after it
@@ -83,13 +84,10 @@ def soon(code, following, plan):
                 if used.access in order.WRITES:
                     since[RegisterExt.full_register(used.register)] = place + 1
             if ins.flow_control == FLOW.CONDITIONAL_BRANCH:
-                jumps.append(place)
+                jumped = place + 1
             k, place = follows[k], place + 1
-        for (_, start), group in groups.items():
-            for offset, at, late, written in group:
-                crossed = sum(start <= j < at for j in jumps)
-                if late and crossed <= ACROSS:
-                    said = found.setdefault(way[start], [])
-                    if len(said) < MOST:
-                        said.append((way[at], written and not crossed, not crossed))
+        for group in groups.values():
+            for _, start, at, late, written in group:
+                if late and len(found.get(way[start], ())) < MOST:
+                    found.setdefault(way[start], []).append((way[at], written))
     return found

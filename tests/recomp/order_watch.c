@@ -16,7 +16,7 @@ static const void *waiting_data; /* the same, of data */
 static const void *waiting_store; /* of either kind */
 static int data; /* the next accesses are of data (2: only the loads): what is data is order.py's own decision too */
 static long checked, in_chain;
-static uint64_t soon[4096]; /* what X64_SOON said that will surely be used, and was not yet */
+static uint64_t soon[4096]; /* what X64_SOON said that will be used, and was not yet */
 static int soon_count;
 static long said;
 static int bad, number;
@@ -43,9 +43,9 @@ static void problem(const char *what, const void *first, const void *second) {
     if (bad++ < 10) printf("ordem: %s: %s sem barreira (%p, %p)\n", programs[number].name, what, first, second);
 }
 
-void x64_order_soon(uint64_t address, int sure) {
+void x64_order_soon(uint64_t address) {
     ++said;
-    if (sure && soon_count < (int)(sizeof soon / sizeof *soon)) soon[soon_count++] = address;
+    if (soon_count < (int)(sizeof soon / sizeof *soon)) soon[soon_count++] = address;
 }
 
 static void used(const void *address) {

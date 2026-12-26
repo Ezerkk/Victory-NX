@@ -4,11 +4,14 @@
  * code around it. It also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
  * same time as another one. Only numbers leave from here.
 
- * It also puts the busy threads of the program ahead of the ones that are not (host_thread, in host.c). */
+ * It also puts the busy threads of the program ahead of the ones that are not (host_thread, in host.c), and gives a core to
+ * each of the three busiest (cores.h). */
 #include "profile.h"
+#include "cores.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <switch.h>
 
 enum { THREADS = 128, CHOSEN = 4, KINDS = 4, PLACES = 1 << 15, WRITTEN = 400 };
@@ -33,6 +36,7 @@ static size_t function_count;
 static uintptr_t code_end;
 
 static u64 own_ticks; /* of the thread that looks at the others */
+static Handle own_handle;
 
 static u64 ticks_of(Handle handle) {
     u64 ticks = 0;
@@ -42,7 +46,7 @@ void profile_thread(uint32_t handle, const char *name) {
     mutexLock(&lock);
     if (thread_count < THREADS) {
         Watched *w = &threads[thread_count++];
-        *w = (Watched){.handle = handle, .usual = 0x3b};
+        *w = (Watched){.handle = handle, .usual = USUAL_PRIORITY};
         svcGetThreadPriority(&w->usual, handle);
         snprintf(w->name, sizeof w->name, "%s", name);
         w->chosen_ticks = w->told_ticks = ticks_of(handle);
@@ -105,6 +109,7 @@ static void *sample(void *unused) {
     svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
     if (cores) svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, (u32)cores);
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2c);
+    __atomic_store_n(&own_handle, threadGetCurHandle(), __ATOMIC_RELEASE);
     static ThreadContext contexts[CHOSEN];
     for (unsigned turn = 0;; ++turn) {
         svcSleepThread(4900000);
@@ -188,11 +193,38 @@ static void save(const char *name) {
     fclose(file);
 }
 static void put_in_order(const Watched *last, int count, u64 passed) { /* with the lock. last: what each one worked until now */
-    for (int i = 0; i < count; ++i) {
-        if (threads[i].usual != 0x3b) continue;
-        if (last[i].told_ticks > passed / 5) svcSetThreadPriority(threads[i].handle, 0x3a);
-        else if (last[i].told_ticks < passed / 20) svcSetThreadPriority(threads[i].handle, 0x3b); /* in between, as it is */
+    static Share shares[THREADS];
+    static uint32_t looks_from;
+    static char told[160];
+    u64 allowed = 0;
+    svcGetInfo(&allowed, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    if (!(uint32_t)allowed) return;
+    Share before[THREADS];
+    memcpy(before, shares, sizeof before);
+    for (int i = 0; i < count; ++i) shares[i].busy = last[i].told_ticks, shares[i].usual = threads[i].usual;
+    share_cores(shares, count, passed, (uint32_t)allowed);
+    char text[sizeof told] = "";
+    uint32_t left = (uint32_t)allowed;
+    for (int turn = 0; turn < 2; ++turn) /* first the ones that leave a core, and then who gets it */
+        for (int i = 0; i < count; ++i) {
+            const Share *const s = &shares[i];
+            if (s->own != turn) continue;
+            if (s->now != before[i].now) svcSetThreadPriority(threads[i].handle, (u32)s->now);
+            if (s->cores != before[i].cores && (before[i].cores || s->cores != (uint32_t)allowed))
+                svcSetThreadCoreMask(threads[i].handle, s->own ? __builtin_ctz(s->cores) : 31 - __builtin_clz(s->cores), s->cores);
+            if (!s->own) continue;
+            left &= ~s->cores;
+            const size_t at = strlen(text);
+            snprintf(text + at, sizeof text - at, "%s %s no %d", at ? "," : "", threads[i].name, __builtin_ctz(s->cores));
+        }
+    const Handle own = __atomic_load_n(&own_handle, __ATOMIC_ACQUIRE);
+    if (own && left != looks_from) {
+        svcSetThreadCoreMask(own, 31 - __builtin_clz(left), left);
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, 31 - __builtin_clz(left), left); /* the one of main.c, which calls this */
     }
+    looks_from = left;
+    if (strcmp(told, text) != 0) printf("núcleos próprios:%s\n", *text ? text : " nenhum");
+    memcpy(told, text, sizeof told);
 }
 void profile_report(uint64_t frames, const char *file) {
     static u64 before, frames_before, own_before;

@@ -100,7 +100,13 @@ static double cost(int way) {
     /* The address of the next load depends on this one, which ARM respects */
     case 7: TIMES("ldr %0, [%2, %1]\n\teor %1, %0, %0\n"); break;
     case 8: TIMES("ldr q0, [%2]\n\tdmb ishld\n"); break;
-    default: TIMES("ldr q0, [%2, %1]\n\tfmov %1, d0\n\teor %1, %1, %1\n"); break;
+    case 9: TIMES("ldr q0, [%2, %1]\n\tfmov %1, d0\n\teor %1, %1, %1\n"); break;
+    /* What recomp/soon.py says: of memory that is near, of address 0x48, and of what was just written, alone and with a barrier */
+    case 10: TIMES("prfm pldl1keep, [%2]\n"); break;
+    case 11: TIMES("prfm pldl1keep, [%1, 72]\n"); break;
+    case 12: TIMES("str %0, [%2]\n\tprfm pldl1keep, [%2]\n"); break;
+    case 13: TIMES("str %0, [%2]\n\tprfm pldl1keep, [%2]\n\tdmb ish\n"); break;
+    default: TIMES("str %0, [%2]\n\tdmb ish\n"); break;
     }
     return (double)(now() - begin) / REPEAT;
 }
@@ -151,7 +157,8 @@ int main(void) {
     }
 #ifdef __aarch64__
     static const char *const ways[] = {"ldr", "ldr + dmb ishld", "ldar", "str", "dmb ishst + str", "dmb ish + str", "stlr",
-                                       "ldr + dependencia", "ldr q + dmb ishld", "ldr q + dependencia"};
+                                       "ldr + dependencia", "ldr q + dmb ishld", "ldr q + dependencia", "aviso", "aviso do endereco 0x48",
+                                       "str + aviso", "str + aviso + dmb ish", "str + dmb ish"};
     for (int i = 0; i < (int)(sizeof ways / sizeof *ways); ++i) {
         const double ns = cost(i);
         if (file) fprintf(file, "%s: %.2f ns\n", ways[i], ns);

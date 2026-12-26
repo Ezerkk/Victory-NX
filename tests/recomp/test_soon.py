@@ -12,12 +12,12 @@ import soon  # noqa: E402
 
 
 def said(*code):
-    """'2<5w': before instruction 2, that 5 will write there; r when it only reads, ? when it may not get there."""
+    """'2<5w': before instruction 2, that 5 will write there; r when it only reads."""
     raw = bytes.fromhex("".join(code))
     instructions = list(Decoder(64, raw, ip=0x1000))
     following = functions.successors(instructions, {})
     found = soon.soon(instructions, following, order.plan(instructions, following, lambda rva: rva < 0x1000, 0x1000))
-    return " ".join(f"{k}<{at}{'w' if write else 'r'}{'' if sure else '?'}" for k, lines in sorted(found.items()) for at, write, sure in lines)
+    return " ".join(f"{k}<{at}{'w' if write else 'r'}" for k, lines in sorted(found.items()) for at, write in lines)
 
 
 STORE, STORE_32, STORE_64, STORE_100 = "488907", "48894720", "48894740", "48898700010000"  # mov [rdi+n], rax
@@ -34,7 +34,8 @@ checks = {
     "ponteiro lido": ([LOAD, "488b4840", RET], ""),  # mov rcx, [rax+64]: nothing to do before knowing where
     "ler e gravar no mesmo lugar": ([STORE_100, LOAD, STORE, RET], "0<0w 0<1w"),
     "num caminho só": ([STORE, BRANCH, RET, STORE_64, RET], "0<0w 3<3w"),
-    "depois de um desvio": ([STORE, "7405", STORE_64, RET, RET], "0<0w 0<2r?"),
+    "depois de um desvio": ([STORE, "7405", STORE_64, RET, RET], "0<0w 2<2w"),
+    "a mesma linha depois de um desvio": ([STORE, "7404", STORE_32, RET, RET], "0<0w"),
     "pilha": (["4889442408", "4889442448", RET], ""),
     "laço": ([STORE_64, "4883c740", "75f6", RET], "0<0w"),
 }

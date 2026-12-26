@@ -338,7 +338,7 @@ class Program:
         labels = {index[a]: f"L_{a:x}" for a in {int(a, 16) for body in bodies for a in GOTO.findall("\n".join(body))}}
         early = {}
         for k, said in soon.soon(code, self.following(start), plan).items():
-            early[k] = [f"X64_SOON({t.plain_address(code[at])}, {int(write)}, {int(sure)});" for at, write, sure in said]
+            early[k] = [f"X64_SOON({t.plain_address(code[at])}, {int(write)});" for at, write in said]
             self.barriers["avisos"] += len(said)
         shift = int(bool(code) and code[0].ip != start)
         if shift:
