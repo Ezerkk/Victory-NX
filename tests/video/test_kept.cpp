@@ -62,6 +62,43 @@ int main() {
     bool never = true;
     for (uint64_t f = 1; f < 3000; ++f) never &= !busy.Look(some(2000, uint32_t(f / 3)).data(), 2000, f); // the same for three frames
     check("o que muda sempre nunca é guardado", never);
+    { // the sums are what they always were
+        const auto data = some(70000, 9);
+        uint64_t all = 0;
+        for (uint32_t size = 0; size < 70000; size += size < 300 ? 1 : 977) all = (all ^ Video::Sum(data.data() + size % 7, size > 8 ? size - 8 : size)) * 0x100000001b3;
+        check("as somas não são as de antes", all == 0xabd540926d5a43d5);
+    }
+    for (const uint32_t span : {8u, 100u, 1000u, 1024u, 5000u, 32768u, 100000u, 1u << 20, 3000000u}) {
+        const auto data = some(span, 3), other = some(span, 4);
+        Video::Glance g;
+        g.Take(data.data(), span);
+        bool same = true;
+        for (int i = 0; i < 100; ++i) same &= g.Same(data.data(), span);
+        check("a textura que não muda", same);
+        check("outra textura no lugar é vista na hora", !g.Same(other.data(), span));
+        const auto looks = [&](uint32_t from, uint32_t size) { // how many until the change is seen, at the worst time to begin
+            auto touched = data;
+            for (uint32_t i = from; i < std::min(from + size, span); ++i) touched[i] ^= 0x55;
+            uint32_t most = 0;
+            for (int start = 0; start < 32; ++start) {
+                g.Same(data.data(), span);
+                Video::Glance now = g;
+                uint32_t n = 1;
+                while (n < 100 && now.Same(touched.data(), span)) ++n;
+                most = std::max(most, n);
+            }
+            return most;
+        };
+        for (uint32_t i = 0; i < 8; ++i) {
+            const uint32_t at = uint32_t(uint64_t(span) * i / 8), step = std::max(64u, span / 4096 & ~63u);
+            const auto piece = [&](uint32_t lines) { return looks(at, std::min(lines * step + 64, span - at)); }; // so many whole ones
+            check("uma parte em 128 é vista na hora", looks(at, std::min(span / 64 + 64, span - at)) == 1);
+            check("quatro linhas, em 9 quadros", piece(4) <= 9);
+            check("duas, em 23", piece(2) <= 23);
+            check("uma, em 32", piece(1) <= 32);
+            if (span <= 262144) check("e um byte, onde estiver", looks(at + (span - at) / 3, 1) <= 32);
+        }
+    }
     if (!wrong) puts("pontos guardados: ok");
     return wrong != 0;
 }

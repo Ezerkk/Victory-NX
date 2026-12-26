@@ -599,6 +599,7 @@ void Trace(const char* format, ...) {
     traced += text;
 }
 std::string whole; // the file for every draw, if there is one
+#define Trace(...) (tracing ? Trace(__VA_ARGS__) : void()) // so that what it would tell is not even looked for
 void TraceEnd() {
     if (!tracing) return;
     const size_t at = !whole.empty() ? trace_count : trace_count < FirstLines ? trace_count : FirstLines + (trace_count - FirstLines) % LastLines;
@@ -732,7 +733,7 @@ uint64_t Sample(uint64_t address, uint64_t span, uint32_t points) {
     for (uint64_t i = 0; i + 8 <= span; i += step) { memcpy(&word, bytes + i, 8); hash = Mix(hash, word); }
     return hash;
 }
-constexpr uint32_t Few = 64, Many = 4096;
+constexpr uint32_t Few = 64;
 
 /* ---- What was computed ---- */
 /* It is not in the program's memory, where the video card of the PS4 writes it: the program's processor does not see it */
@@ -1028,7 +1029,8 @@ struct Texture {
     DkImageFormat format = DkImageFormat_None;
     DkImageType type = DkImageType_2D;
     uint32_t levels = 1, slices = 1;
-    uint64_t address = 0, span = 0, sum = 0, quick = 0, checked = 0, used = 0, uploaded = 0; // the last three: frames
+    uint64_t address = 0, span = 0, checked = 0, used = 0, uploaded = 0; // the last three: frames
+    Video::Glance glance;
     uint32_t news = 0; // Changes::Of(address) when it was read
     std::unordered_map<uint64_t, uint32_t> descriptors;
     bool bad = false;
@@ -1068,21 +1070,17 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     if (t.place.chunk) {
         if (t.checked == frame || !Readable(t.address, t.span)) return &t;
         t.checked = frame;
+        const auto* const memory = reinterpret_cast<const uint8_t*>(uintptr_t(t.address));
         if (const uint32_t news = changes.Of(t.address); news != t.news) {
             t.news = news;
             Video::Decoded again;
             if (Video::Decode(image, true, 2048, again)) Upload(t, again);
-            t.quick = Sample(t.address, t.span, Few);
-            t.sum = Sample(t.address, t.span, Many);
+            t.glance.Take(memory, t.span);
             ++stats.reloaded;
             return &t;
         }
-        const uint64_t quick = Sample(t.address, t.span, Few);
-        if (quick == t.quick && (frame + (t.address >> 12)) % 16) return &t; // and once in a while a better look
-        const uint64_t sum = Sample(t.address, t.span, Many);
-        t.quick = quick;
-        if (sum == t.sum) return &t;
-        t.sum = sum;
+        if (t.glance.Same(memory, t.span)) return &t;
+        t.glance.Take(memory, t.span); // before it is read: what comes in the meantime is new again
         Video::Decoded again;
         if (Video::Decode(image, true, 2048, again)) Upload(t, again);
         ++stats.reloaded;
@@ -1109,8 +1107,7 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     if (!MakeImage(t.image, t.place, t.type, t.format, d.width, d.height, d.slices, d.levels, 0)) return nullptr;
     t.address = image.Address();
     t.span = d.span;
-    t.sum = Sample(t.address, t.span, Many);
-    t.quick = Sample(t.address, t.span, Few);
+    t.glance.Take(reinterpret_cast<const uint8_t*>(uintptr_t(t.address)), t.span);
     t.checked = frame;
     Upload(t, d);
     ++stats.textures;

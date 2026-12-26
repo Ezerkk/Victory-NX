@@ -12,23 +12,37 @@
 
 namespace Video {
 /* The change of any one word changes it: all that is done to each word can be undone */
-inline uint64_t Sum(const uint8_t* data, size_t size) {
+class Adding {
     typedef uint32_t Four __attribute__((vector_size(16)));
-    struct Sixteen { Four v[4]; } sum = {}, next;
-    const auto add = [&] { for (int i = 0; i < 4; ++i) sum.v[i] = sum.v[i] * 0x9e3779b1u + next.v[i]; };
+    Four a = {}, b = {}, c = {}, d = {}; // each by its name: GCC 16 keeps an array of them in the stack
+public:
+    void Add(const uint8_t* line) {
+        Four next;
+        memcpy(&next, line, 16), a = a * 0x9e3779b1u + next;
+        memcpy(&next, line + 16, 16), b = b * 0x9e3779b1u + next;
+        memcpy(&next, line + 32, 16), c = c * 0x9e3779b1u + next;
+        memcpy(&next, line + 48, 16), d = d * 0x9e3779b1u + next;
+    }
+    void Add(const uint8_t* line, size_t size) { // less than 64 bytes
+        uint8_t rest[64] = {};
+        memcpy(rest, line, size);
+        Add(rest);
+    }
+    uint64_t Sum(uint64_t one) const {
+        const Four all[4] = {a, b, c, d};
+        for (int i = 0; i < 16; ++i) one = (one ^ all[i / 4][i % 4]) * 0x100000001b3 ^ one >> 47;
+        return one;
+    }
+};
+inline uint64_t Sum(const uint8_t* data, size_t size) {
+    Adding all;
     const size_t whole = size & ~size_t(63);
     for (size_t at = 0; at < whole; at += 64) {
-        memcpy(&next, data + at, 64);
-        add();
+        __builtin_prefetch(data + at + 384); // past the end too: the part after this one is the next to be looked at
+        all.Add(data + at);
     }
-    if (whole < size) {
-        next = {};
-        memcpy(&next, data + whole, size - whole);
-        add();
-    }
-    uint64_t one = size;
-    for (int i = 0; i < 16; ++i) one = (one ^ sum.v[i / 4][i % 4]) * 0x100000001b3 ^ one >> 47;
-    return one;
+    if (whole < size) all.Add(data + whole, size - whole);
+    return all.Sum(size);
 }
 
 /* Has this of the memory been the same for long enough? */
@@ -93,5 +107,39 @@ private:
     uint64_t next = 0, since = 0, used = 0;
     std::array<uint32_t, Words> words{};
     std::vector<uint64_t> sums;
+};
+
+/* For the textures, that are many and large: 4096 lines of each, or all of it if there are not as many, 128 or more in each
+ * look. A line is 64 bytes: what takes long is to get it, not to look at all of it. They are other ones each time, all of
+ * them in 32 looks, and those of a few looks in a row are far from each other. */
+class Glance {
+public:
+    void Take(const uint8_t* data, uint64_t span) {
+        for (uint32_t i = 0; i < Turns(span); ++i) sums[i] = Some(data, span, i);
+    }
+    bool Same(const uint8_t* data, uint64_t span) {
+        turn = (turn + 1) % Turns(span);
+        return Some(data, span, turn) == sums[turn];
+    }
+
+private:
+    static constexpr uint32_t Lines = 4096, Least = 128, Most = Lines / Least;
+    static uint64_t Step(uint64_t span) { return std::max<uint64_t>(64, span / Lines & ~63ull); }
+    static uint32_t Turns(uint64_t span) {
+        uint32_t turns = 1;
+        while (turns < Most && span / Step(span) >= uint64_t(2 * turns) * Least) turns *= 2;
+        return turns;
+    }
+    static uint64_t Some(const uint8_t* data, uint64_t span, uint32_t which) {
+        const uint32_t turns = Turns(span);
+        const uint64_t step = Step(span), next = step * turns;
+        Adding all;
+        for (uint64_t at = which * (turns > 8 ? 7 : 3) % turns * step; at < span; at += next)
+            if (span - at >= 64) all.Add(data + at);
+            else all.Add(data + at, span - at);
+        return all.Sum(span);
+    }
+    std::array<uint64_t, Most> sums{};
+    uint32_t turn = 0;
 };
 } // namespace Video
