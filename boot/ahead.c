@@ -6,16 +6,21 @@
  *
  * If it is so, only the program knows. So it is looked at: a few words of all that was read for a frame are read again when
  * the next one comes. After enough frames in a row where nothing changed the program is told early, and that goes on
- * being looked at, less often. When something changes it is over, and the next time takes twice as many frames. */
+ * being looked at, less often. When something changes it is over, and the next time takes twice as many frames.
+ *
+ * In a fight something changes in one frame now and then, once in 10,000: probably two frames in a row from the same place.
+ * Learning again from the start made the game slow for 5 to 10 seconds because of that frame. So a change that comes after
+ * a long time without any only takes a few frames, all of them looked at. */
 #include "devices.h"
 
-enum { MOST = 8192, WORDS = 16, ENOUGH = 64, MOST_ENOUGH = 4096, SELDOM = 16, SHOWN = 8 };
+enum { MOST = 8192, WORDS = 16, ENOUGH = 64, MOST_ENOUGH = 4096, AGAIN = 8, LONG = 1024, SELDOM = 16, SHOWN = 8 };
 typedef struct { uint64_t address, sum; uint32_t size; } Read;
 static Read reads[MOST]; /* only of the thread of the graphics */
 static unsigned count, in_a_row, enough = ENOUGH;
+static uint64_t since; /* the frame when it began to be told early */
 static bool on, looking = true;
 static const void *place;
-static struct { uint64_t frames, early, looked, changed, stopped; unsigned reads, changed_reads; } total;
+static struct { uint64_t frames, early, looked, changed, same_place, stopped; unsigned reads, changed_reads; } total;
 static struct { uint64_t address; uint32_t size; } shown[SHOWN];
 
 static uint64_t sum(uint64_t address, uint32_t size) {
@@ -40,6 +45,7 @@ static void show(const Read *r) {
 }
 bool ahead_next(const void *commands) {
     unsigned changed = commands == place;
+    total.same_place += changed;
     place = commands;
     ++total.frames;
     if (looking) {
@@ -58,10 +64,12 @@ bool ahead_next(const void *commands) {
         in_a_row = 0;
         if (on) {
             ++total.stopped;
-            if (enough < MOST_ENOUGH) enough *= 2;
+            if (total.frames - since >= LONG) enough = AGAIN;
+            else if (enough < ENOUGH) enough = ENOUGH;
+            else if (enough < MOST_ENOUGH) enough *= 2;
         }
         on = false;
-    } else if (!on && ++in_a_row > enough) on = true;
+    } else if (!on && ++in_a_row > enough) on = true, since = total.frames;
     count = 0;
     looking = !on || total.frames % SELDOM == 0;
     total.early += on;
@@ -70,9 +78,9 @@ bool ahead_next(const void *commands) {
 
 void ahead_report(void) {
     if (!total.frames) return;
-    printf("adiantar o jogo: %s; %llu quadros adiantados de %llu; %llu olhados (%u leituras no último), %llu com mudança (%u leituras no último), parou %llu vezes, precisa de %u seguidos",
+    printf("adiantar o jogo: %s; %llu quadros adiantados de %llu; %llu olhados (%u leituras no último), %llu com mudança (%u no último; %llu do mesmo lugar que o anterior), parou %llu vezes, precisa de %u seguidos",
            on ? "sim" : "não", (unsigned long long)total.early, (unsigned long long)total.frames, (unsigned long long)total.looked, total.reads,
-           (unsigned long long)total.changed, total.changed_reads, (unsigned long long)total.stopped, enough);
+           (unsigned long long)total.changed, total.changed_reads, (unsigned long long)total.same_place, (unsigned long long)total.stopped, enough);
     for (int i = 0; i < SHOWN && shown[i].size; ++i) printf("%s %#llx (%u)", i ? "," : "; mudou:", (unsigned long long)shown[i].address, shown[i].size);
     printf("\n");
 }
