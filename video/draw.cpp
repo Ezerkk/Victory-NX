@@ -1432,9 +1432,13 @@ void Recall(uint64_t key, std::vector<std::unique_ptr<Ready>>& same) {
     }
 }
 uint32_t grown = Video::Same; // of the surfaces of the draw that is being made
+/* Only a shader that is given the place of the pixel is another one there. The others are the ones of 720 lines, also in the card */
+bool Differs(const Regs& regs, HwStage hw) {
+    return grown != Video::Same && hw == HwStage::Fragment && (regs.ps_input_ena.pos_x_float_ena || regs.ps_input_ena.pos_y_float_ena);
+}
 Shaders::Stage Translated(const Regs& regs, HwStage hw) {
     Shaders::Stage stage = Shaders::Translate(regs, hw);
-    if (hw == HwStage::Fragment && grown != Video::Same) stage.glsl = Video::AsAsked(std::move(stage.glsl), grown);
+    if (Differs(regs, hw)) stage.glsl = Video::AsAsked(std::move(stage.glsl), grown);
     return stage;
 }
 /* around: Around of the same registers, or what a computation has instead */
@@ -1442,7 +1446,7 @@ Ready* ShaderFor(const uint32_t* raw, HwStage hw, uint64_t around) {
     const Regs& regs = *reinterpret_cast<const Regs*>(raw);
     const auto params = Params(regs, hw);
     const uint32_t* settings = raw + (hw == HwStage::Vertex ? 0x2c4a : hw == HwStage::Compute ? 0x2e12 : 0x2c0a);
-    if (hw == HwStage::Fragment && grown != Video::Same) around = Mix(around, grown); // Translated
+    if (Differs(regs, hw)) around = Mix(around, grown); // Translated
     const uint64_t key = Mix(Mix(Mix(Mix(around, params.hash), settings[0]), settings[1]), uint64_t(hw));
     const auto [place, unknown] = ready.try_emplace(key);
     auto& same = place->second;

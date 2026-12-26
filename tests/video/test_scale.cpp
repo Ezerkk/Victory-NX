@@ -18,6 +18,7 @@ int main() {
     check("em 720 nada muda", AsAsked(all, 2) == all);
     check("em 1440", AsAsked(all, 4) == "a = (gl_FragCoord.x * 0.5) * b; c = vec2((gl_FragCoord.y * 0.5), (gl_FragCoord.x * 0.5)); d = gl_FragCoord.z; e = gl_FragCoord.w; f = (gl_FragCoord.y * 0.5)");
     check("em 1080", AsAsked("gl_FragCoord.x", 3) == "(gl_FragCoord.x * 0.666666687)");
+    check("o vizinho", AsAsked("uint(gl_FragCoord.x) & 1u + gl_FragCoord.y", 4) == "uint(gl_FragCoord.x) & 1u + (gl_FragCoord.y * 0.5)");
     check("sem ela", AsAsked("a = b.x;", 4) == "a = b.x;" && AsAsked("", 4).empty() && AsAsked("gl_FragCoord.", 4) == "gl_FragCoord.");
     if (!wrong) puts("tamanho: ok");
     return wrong != 0;

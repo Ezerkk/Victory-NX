@@ -19,7 +19,8 @@ inline bool OfTheScreen(uint32_t width, uint32_t height) {
     }
     return false;
 }
-/* The shader sees the place that the pixel would have */
+/* The shader sees the place that the pixel would have. Inside uint() it is which one of four neighbours the pixel is
+ * (emit_spirv_warp.cpp of shadPS4), and stays the real one */
 inline std::string AsAsked(std::string glsl, uint32_t halves) {
     static const std::string name = "gl_FragCoord.";
     const std::string factor = " * " + std::string(halves == 3 ? "0.666666687" : halves == 4 ? "0.5" : "1.0") + ")";
@@ -27,7 +28,8 @@ inline std::string AsAsked(std::string glsl, uint32_t halves) {
         const size_t end = at + name.size() + 1;
         const char part = end <= glsl.size() ? glsl[end - 1] : 0;
         const bool alone = end >= glsl.size() || !(glsl[end] == '_' || (glsl[end] >= 'a' && glsl[end] <= 'z')); // and not .xy
-        if ((part != 'x' && part != 'y') || !alone) { at = end; continue; }
+        const bool neighbour = at >= 5 && !glsl.compare(at - 5, 5, "uint(");
+        if ((part != 'x' && part != 'y') || !alone || neighbour) { at = end; continue; }
         glsl.insert(end, factor);
         glsl.insert(at, "(");
         at = end + factor.size() + 1;

@@ -41,6 +41,7 @@ static bool quiet;
 static void say(const char *text) { if (!*said && !quiet) snprintf(said, sizeof said, "%s", text); }
 
 static void real(uint32_t at, float value) { memcpy(r + at, &value, 4); }
+static bool larger; /* the surfaces have more pixels than what is asked: a texture that is smoothed would have other colors */
 static void viewport(float height) { /* height: negative, up is up */
     const float values[6] = {SIDE / 2, SIDE / 2, height / 2, SIDE / 2, 1, 0}; /* scale and offset of x, y and z */
     memcpy(r + 0xa10f, values, sizeof values);
@@ -48,6 +49,7 @@ static void viewport(float height) { /* height: negative, up is up */
 /* A draw on a surface of 64x64 and RGBA of 8 bits, with everything else as simple as it can be */
 static void begin(int pixel, uint32_t surface, uint32_t primitive) {
     r = test_shader_draw(pixel);
+    if (larger && pixel != PLAIN) r[TEST_PIXEL_DATA + 10] = 0; /* the nearest */
     r[0xa08e] = r[0xa08f] = 15;
     r[0xa00d] = r[0xa091] = r[0xa095] = SIDE | SIDE << 16;
     r[0xa202] = 1 << 4;          /* colors are written */
@@ -751,13 +753,14 @@ static void *run(void *unused) {
         video_tiles(pass < VIDEO_WAYS ? pass : 0);
         video_pieces(pass == VIDEO_WAYS ? 1 : -1);
         video_near(pass & 1);
+        larger = pass >= PLAIN_PASSES;
         video_scale(pass < PLAIN_PASSES ? 2 : pass == PLAIN_PASSES ? 4 : 3, pass >= PLAIN_PASSES);
         if (!video_start(folder, say)) { snprintf(problem, sizeof problem, "a placa de vídeo não começou"); break; }
         for (volatile int i = 0; i < TESTS; ++i) { /* one that fails does not hide the others */
             if (pass == PASSES - 1 && !even(tests[i])) continue;
             if (!setjmp(failed)) { tests[i](); continue; }
             const size_t size = strlen(problems);
-            if (!pass || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass == PASSES - 1 ? "com 1,5 vez o tamanho: " : pass == PLAIN_PASSES ? "com 2 vezes o tamanho: " : pass == VIDEO_WAYS ? "em pedaços: " : pass ? "em blocos: " : "", problem);
+            if (!pass || larger || !size) snprintf(problems + size, sizeof problems - size, "%s%s%s", size ? " | " : "", pass == PASSES - 1 ? "com 1,5 vez o tamanho: " : pass == PLAIN_PASSES ? "com 2 vezes o tamanho: " : pass == VIDEO_WAYS ? "em pedaços: " : pass ? "em blocos: " : "", problem);
             *said = 0;
         }
         if (setjmp(failed)) { video_stop(); break; }
@@ -801,7 +804,7 @@ int test_draw(void) {
     if (*problems) check_failed("desenho", 0, problems, 0, 1);
     for (int pass = 1; pass < PASSES; ++pass) {
         CHECK_EQ(compiled[pass], 0);
-        if (pass < PLAIN_PASSES) CHECK_EQ(translated[pass], 0); /* the larger ones have their own translations */
+        CHECK_EQ(translated[pass], 0);
     }
     CHECK_EQ(unlike, 0);
     test_note("18 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f", compiled[0],
