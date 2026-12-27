@@ -393,7 +393,7 @@ static void test_resized(void) {
 /* The image made larger by each filter, and the menu over it. A photo is a screen of 1280x720 */
 static const char *const filters[VIDEO_FILTERS] = {"simples", "nitidez", "SGSR", "FSR"};
 static void test_filter(void) {
-    static uint32_t seen[2 * 1280 * 720], over[64 * 40];
+    static uint32_t seen[3 * 1280 * 720], over[64 * 40];
     static const struct { int x, y; uint32_t color; const char *what; } points[] = {
         {0, 0, 0xff00ff00, "canto"}, {600, 100, 0xff00ff00, "esquerda"}, {680, 100, 0xff0000ff, "direita"}, {1279, 719, 0xff0000ff, "outro canto"},
         {640, 360, 0xffff0000, "menu"}, {611, 341, 0xffff0000, "canto do menu"}, {668, 378, 0xffff0000, "outro canto do menu"}, {600, 360, 0xff00ff00, "ao lado do menu"}, {680, 360, 0xff0000ff, "ao outro lado do menu"}};
@@ -432,7 +432,7 @@ static void test_filter(void) {
 /* The surface of the screen has the blue first and no alpha, and what is seen has to be opaque. Each draw reads what the one
  * before it made, and there is an image in between with the depth from -w to w. */
 static void test_screen(void) {
-    static uint32_t seen[2 * 1280 * 720];
+    static uint32_t seen[3 * 1280 * 720];
     static const uint32_t steps[] = {0x7100000, 0x7200000, 0x7300000, 0x7400000};
     memset(seen, 0, sizeof seen);
     begin(PLAIN, FIFTH, STRIP); /* so that it is there, whatever came before */
@@ -824,14 +824,14 @@ static void test_same_frame(void) {
     EACH("textura que virou superfície", red);
 }
 
-/* A bar that moves 16 pixels in each frame, in a scene of nine layers with depth, and a sign over it that stays. In the frame made between two
- * the bar is in the middle of the way and the sign is the same. Without the file that each person makes there is nothing to test */
+/* A bar that moves 16 pixels in each frame, in a scene of nine layers with depth, which goes to another surface, and a sign over it that stays. In
+ * the frame made between two the bar is in the middle of the way and the sign is the same. Then everything is another place, once. Without the file that each person makes there is nothing to test */
 static const char *between_told = "não testados, falta o limitlessnx-network.pack";
 static void test_between(void) {
-    enum { WIDE = 1280, HIGH = 768, PLACE = 0x8000000, DEEP = 0x9000000, FRAMES = 6, STEP = 16, LEFT = 300, RIGHT = 500 };
+    enum { WIDE = 1280, HIGH = 768, PLACE = 0x8000000, DEEP = 0x9000000, LAST = 0xb000000, FRAMES = 6, ALL = FRAMES + 4, STEP = 16, LEFT = 300, RIGHT = 500 };
     static void *pack;
     static size_t size;
-    static uint32_t seen[2 * 1280 * 720];
+    static uint32_t seen[3 * 1280 * 720];
     if (!pack) {
         FILE *file = fopen("sdmc:/switch/victory-nx/limitlessnx-network.pack", "rb");
         if (!file) return;
@@ -847,26 +847,39 @@ static void test_between(void) {
     video_stats(&start);
     video_between(VIDEO_BETWEEN_ALWAYS, pack, size);
     const float values[6] = {WIDE / 2, WIDE / 2, -HIGH / 2, HIGH / 2, 1, 0};
-    for (int i = 0; i < FRAMES; ++i) {
+    for (int i = 0; i < ALL; ++i) {
+        const float back = i < FRAMES ? 0.1f : 0.6f;
         const float left_side = (float)(LEFT + STEP * i) * SIDE / WIDE, right_side = (float)(RIGHT + STEP * i) * SIDE / WIDE;
         for (int layer = 0; layer < 10; ++layer) {
-            if (layer < 9) corners(4, whole, (const float[]){0.1f, 0.1f, 0.1f, 1});
+            if (layer < 9) corners(4, whole, (const float[]){back, back, back, 1});
             else corners(4, (const float[4][2]){{left_side, 0}, {right_side, 0}, {left_side, SIDE}, {right_side, SIDE}}, (const float[]){0.9f, 0.9f, 0.9f, 1});
             video_written();
             large(PLACE, DEEP, WIDE, HIGH, layer, false);
         }
-        begin(PLAIN, PLACE, STRIP);
+        for (int over = 0; over < 2; ++over) { /* the image of the scene, and the sign */
+        begin(over ? PLAIN : PICTURE, LAST, STRIP);
         r[0xa00d] = r[0xa091] = r[0xa095] = WIDE | HIGH << 16;
         r[0xa319] = WIDE / 8 - 1;
         r[0xa31a] = WIDE * HIGH / 64 - 1;
-        r[0xa1e0] = 4 | 5 << 8 | 1u << 30;
         memcpy(r + 0xa10f, values, sizeof values);
+        if (!over) {
+            const uint32_t words[5] = {PLACE >> 8, 10 << 20, (WIDE - 1) | (HIGH - 1) << 14, 4 | 5 << 3 | 6 << 6 | 7 << 9 | 14 << 20 | 9u << 28, (WIDE - 1) << 13};
+            memcpy(r + TEST_PIXEL_DATA, words, sizeof words);
+            r[TEST_PIXEL_DATA + 10] = 0;
+            picture_corners(4, 4);
+            memcpy(memory + TEST_CONSTANTS, (const float[]){2, -2, -1, 1}, 16);
+            video_written();
+            draw(3);
+            continue;
+        }
+        r[0xa1e0] = 4 | 5 << 8 | 1u << 30;
         corners(4, (const float[4][2]){{17, 25}, {21, 25}, {17, 30}, {21, 30}}, (const float[]){0, 0, 1, 1}); /* from 340 to 420, and from 300 to 360 */
         video_written();
         draw(4);
+        }
         quiet = i == FRAMES - 1; /* what the photo tells is for the game */
         if (i == FRAMES - 2) video_photo(seen, NULL);
-        video_present(PLACE, WIDE, 720, 0);
+        video_present(LAST, WIDE, 720, 0);
     }
     quiet = false;
     video_stats(&end);
@@ -882,9 +895,9 @@ static void test_between(void) {
                 if (far > worst) worst = far;
             }
     const int now = RIGHT + STEP * (FRAMES - 1);
-    const unsigned copies = (unsigned)(end.between_copies - start.between_copies), frames = (unsigned)(end.between_made - start.between_made);
-    if (copies != FRAMES || frames != FRAMES - 1 || abs(edges[0] - now) > 1 || edges[1] < now - STEP + 3 || edges[1] > now - 3 || worst > 24)
-        fail("quadros entre dois: %u cópias e %u gerados; a barra acaba em %d, e no gerado em %d (de %d a %d); o letreiro difere em até %d; %s", copies, frames, edges[0], edges[1], now - STEP, now, worst, said);
+    const unsigned copies = (unsigned)(end.between_copies - start.between_copies), frames = (unsigned)(end.between_made - start.between_made), cuts = (unsigned)(end.between_cuts - start.between_cuts);
+    if (copies != ALL || frames != ALL - 1 || cuts != 1 || abs(edges[0] - now) > 1 || edges[1] < now - STEP + 3 || edges[1] > now - 3 || worst > 24)
+        fail("quadros entre dois: %u cópias, %u gerados e %u cortes; a barra acaba em %d, e no gerado em %d (de %d a %d); o letreiro difere em até %d; %s", copies, frames, cuts, edges[0], edges[1], now - STEP, now, worst, said);
     between_told = "certos";
 }
 

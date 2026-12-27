@@ -8,7 +8,8 @@
 int main(int count, char** arguments) {
     const struct { const char* name; const std::string& glsl; int stage; } all[] = {
         {"vertices", Video::FilterVertex, SHADER_VERTEX}, {"edges", Video::FilterEdges, SHADER_PIXEL}, {"easu", Video::FilterEasu, SHADER_PIXEL},
-        {"rcas", Video::FilterRcas, SHADER_PIXEL}, {"sharp", Video::FilterSharp, SHADER_PIXEL}, {"sgsr", Video::FilterSgsr, SHADER_PIXEL}, {"signs", Video::FilterSigns, SHADER_PIXEL}};
+        {"rcas", Video::FilterRcas, SHADER_PIXEL}, {"sharp", Video::FilterSharp, SHADER_PIXEL}, {"sgsr", Video::FilterSgsr, SHADER_PIXEL}, {"signs", Video::FilterSigns, SHADER_PIXEL},
+        {"change", Video::FilterChange, SHADER_COMPUTE}, {"vertices_if", Video::FilterVertexIf, SHADER_VERTEX}, {"same", Video::FilterSame, SHADER_PIXEL}};
     for (const auto& one : all) {
         char messages[1000] = "";
         size_t size = 0;

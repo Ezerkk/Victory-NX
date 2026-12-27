@@ -244,7 +244,7 @@ void drawing_report(void) {
     if (frames) printf("desenho: conferência do que mudou, por quadro: %.0f adiantadas pela outra thread, %.0f na hora; %llu quadros em que ela ainda não tinha acabado\n",
                        (double)(s.looked_ahead - before.looked_ahead) / (double)frames, (double)(s.looked_here - before.looked_here) / (double)frames, (unsigned long long)(s.looked_late - before.looked_late));
     if (s.between_copies != before.between_copies || s.between_made != before.between_made)
-        printf("desenho: %llu quadros gerados (+%llu, para +%llu do jogo); %llu cópias da cena antes da interface (+%llu)\n", SINCE(between_made), (unsigned long long)frames, SINCE(between_copies));
+        printf("desenho: %llu quadros gerados (+%llu, para +%llu do jogo), %llu trocados por causa de um corte (+%llu); %llu cópias da cena antes da interface (+%llu)\n", SINCE(between_made), (unsigned long long)frames, SINCE(between_cuts), SINCE(between_copies));
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {
         double total = 0;

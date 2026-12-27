@@ -150,7 +150,7 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
     wanted |= pressed;
     if (!drawing_something() || taken_count == MOST) return;
     if (!first) first = now;
-    if (!pixels && !(pixels = malloc(2 * WIDE * HIGH * 4))) return;
+    if (!pixels && !(pixels = malloc(3 * WIDE * HIGH * 4))) return;
     if (!asked) {
         static bool kept;
         if (!kept) { /* the ones of the last time stay in another folder, as its log does */
@@ -179,6 +179,8 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
         char between[80];
         snprintf(between, sizeof between, FOLDER "/fotos/foto%u-gerado.bmp", taken_count);
         save_photo(between, pixels + WIDE * HIGH);
+        snprintf(between, sizeof between, FOLDER "/fotos/foto%u-anterior.bmp", taken_count);
+        save_photo(between, pixels + 2 * WIDE * HIGH);
     }
     printf("foto %u, aos %u s da primeira imagem: %s\n", taken_count, (unsigned)((now - first) / 1000000000), good ? name : "não consegui salvar");
 }

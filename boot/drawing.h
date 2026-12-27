@@ -23,7 +23,7 @@ void drawing_touched(uint64_t address, uint64_t size); /* the commands of the gr
 void drawing_sent(bool first);      /* the program sent commands. first: of a frame */
 void drawing_start(void);           /* a second thread, which works ahead of who draws; and its end, for devices_stop */
 void drawing_stop(void);
-void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720, and in the same way the one made to come before it, or zeros (video_photo); and every draw of it in the file `all`, if not NULL */
+void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720, and in the same way the one made to come before it and the one before that, or zeros (video_photo); and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
 enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
 #else

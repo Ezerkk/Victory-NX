@@ -55,7 +55,7 @@ typedef struct {
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
     uint64_t draws, drawn, dispatches, computed, fed, rewritten, stencil, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
     uint64_t trial_time[VIDEO_KINDS][VIDEO_WAYS], trial_frames[VIDEO_KINDS][VIDEO_WAYS]; /* ns of the video card, and frames, in each way */
-    uint64_t between_made, between_copies; /* frames made between two of the program; and copies of the scene before what goes over it */
+    uint64_t between_made, between_copies, between_cuts; /* frames made between two of the program; copies of the scene before what goes over it; and the ones that were not shown, because the two are of different places */
     uint64_t near_time[2], near_frames[2]; /* of the computations: with SHADER_NEAR in the second */
     int nearer;                         /* which of them was chosen, or -1 while it is not */
     int tiled[VIDEO_KINDS];             /* the side of the tiles that was chosen, 0 for none, or -1 while it is not */
@@ -89,7 +89,7 @@ void video_touched(uint64_t address, uint64_t size); /* who runs the commands wr
 void video_look(void);
 void video_look_stop(void);
 /* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say`; after it,
- * in pixels, the one that video_between made to come before, or zeros if there is none; every draw of it also goes to the file `all`, if it is not NULL */
+ * in pixels, the one that video_between made to come before, and the one before that, or zeros if there is none; every draw of it also goes to the file `all`, if it is not NULL */
 void video_photo(uint32_t *pixels, const char *all);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests, with the size that the program knows. Its size, or 0 */
 void video_stats(VideoStats *out);

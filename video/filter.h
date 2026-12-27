@@ -202,5 +202,48 @@ void main() {
     color = vec4(clamp(most * 42.5 - 0.33, 0.0, 1.0));
 }
 )";
+/* How different two frames are, from 0 to 1. Of 16x9 parts of the image, the mean color of each one against the nearest one among the same part
+ * of the other frame and the ones around it: what only moves changes little. With pairs of real images: 0.05 for a camera that moves 60 pixels,
+ * 0.09 for one that turns 10 degrees, and 0.17 for two places */
+inline const std::string FilterChange = R"(#version 460
+layout(local_size_x = 16, local_size_y = 9) in;
+layout(binding = 0) uniform sampler2D image;
+layout(binding = 1) uniform sampler2D before;
+layout(std430, binding = 0) writeonly buffer Result { float changed; };
+shared vec3 now[144], old[144];
+shared vec2 far[144];
+float most(vec3 v) { return max(v.r, max(v.g, v.b)); }
+void main() {
+    ivec2 part = ivec2(gl_LocalInvocationID.xy);
+    int me = part.y * 16 + part.x;
+    vec3 a = vec3(0.0), b = vec3(0.0);
+    for (int i = 0; i < 16; ++i) {
+        vec2 at = (vec2(part * 4 + ivec2(i & 3, i >> 2)) + 0.5) / vec2(64.0, 36.0);
+        a += textureLod(image, at, 0.0).rgb;
+        b += textureLod(before, at, 0.0).rgb;
+    }
+    now[me] = a = a / 16.0;
+    old[me] = b = b / 16.0;
+    memoryBarrierShared();
+    barrier();
+    vec2 least = vec2(1.0);
+    for (int y = max(part.y - 1, 0); y <= min(part.y + 1, 8); ++y)
+        for (int x = max(part.x - 1, 0); x <= min(part.x + 1, 15); ++x)
+            least = min(least, vec2(most(abs(a - old[y * 16 + x])), most(abs(b - now[y * 16 + x]))));
+    far[me] = least;
+    memoryBarrierShared();
+    barrier();
+    if (me != 0) return;
+    vec2 sum = vec2(0.0);
+    for (int i = 0; i < 144; ++i) sum += far[i];
+    changed = max(sum.x, sum.y) / 144.0;
+}
+)";
+/* The whole screen as FilterVertex, or nothing when they are not that different */
+#define FILTER_CUT "0.07"
+inline const std::string FilterVertexIf = "#version 460\nlayout(std430, binding = 0) readonly buffer Result { float changed; };\nvoid main() { gl_Position = changed > " FILTER_CUT " ? vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0); }\n";
+inline const std::string FilterSame = FILTER_START "void main() { color = vec4(texelFetch(image, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n";
+constexpr float FilterCut = 0.07f;
+#undef FILTER_CUT
 #undef FILTER_START
 } // namespace Video
