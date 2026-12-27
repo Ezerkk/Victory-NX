@@ -1135,14 +1135,18 @@ void Upload(Texture& t, const Video::Decoded& d) {
 bool ReadTexture(const AmdGpu::Image& image, Video::Decoded& d) {
     if (!Video::Decode(image, true, 2048, d)) return false;
     const bool bc3 = d.dfmt == AmdGpu::DataFormat::FormatBc3;
-    if (d.height != 64 || (d.width != 64 && d.width != 128) || d.levels != 1 || d.slices != 1 || !(bc3 || d.dfmt == AmdGpu::DataFormat::Format8_8_8_8)) return true;
+    const bool icon = d.height == 64 && (d.width == 64 || d.width == 128) && (bc3 || d.dfmt == AmdGpu::DataFormat::Format8_8_8_8);
+    if (!(icon || (bc3 && d.width == 256 && d.height == 256)) || d.levels != 1 || d.slices != 1) return true;
     const uint64_t name = Hash(d.data[0].data(), d.data[0].size());
-    if (const Video::Button button = Video::ButtonOf(name); button != Video::Button::None) {
-        auto ours = Video::ButtonData(button, d.width, d.height, bc3);
-        if (ours.size() != d.data[0].size()) return true;
-        d.data[0] = std::move(ours);
+    const Video::Button button = icon ? Video::ButtonOf(name) : Video::Button::None;
+    if (button != Video::Button::None || name == Video::ButtonRing) {
+        if (button != Video::Button::None) {
+            auto ours = Video::ButtonData(button, d.width, d.height, bc3);
+            if (ours.size() != d.data[0].size()) return true;
+            d.data[0] = std::move(ours);
+        } else Video::RingButtons(d.data[0]);
         static std::set<uint64_t> told;
-        if (told.insert(name).second) Say("botão do Switch no lugar do que o jogo mostra: %016llx, %zu de %zu", (unsigned long long)name, told.size(), std::size(Video::ButtonTextures));
+        if (told.insert(name).second) Say("botão do Switch no lugar do que o jogo mostra: %016llx, %zu de %zu", (unsigned long long)name, told.size(), std::size(Video::ButtonTextures) + 1);
     }
     return true;
 }

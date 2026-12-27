@@ -21,6 +21,7 @@ constexpr ButtonTexture ButtonTextures[] = {
     {0x0000000000000000, Button::B},  {0x0000000000000000, Button::L},  {0x0000000000000000, Button::R},      {0x0000000000000000, Button::StickRSmall},
     {0x0000000000000000, Button::ZL},
 };
+constexpr uint64_t ButtonRing = 0x0000000000000000; // of the quiz, 256x256 in BC3: the four of the right side around a clock, in the same image
 inline Button ButtonOf(uint64_t name) {
     for (const auto& t : ButtonTextures) if (t.name == name) return t.button;
     return Button::None;
@@ -56,11 +57,12 @@ inline float Letter(char letter, P p) {
 }
 } // namespace Ink
 
-/* width x height pixels, R, G, B and A */
-inline std::vector<uint8_t> DrawButton(Button button, uint32_t width, uint32_t height) {
+/* At one place of a texture of width x 64: R, G, B from 0 to 255, and A from 0 to 1 */
+struct Dot { float color[3], alpha; };
+inline Dot ButtonDot(Button button, float width, Ink::P p) {
     using Ink::P;
     enum { Disc, Shoulder, Trigger } shape = Disc;
-    P middle = {float(width) / 2, 32};
+    P middle = {width / 2, 32};
     float radius = 25.5f, half = 11.5f, thick = 3.3f, top = 6.5f, bottom = 57.5f; // half: of the letter, up and down
     const char* text = "+";
     bool stick = false, arrow = false;
@@ -76,48 +78,52 @@ inline std::vector<uint8_t> DrawButton(Button button, uint32_t width, uint32_t h
     default: half = 11; break;
     }
     const float letter_y = arrow ? 36.5f : middle.y;
-    std::vector<uint8_t> out(size_t(width) * height * 4);
+    const float across = std::fabs(p.x - middle.x), round = std::hypot(p.x - middle.x, p.y - middle.y);
+    float body; // how far outside
+    if (shape == Disc) body = round - radius;
+    else if (shape == Shoulder) { // flat above, and with large corners below
+        const float corner = p.y > 32 ? 20 : 2, dx = across - 29 + corner, dy = std::fabs(p.y - (top + bottom) / 2) - (bottom - top) / 2 + corner;
+        body = std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - corner;
+    } else { // round above, and wider below
+        const float wide = 18.5f + std::max(p.y - 21, 0.f) * .19f, dx = across - wide + 4, dy = p.y - bottom + 4;
+        body = p.y < 21 ? std::hypot(p.x - middle.x, p.y - 21) - 18.5f : std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - 4;
+    }
+    const auto cover = [](float d) { return std::clamp(.5f - d, 0.f, 1.f); };
+    const float down = std::clamp((p.y - top) / (bottom - top), 0.f, 1.f);
+    float color[3], shade = 84 - 60 * down;
+    if (body > -2.5f) shade = 100 - 42 * down;                           // the edge
+    if (stick && round < radius - 5) shade = 24 + 50 * down;             // the hollow of the top of a stick
+    for (float& c : color) c = shade;
+    float alpha = cover(body);
+    const auto over = [&](float amount, float r, float g, float b) {
+        const float from[3] = {r, g, b};
+        for (int i = 0; i < 3; ++i) color[i] += (from[i] - color[i]) * amount;
+        alpha += (1 - alpha) * amount;
+    };
+    if (arrow) { // pressed: over the edge, pointing at the stick
+        const float in = std::max(3 - p.y, (across - 19 + (p.y - 3) * 1.25f) * .625f);
+        over(cover(in), 120, 100, 0);
+        over(cover(in + 1.3f), 255, 236, 40);
+    }
+    float ink = 1e9f;
+    const int count = int(strlen(text));
+    for (int i = 0; i < count; ++i) {
+        const float at = middle.x + (count == 1 ? 0 : i ? 9.6f : -9.6f);
+        ink = std::min(ink, Ink::Letter(text[i], {(p.x - at) / half, (p.y - letter_y) / half}) * half);
+    }
+    over(cover(ink - thick - 1.6f), 10, 10, 10);
+    over(cover(ink - thick), 250, 250, 250);
+    return {{color[0], color[1], color[2]}, alpha};
+}
+/* width x height pixels, R, G, B and A */
+inline std::vector<uint8_t> DrawButton(Button button, uint32_t width, uint32_t height) {
+    std::vector<uint8_t> out;
+    out.reserve(size_t(width) * height * 4);
     for (uint32_t y = 0; y < height; ++y)
         for (uint32_t x = 0; x < width; ++x) {
-            const P p = {float(x) + .5f, float(y) + .5f};
-            const float across = std::fabs(p.x - middle.x), round = std::hypot(p.x - middle.x, p.y - middle.y);
-            float body; // how far outside
-            if (shape == Disc) body = round - radius;
-            else if (shape == Shoulder) { // flat above, and with large corners below
-                const float corner = p.y > 32 ? 20 : 2, dx = across - 29 + corner, dy = std::fabs(p.y - (top + bottom) / 2) - (bottom - top) / 2 + corner;
-                body = std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - corner;
-            } else { // round above, and wider below
-                const float wide = 18.5f + std::max(p.y - 21, 0.f) * .19f, dx = across - wide + 4, dy = p.y - bottom + 4;
-                body = p.y < 21 ? std::hypot(p.x - middle.x, p.y - 21) - 18.5f : std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - 4;
-            }
-            const auto cover = [](float d) { return std::clamp(.5f - d, 0.f, 1.f); };
-            const float down = std::clamp((p.y - top) / (bottom - top), 0.f, 1.f);
-            float color[3], shade = 84 - 60 * down;
-            if (body > -2.5f) shade = 100 - 42 * down;                           // the edge
-            if (stick && round < radius - 5) shade = 24 + 50 * down;             // the hollow of the top of a stick
-            for (float& c : color) c = shade;
-            float alpha = cover(body);
-            const auto over = [&](float amount, float r, float g, float b) {
-                const float from[3] = {r, g, b};
-                for (int i = 0; i < 3; ++i) color[i] += (from[i] - color[i]) * amount;
-                alpha += (1 - alpha) * amount;
-            };
-            if (arrow) { // pressed: over the edge, pointing at the stick
-                const float in = std::max(3 - p.y, (across - 19 + (p.y - 3) * 1.25f) * .625f);
-                over(cover(in), 120, 100, 0);
-                over(cover(in + 1.3f), 255, 236, 40);
-            }
-            float ink = 1e9f;
-            const int count = int(strlen(text));
-            for (int i = 0; i < count; ++i) {
-                const float at = middle.x + (count == 1 ? 0 : i ? 9.6f : -9.6f);
-                ink = std::min(ink, Ink::Letter(text[i], {(p.x - at) / half, (p.y - letter_y) / half}) * half);
-            }
-            over(cover(ink - thick - 1.6f), 10, 10, 10);
-            over(cover(ink - thick), 250, 250, 250);
-            uint8_t* const to = out.data() + (size_t(y) * width + x) * 4;
-            for (int i = 0; i < 3; ++i) to[i] = uint8_t(color[i] + .5f);
-            to[3] = uint8_t(alpha * 255 + .5f);
+            const Dot dot = ButtonDot(button, float(width), {float(x) + .5f, float(y) + .5f});
+            for (const float c : dot.color) out.push_back(uint8_t(c + .5f));
+            out.push_back(uint8_t(dot.alpha * 255 + .5f));
         }
     return out;
 }
@@ -166,6 +172,45 @@ inline std::vector<uint8_t> ToBc3(const std::vector<uint8_t>& pixels, uint32_t w
             out.insert(out.end(), block, block + 16);
         }
     return out;
+}
+inline void FromBc3(const uint8_t* b, uint8_t (&out)[64]) { // one block: 16 pixels
+    int alpha[8] = {b[0], b[1]}, color[4][3];
+    for (int i = 2; i < 8; ++i) alpha[i] = b[0] > b[1] ? ((8 - i) * b[0] + (i - 1) * b[1]) / 7 : i < 6 ? ((6 - i) * b[0] + (i - 1) * b[1]) / 5 : i == 6 ? 0 : 255;
+    for (int e = 0; e < 2; ++e) {
+        const int c = b[8 + 2 * e] | b[9 + 2 * e] << 8;
+        color[e][0] = (c >> 11) * 255 / 31, color[e][1] = (c >> 5 & 63) * 255 / 63, color[e][2] = (c & 31) * 255 / 31;
+    }
+    for (int k = 0; k < 3; ++k) color[2][k] = (2 * color[0][k] + color[1][k]) / 3, color[3][k] = (color[0][k] + 2 * color[1][k]) / 3;
+    uint64_t bits = 0;
+    memcpy(&bits, b + 2, 6);
+    for (int i = 0; i < 16; ++i) {
+        for (int k = 0; k < 3; ++k) out[4 * i + k] = uint8_t(color[b[12 + i / 4] >> 2 * (i % 4) & 3][k]);
+        out[4 * i + 3] = uint8_t(alpha[bits >> 3 * i & 7]);
+    }
+}
+/* Over the four of ButtonRing. The blocks that have nothing of them stay as they are */
+inline void RingButtons(std::vector<uint8_t>& blocks) {
+    constexpr uint32_t Side = 256;
+    if (blocks.size() != Side * Side) return;
+    constexpr float Radius = 23.2f;
+    constexpr struct { Button button; float x, y; } places[] = {{Button::X, 128, 41}, {Button::Y, 40, 127}, {Button::A, 216, 127}, {Button::B, 128, 215}};
+    for (uint32_t y = 0; y < Side; y += 4)
+        for (uint32_t x = 0; x < Side; x += 4)
+            for (const auto& at : places) {
+                if (std::hypot(float(x) + 2 - at.x, float(y) + 2 - at.y) > Radius + 4) continue;
+                uint8_t* const block = blocks.data() + (size_t(y / 4) * (Side / 4) + x / 4) * 16;
+                uint8_t pixels[64];
+                FromBc3(block, pixels);
+                for (uint32_t i = 0; i < 16; ++i) {
+                    constexpr float Scale = 25.5f / Radius;
+                    const Dot dot = ButtonDot(at.button, 64, {(float(x + i % 4) + .5f - at.x) * Scale + 32, (float(y + i / 4) + .5f - at.y) * Scale + 32});
+                    uint8_t* const p = pixels + 4 * i;
+                    const float below = float(p[3]) / 255 * (1 - dot.alpha), alpha = dot.alpha + below;
+                    if (alpha > 0) for (int k = 0; k < 3; ++k) p[k] = uint8_t((dot.color[k] * dot.alpha + float(p[k]) * below) / alpha + .5f);
+                    p[3] = uint8_t(alpha * 255 + .5f);
+                }
+                memcpy(block, ToBc3({pixels, pixels + 64}, 4, 4).data(), 16);
+            }
 }
 /* In the format that the texture has: BC3, or 8_8_8_8 with blue first */
 inline std::vector<uint8_t> ButtonData(Button button, uint32_t width, uint32_t height, bool bc3) {

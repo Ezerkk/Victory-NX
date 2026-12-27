@@ -123,7 +123,7 @@ Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz c
 
 ### Botões do Switch
 
-O jogo mostra os botões do controle do PS4. Na hora de enviar essas texturas à placa, entram no lugar os do Switch que ficam na mesma posição: × vira B, ○ vira A, □ vira Y, △ vira X, L1 e R1 viram L e R, L2 e R2 viram ZL e ZR, R3 vira o analógico direito apertado e OPTIONS vira +. Os desenhos são deste projeto, feitos por fórmula em [video/buttons.h](video/buttons.h), e os arquivos do jogo não mudam. Um ícone que ainda não está na lista de lá continua como no PS4; uma foto pedida à mão guarda a textura dele com o nome que a lista usa.
+O jogo mostra os botões do controle do PS4. Na hora de enviar essas texturas à placa, entram no lugar os do Switch que ficam na mesma posição: × vira B, ○ vira A, □ vira Y, △ vira X, L1 e R1 viram L e R, L2 e R2 viram ZL e ZR, R3 vira o analógico direito apertado e OPTIONS vira +. Os desenhos são deste projeto, feitos por fórmula em [video/buttons.h](video/buttons.h), e os arquivos do jogo não mudam. No quiz das telas de carregamento os quatro botões fazem parte do desenho do cronômetro, e só o lugar deles é trocado. Um ícone que ainda não está na lista de lá continua como no PS4; uma foto pedida à mão guarda a textura dele com o nome que a lista usa.
 
 ### Gerador de quadros
 

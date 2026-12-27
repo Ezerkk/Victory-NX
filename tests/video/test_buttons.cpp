@@ -9,26 +9,13 @@
 using namespace Video;
 #define CHECK(x) do { if (!(x)) { printf("linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
-static std::vector<uint8_t> Read(const std::vector<uint8_t>& blocks, uint32_t width, uint32_t height) { // BC3, as its description says
+static std::vector<uint8_t> Read(const std::vector<uint8_t>& blocks, uint32_t width, uint32_t height) {
     std::vector<uint8_t> out(size_t(width) * height * 4);
-    const uint8_t* b = blocks.data();
-    for (uint32_t y = 0; y < height; y += 4)
-        for (uint32_t x = 0; x < width; x += 4, b += 16) {
-            int alpha[8] = {b[0], b[1]}, color[4][3];
-            for (int i = 2; i < 8; ++i) alpha[i] = b[0] > b[1] ? ((8 - i) * b[0] + (i - 1) * b[1]) / 7 : i < 6 ? ((6 - i) * b[0] + (i - 1) * b[1]) / 5 : i == 6 ? 0 : 255;
-            for (int e = 0; e < 2; ++e) {
-                const int c = b[8 + 2 * e] | b[9 + 2 * e] << 8;
-                color[e][0] = (c >> 11) * 255 / 31, color[e][1] = (c >> 5 & 63) * 255 / 63, color[e][2] = (c & 31) * 255 / 31;
-            }
-            for (int k = 0; k < 3; ++k) color[2][k] = (2 * color[0][k] + color[1][k]) / 3, color[3][k] = (color[0][k] + 2 * color[1][k]) / 3;
-            for (int i = 0; i < 16; ++i) {
-                uint8_t* const to = out.data() + (size_t(y + uint32_t(i) / 4) * width + x + uint32_t(i) % 4) * 4;
-                uint64_t bits = 0;
-                memcpy(&bits, b + 2, 6);
-                for (int k = 0; k < 3; ++k) to[k] = uint8_t(color[b[12 + i / 4] >> 2 * (i % 4) & 3][k]);
-                to[3] = uint8_t(alpha[bits >> 3 * i & 7]);
-            }
-        }
+    for (uint32_t n = 0; n < blocks.size() / 16; ++n) {
+        uint8_t pixels[64];
+        FromBc3(blocks.data() + 16 * n, pixels);
+        for (uint32_t row = 0; row < 4; ++row) memcpy(out.data() + (size_t(n / (width / 4) * 4 + row) * width + n % (width / 4) * 4) * 4, pixels + 16 * row, 16);
+    }
     return out;
 }
 int main(int argc, char** argv) {
@@ -67,6 +54,34 @@ int main(int argc, char** argv) {
                 CHECK(file);
                 fwrite(start.words, 1, start.bytes, file), fwrite(data.data(), 1, data.size(), file), fclose(file);
             }
+    }
+    std::vector<uint8_t> green; // the ring: what is around the buttons stays, and nothing is seen through them. At their edge, a block has both
+    for (int i = 0; i < 256 * 256; ++i) for (const int c : {0, 255, 0, 255}) green.push_back(uint8_t(c));
+    const auto before = ToBc3(green, 256, 256);
+    auto ring = before;
+    RingButtons(ring);
+    const auto now = Read(ring, 256, 256);
+    for (int y = 0; y < 256; ++y)
+        for (int x = 0; x < 256; ++x) {
+            const uint8_t* const p = now.data() + (y * 256 + x) * 4;
+            const float far = std::min({std::hypot(x - 127.5f, y - 40.5f), std::hypot(x - 39.5f, y - 126.5f), std::hypot(x - 215.5f, y - 126.5f), std::hypot(x - 127.5f, y - 214.5f)});
+            CHECK(p[3] == 255);
+            if (far < 17) CHECK(abs(p[0] - p[1]) < 24 && abs(p[1] - p[2]) < 24);
+            if (far > 30) CHECK(!memcmp(p, &green[size_t(y * 256 + x) * 4], 4));
+        }
+    CHECK(now[(127 * 256 + 128) * 4 + 1] == 255); // the middle
+    std::vector<uint8_t> other(100, 7);
+    RingButtons(other);
+    CHECK(other == std::vector<uint8_t>(100, 7));
+    if (argc > 2) { // the DDS of a ring, to see it with them
+        FILE* file = fopen(argv[2], "rb");
+        std::vector<uint8_t> start(148), data(256 * 256);
+        CHECK(file && fread(start.data(), 1, 148, file) == 148 && fread(data.data(), 1, data.size(), file) == data.size());
+        fclose(file);
+        RingButtons(data);
+        file = fopen((std::string(argv[1]) + "/anel.dds").c_str(), "wb");
+        CHECK(file);
+        fwrite(start.data(), 1, 148, file), fwrite(data.data(), 1, data.size(), file), fclose(file);
     }
     CHECK(ButtonOf(ButtonTextures[0].name) == Button::B && ButtonOf(1) == Button::None);
     printf("botões do Switch: ok\n");
