@@ -121,7 +121,11 @@ O que o console traduz e compila fica no cartão, na pasta `shaders`: os shaders
 
 Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz cada shader novo do programa, com os registradores daquele momento, e diz quantos falharam e por quê. Depois, `bash shaders/compile.sh PASTA` compila todos para a placa do Switch.
 
-### Gerador de quadros (em teste)
+### Botões do Switch
+
+O jogo mostra os botões do controle do PS4. Na hora de enviar essas texturas à placa, entram no lugar os do Switch que ficam na mesma posição: × vira B, ○ vira A, □ vira Y, △ vira X, L1 e R1 viram L e R, L2 e R2 viram ZL e ZR, R3 vira o analógico direito apertado e OPTIONS vira +. Os desenhos são deste projeto, feitos por fórmula em [video/buttons.h](video/buttons.h), e os arquivos do jogo não mudam. Um ícone que ainda não está na lista de lá continua como no PS4; uma foto pedida à mão guarda a textura dele com o nome que a lista usa.
+
+### Gerador de quadros
 
 O [limitlessNX](external/limitlessnx) faz um quadro entre dois outros, com a rede do Lossless Scaling. No jogo ele é a opção "Quadros gerados" do menu, que começa desligada: o jogo continua a 30 por segundo e a tela mostra 60. Nada do Lossless Scaling está aqui: cada pessoa prepara o arquivo no próprio PC, com a `Lossless.dll` (3.2.2 ou 3.3) da própria cópia, e não deve passar adiante nem a DLL nem o resultado:
 

@@ -46,3 +46,5 @@ for kind in 8888 bc1 bc3; do # the first point has to be red, and the last one b
     [[ ${#colors} == 256 && ${colors:0:8} == ff0000ff && ${colors: -8} == 0000ffff ]] || { echo "textura guardada ($kind): $colors"; exit 1; }
 done
 echo "texturas guardadas: ok"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_buttons.cpp -o "$out/buttons.exe"
+timeout 60 "$out/buttons.exe"

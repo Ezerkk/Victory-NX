@@ -30,6 +30,7 @@
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "between.h"
+#include "buttons.h"
 #include "changes.h"
 #include "commands.h"
 #include "constants.h"
@@ -1130,6 +1131,21 @@ void Upload(Texture& t, const Video::Decoded& d) {
     }
     Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
 }
+/* As it is in the program's memory, but with the buttons of this console (buttons.h) */
+bool ReadTexture(const AmdGpu::Image& image, Video::Decoded& d) {
+    if (!Video::Decode(image, true, 2048, d)) return false;
+    const bool bc3 = d.dfmt == AmdGpu::DataFormat::FormatBc3;
+    if (d.height != 64 || (d.width != 64 && d.width != 128) || d.levels != 1 || d.slices != 1 || !(bc3 || d.dfmt == AmdGpu::DataFormat::Format8_8_8_8)) return true;
+    const uint64_t name = Hash(d.data[0].data(), d.data[0].size());
+    if (const Video::Button button = Video::ButtonOf(name); button != Video::Button::None) {
+        auto ours = Video::ButtonData(button, d.width, d.height, bc3);
+        if (ours.size() != d.data[0].size()) return true;
+        d.data[0] = std::move(ours);
+        static std::set<uint64_t> told;
+        if (told.insert(name).second) Say("botão do Switch no lugar do que o jogo mostra: %016llx, %zu de %zu", (unsigned long long)name, told.size(), std::size(Video::ButtonTextures));
+    }
+    return true;
+}
 Texture* TextureFor(const AmdGpu::Image& image) {
     if (!image.Address()) return nullptr;
     const uint64_t key = Hash(&image, sizeof image);
@@ -1143,7 +1159,7 @@ Texture* TextureFor(const AmdGpu::Image& image) {
         if (const uint32_t news = changes.Of(t.address); news != t.news) {
             t.news = news;
             Video::Decoded again;
-            if (Video::Decode(image, true, 2048, again)) Upload(t, again);
+            if (ReadTexture(image, again)) Upload(t, again);
             t.glance.Take(memory, t.span);
             t.ticket = looks.AskGlance(memory, t.span, t.glance.Next());
             ++stats.reloaded;
@@ -1154,7 +1170,7 @@ Texture* TextureFor(const AmdGpu::Image& image) {
         if (same) return &t;
         t.glance.Take(memory, t.span); // before it is read: what comes in the meantime is new again
         Video::Decoded again;
-        if (Video::Decode(image, true, 2048, again)) Upload(t, again);
+        if (ReadTexture(image, again)) Upload(t, again);
         ++stats.reloaded;
         return &t;
     }
@@ -1163,7 +1179,7 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     const bool small = Video::Widened(image.GetDataFmt()); // Decode makes it larger
     t.format = small ? (image.GetNumberFmt() == AmdGpu::NumberFormat::Srgb ? DkImageFormat_RGBA8_Unorm_sRGB : DkImageFormat_RGBA8_Unorm) // as shadPS4, also for Uint
                      : FormatOf(image.GetDataFmt(), image.GetNumberFmt());
-    if (t.format == DkImageFormat_None || !Video::Decode(image, true, 2048, d)) {
+    if (t.format == DkImageFormat_None || !ReadTexture(image, d)) {
         if (t.format == DkImageFormat_None || Readable(image.Address(), 256)) {
             t.bad = true; // and not only for now
             ++stats.bad_textures;
