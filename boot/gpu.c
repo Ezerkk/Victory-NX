@@ -265,6 +265,7 @@ static void draw(uint32_t code, const uint32_t *p, uint32_t size) {
 
 static void run_commands(Queue *q, const uint32_t *packet, uint32_t count, int depth) {
     const uint32_t *const end = packet + count;
+    guest_memory_card_reads((uintptr_t)packet, count * UINT64_C(4), true);
     while (packet < end && !devices_stopping) {
         if (*packet >> 30 == 2) { ++packet; continue; } /* only fills space */
         const uint32_t size = body_size(q, packet, end), code = *packet >> 8 & 0xff;

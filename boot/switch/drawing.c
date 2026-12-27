@@ -68,7 +68,10 @@ static bool enter(void) { /* with the lock, if it is true */
 
 int shader_can_read(uint64_t address, uint64_t size) { return guest_memory_has((const void *)(uintptr_t)address, size); }
 int video_returns(uint64_t address) { return guest_memory_cached((const void *)(uintptr_t)address); }
-void video_reads(uint64_t address, uint32_t size) { ahead_read(address, size); }
+void video_reads(uint64_t address, uint32_t size) {
+    ahead_read(address, size);
+    guest_memory_card_reads(address, size, false);
+}
 /* A frame that needs many shaders and textures that are not ready keeps the last image in the screen, for seconds when a fight
  * begins: until it ends, the processor goes in the mode for loading. A frame of a fight takes some 7 ms of this */
 enum { LONG_MS = 100 };

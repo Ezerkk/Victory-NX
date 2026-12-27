@@ -23,6 +23,7 @@ enum { FIXED = 0x10, ANONYMOUS = 0x1000, PROTECTIONS = 0x37 };
 typedef struct { const char *name; uint64_t size, taken, most; uint8_t *base; uint64_t *used; /* a bit for each page */ } Range;
 static uint64_t direct_used[DIRECT_SIZE / PAGE / 64], flexible_used[FLEXIBLE_SIZE / PAGE / 64];
 static uint64_t direct_video[DIRECT_SIZE / PAGE / 64]; /* pages that only the video card reads well */
+static uint64_t direct_commands[DIRECT_SIZE / PAGE / 64], direct_read[DIRECT_SIZE / PAGE / 64]; /* where the video card found commands, or something else */
 static Range direct = {"direta", DIRECT_SIZE, 0, 0, NULL, direct_used};
 static Range flexible = {"flexível", FLEXIBLE_SIZE, 0, 0, NULL, flexible_used};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -70,6 +71,8 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size, uin
     const uint64_t start = take(&direct, (uint64_t)low, (uint64_t)high < DIRECT_SIZE ? (uint64_t)high : DIRECT_SIZE, size, alignment);
     for (uint64_t page = start / PAGE; start != UINT64_MAX && page < (start + size) / PAGE; ++page) {
         const uint64_t bit = UINT64_C(1) << page % 64;
+        __atomic_and_fetch(&direct_commands[page / 64], ~bit, __ATOMIC_RELAXED);
+        __atomic_and_fetch(&direct_read[page / 64], ~bit, __ATOMIC_RELAXED);
         direct_video[page / 64] = type == VIDEO_ONLY ? direct_video[page / 64] | bit : direct_video[page / 64] & ~bit;
     }
     pthread_mutex_unlock(&lock);
@@ -168,10 +171,23 @@ bool guest_memory_cached(const void *at) {
     pthread_mutex_unlock(&lock);
     return !video;
 }
+void guest_memory_card_reads(uint64_t address, uint64_t size, bool commands) {
+    const uint64_t base = (uint64_t)(uintptr_t)__atomic_load_n(&direct.base, __ATOMIC_ACQUIRE), from = address - base;
+    if (!base || !size || from >= DIRECT_SIZE || size > DIRECT_SIZE - from) return;
+    uint64_t *const bits = commands ? direct_commands : direct_read;
+    for (uint64_t page = from / PAGE; page <= (from + size - 1) / PAGE; ++page) {
+        const uint64_t bit = UINT64_C(1) << page % 64;
+        if (!(__atomic_load_n(&bits[page / 64], __ATOMIC_RELAXED) & bit)) __atomic_or_fetch(&bits[page / 64], bit, __ATOMIC_RELAXED);
+    }
+}
 int guest_memory_kind(uint64_t address) {
     if (!guest_memory_has((const void *)(uintptr_t)address, 1)) return MEMORY_OTHER;
     const uint64_t base = (uint64_t)(uintptr_t)__atomic_load_n(&direct.base, __ATOMIC_ACQUIRE);
-    return !base || address - base >= DIRECT_SIZE ? MEMORY_FLEXIBLE : guest_memory_cached((const void *)(uintptr_t)address) ? MEMORY_DIRECT : MEMORY_VIDEO;
+    if (!base || address - base >= DIRECT_SIZE) return MEMORY_FLEXIBLE;
+    if (!guest_memory_cached((const void *)(uintptr_t)address)) return MEMORY_VIDEO;
+    const uint64_t page = (address - base) / PAGE;
+    if (pages_are(direct_commands, page, page + 1, true)) return MEMORY_COMMANDS;
+    return pages_are(direct_read, page, page + 1, true) ? MEMORY_READ : MEMORY_DIRECT;
 }
 void guest_memory_report(void) {
     printf("memória usada de verdade: %zu MiB\n", host_used() >> 20);
