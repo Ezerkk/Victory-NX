@@ -4,6 +4,7 @@
 #include "../boot.h"
 #include "../drawing.h"
 #include "../options.h"
+#include "speed.h"
 #include "video.h"
 #include "shaders.h"
 #include <pthread.h>
@@ -68,9 +69,24 @@ static bool enter(void) { /* with the lock, if it is true */
 int shader_can_read(uint64_t address, uint64_t size) { return guest_memory_has((const void *)(uintptr_t)address, size); }
 int video_returns(uint64_t address) { return guest_memory_cached((const void *)(uintptr_t)address); }
 void video_reads(uint64_t address, uint32_t size) { ahead_read(address, size); }
+/* A frame that needs many shaders and textures that are not ready keeps the last image in the screen, for seconds when a fight
+ * begins: until it ends, the processor goes in the mode for loading. A frame of a fight takes some 7 ms of this */
+enum { LONG_MS = 100 };
+static uint64_t prepared; /* when the frame began */
+static bool loading;
+static void hurry(void) { /* with the lock, after a draw */
+    if (loading || armTicksToNs(video_preparing() - prepared) < LONG_MS * 1000000ull) return;
+    loading = true;
+    speed_load(true);
+}
+static void calm(void) { /* with the lock, before the video card has the whole frame */
+    if (loading) speed_load(false);
+    loading = false;
+}
 void drawing_draw(const uint32_t *registers, uint32_t count, uint32_t instances, uint32_t index_size, uint64_t indices) {
     if (!enter()) return;
     video_draw(registers, &(VideoDraw){count, instances, index_size, indices});
+    hurry();
     pthread_mutex_unlock(&lock);
 }
 void drawing_dispatch(const uint32_t *registers) {
@@ -103,12 +119,14 @@ static pthread_mutex_t ended_lock = PTHREAD_MUTEX_INITIALIZER;
 static VideoStats ended;
 void drawing_present(const void *surface, uint32_t width, uint32_t height, bool bgra) {
     if (!enter()) return;
+    calm();
     photo_frame();
     const bool last = atomic_load(&photo_step) == 3;
     if (video_present((uintptr_t)surface, width, height, bgra) && !something) {
         something = true;
         puts("desenho: primeiro quadro com imagem");
     }
+    prepared = video_preparing();
     take_asked();
     atomic_fetch_add(&frames, 1);
     pthread_mutex_lock(&ended_lock);

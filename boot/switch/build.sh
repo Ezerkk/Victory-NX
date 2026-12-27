@@ -30,9 +30,23 @@ for source in switch/{demand,demand_switch,page}.c switch/demand_entry.S; do com
 for pid in "${pids[@]}"; do wait "$pid"; done
 for source in "$folder"/*.c recomp/runtime/*.c; do objects+=("$folder/obj/$(basename "${source%.c}").o"); done
 printf '%s\n' "${objects[@]}" > "$out/objects.txt" # a game has too many for one command line
+# The functions that a perfil.txt of the console, in FOLDER, says that work the most go together: they are spread among tens of
+# megabytes, and the processor only remembers where a few of the pages with them are. Nothing else changes in them.
+near=()
+if [[ -f $folder/perfil.txt ]]; then
+    { echo '.text : { KEEP (*(.crt0))' # the program starts at the first byte
+      awk -v name="$name" '$1 == "traduzido" { t = $5; for (i = 6; i <= NF; ++i) t = t " " $i; if (!(t in n)) { n[t] = ++many }
+                                               if (!($2 in seen)) { seen[$2] = 1; print n[t], ++k, "*(.text." name "_f_" substr($2, 3) ")" } }' "$folder/perfil.txt" |
+          sort -n -k1,1 -k2,2 | cut -d' ' -f3-
+      echo '}'; } > "$out/near.txt"
+    near=(-Wl,--section-ordering-file="$out/near.txt")
+    echo "juntas: $(($(wc -l < "$out/near.txt") - 2)) funções"
+fi
 # libdeko3d does not check how the API is used, thousands of times in a frame: switch/build.sh has the one that does.
-"$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -Wl,--gc-sections "${arch[@]}" "@$out/objects.txt" \
+"$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -Wl,--gc-sections "${near[@]}" "${arch[@]}" "@$out/objects.txt" \
     out/shaders/switch/libshaders.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" "${switch_films_libraries[@]}" -ldeko3d -lnx -lstdc++ -lm -o "$out/$name.elf"
+start=$("$DKP/devkitA64/bin/aarch64-none-elf-nm" "$out/$name.elf" | awk '$3 == "_start" { print $1 }')
+[[ $start =~ ^0+$ ]] || { echo "o programa não começa no primeiro byte: $start"; exit 1; }
 cp "$folder/image.bin" "$out/romfs/image.bin"
 "$DKP/tools/bin/nacptool" --create "Victory-Nx: $name" "Ezerkk" "$version" "$out/$name.nacp"
 "$DKP/tools/bin/elf2nro" "$out/$name.elf" "$folder/$name.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" --nacp="$out/$name.nacp" --romfsdir="$out/romfs"

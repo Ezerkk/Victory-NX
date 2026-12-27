@@ -2672,6 +2672,7 @@ extern "C" void video_stats(VideoStats* out) {
     *out = stats;
     out->looked_ahead = looks.ahead, out->looked_here = looks.here, out->looked_late = looks.late;
 }
+extern "C" uint64_t video_preparing(void) { return stats.time[VIDEO_PROGRAMS] + stats.time[VIDEO_TEXTURES]; }
 extern "C" void video_tiles(int always) { tiles_asked = always < VIDEO_WAYS ? always : 0; }
 extern "C" void video_near(int always) { near_asked = always; }
 extern "C" void video_fills(int on) { fills_asked = on; }

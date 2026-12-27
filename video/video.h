@@ -106,6 +106,7 @@ double video_filter_time(uint64_t address, uint32_t width, uint32_t height); /* 
 void video_anisotropy(int most); /* 1, as at the start: what the program asks; or up to 16 for the textures that have smaller versions */
 /* An opaque picture in the middle of the screen, over the image, in pixels of a screen of 1280x720: RGBA, a row each `stride`. NULL: none, as at the start */
 void video_overlay(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride);
+uint64_t video_preparing(void); /* ticks spent until now to have the shaders and the textures of the draws ready. From who draws */
 void video_fills(int on); /* 0: a rectangle that clears a depth is drawn as any other, to compare */
 void video_break(void); /* the video card is asked for what it cannot do, and stops: for the test of what comes after */
 void video_stop(void);
