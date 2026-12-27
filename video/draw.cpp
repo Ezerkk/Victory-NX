@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <sys/stat.h>
 #include <vector>
 #include <deko3d.h>
 #include <magic_enum/magic_enum.hpp>
@@ -33,6 +34,7 @@
 #include "commands.h"
 #include "constants.h"
 #include "corners.h"
+#include "dds.h"
 #include "fault.h"
 #include "filter.h"
 #include "glsl.h"
@@ -1183,6 +1185,27 @@ Texture* TextureFor(const AmdGpu::Image& image) {
     ++stats.textures;
     return &t;
 }
+/* In photos asked by hand, the textures of what goes over the scene: one file for each, next to the photos. It gives the name, which is of
+ * what is in the first level */
+bool over_scene; // the draw that is being made is one of these
+uint64_t SaveTexture(const AmdGpu::Image& image) {
+    static std::set<uint64_t> saved;
+    Video::Decoded d;
+    if (!Video::Decode(image, true, 2048, d) || d.volume || d.data.empty()) return 0;
+    const uint64_t name = Hash(d.data[0].data(), d.data[0].size());
+    Video::DdsStart start;
+    if (d.slices != 1 || !Video::StartDds(uint32_t(d.dfmt), d.width, d.height, uint32_t(d.data[0].size()), start) || !saved.insert(name).second) return name;
+    const std::string folder = whole.substr(0, whole.rfind('/')) + "/texturas";
+    mkdir(folder.c_str(), 0777);
+    char file_name[96];
+    snprintf(file_name, sizeof file_name, "/%016llx-%ux%u.dds", (unsigned long long)name, d.width, d.height);
+    if (FILE* const file = fopen((folder + file_name).c_str(), "wb")) {
+        fwrite(start.words, 1, start.bytes, file);
+        fwrite(d.data[0].data(), 1, d.data[0].size(), file);
+        fclose(file);
+    }
+    return name;
+}
 /* What has not been used for a while leaves, when the images take too much */
 void Clean() {
     if (!(frame % 30)) modules.Settle(), translations.Settle();
@@ -1832,6 +1855,7 @@ void BindTextures(Ready& r, DkStage stage, const Target* const* color, uint32_t 
             if (id && found == targets.end()) pictures.Add(look, id);
             Trace(" | textura %ux%u, formato %u, linha %u, organização %u, tipo %u, %u níveis", uint32_t(image.width) + 1, uint32_t(image.height) + 1, uint32_t(image.GetDataFmt()),
                   image.Pitch(), uint32_t(image.GetTileMode()), uint32_t(image.GetType()), uint32_t(image.NumLevels()));
+            if (tracing && over_scene && !whole.empty() && kind == Kind::Flat) Trace(", nome %016llx", (unsigned long long)SaveTexture(image));
             const bool shine = after_surface && regular++ > 0 && kind == Kind::Flat && stage == DkStage_Fragment;
             tell_program |= shine;
         } else Trace(" | sem textura");
@@ -2264,6 +2288,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     Spent(VIDEO_SETUP);
     if (!Clears(regs, count, color, depth)) return;
     if (between_asked && color[0]) LookForSigns(regs, *color[0], depth);
+    over_scene = regs.blend_control[0].enable && !(depth && regs.depth_control.depth_enable && regs.depth_control.depth_func != AmdGpu::CompareFunc::Always);
 
     DkPrimitive primitive;
     using P = AmdGpu::PrimitiveType;
@@ -2694,6 +2719,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     if (MakeImage(image, place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ScreenWidth, ScreenHeight, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
         Show(image, ScreenWidth, ScreenHeight, surface, width, height, bgra);
         Look(image, ScreenWidth, ScreenHeight, [&](const uint8_t* bytes, uint32_t size) { memcpy(photo, bytes, size); });
+        const float changed = made.changed ? *made.changed : -1.f; // it is in the ring, where the next ones to be looked at are going to be
         constexpr size_t All = ScreenWidth * ScreenHeight;
         memset(photo + All, 0, 2 * All * 4);
         if (made.image) {
@@ -2714,7 +2740,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
                 for (const uint8_t c : all_of_it) covered += c;
             });
             tell("quadro gerado antes deste: a interface cobre %.2f%% dele; %u cópias da cena, com %u desenhos; mudança %.3f%s", double(covered) / 2.55 / (double(wide) * high), signs.copies, signs.draws,
-                 made.changed ? double(*made.changed) : -1., made.changed && *made.changed > Video::FilterCut ? ": corte, e no lugar dele foi este outra vez" : "");
+                 double(changed), changed > Video::FilterCut ? ": corte, e no lugar dele foi este outra vez" : "");
         }
         slots[slot].dead.push_back(place);
     }

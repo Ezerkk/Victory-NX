@@ -39,3 +39,10 @@ clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_sc
 timeout 60 "$out/scale.exe"
 clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_between.cpp -o "$out/between.exe"
 timeout 60 "$out/between.exe"
+clang++ -std=c++20 -O2 -static -Wall -Wextra -Werror -Ivideo tests/video/test_dds.cpp -o "$out/dds.exe"
+timeout 60 "$out/dds.exe" "$TMP"
+for kind in 8888 bc1 bc3; do # the first point has to be red, and the last one blue
+    colors=$(ffmpeg -v error -i "$out/$kind.dds" -f rawvideo -pix_fmt rgba - | od -An -v -tx1 | tr -d ' \n')
+    [[ ${#colors} == 256 && ${colors:0:8} == ff0000ff && ${colors: -8} == 0000ffff ]] || { echo "textura guardada ($kind): $colors"; exit 1; }
+done
+echo "texturas guardadas: ok"
