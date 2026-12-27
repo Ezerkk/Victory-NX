@@ -13,7 +13,7 @@ void drawing_present(const void *surface, uint32_t width, uint32_t height, bool 
 bool drawing_something(void);       /* a frame with an image came */
 bool drawing_window(void *window);  /* where it is shown, or NULL. Again when the console goes in or out of the dock. False: who draws does not answer */
 /* What who plays chooses, from the next frame on, and from any thread: how many lines the image is made with (720, 1080 or 1440), and the others as options.h has them */
-void drawing_options(int lines, int anisotropy, int filter);
+void drawing_options(int lines, int anisotropy, int filter, bool between);
 void drawing_menu(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride); /* over the image, as video_overlay. It is copied */
 void drawing_report(void);
 uint64_t drawing_frames(void);      /* how many were shown */
@@ -23,7 +23,7 @@ void drawing_touched(uint64_t address, uint64_t size); /* the commands of the gr
 void drawing_sent(bool first);      /* the program sent commands. first: of a frame */
 void drawing_start(void);           /* a second thread, which works ahead of who draws; and its end, for devices_stop */
 void drawing_stop(void);
-void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720; and every draw of it in the file `all`, if not NULL */
+void drawing_photo(uint32_t *to, const char *all); /* asks for an image of 1280x720, and in the same way the one made to come before it, or zeros (video_photo); and every draw of it in the file `all`, if not NULL */
 bool drawing_photo_done(void);      /* it is there */
 enum { DEVICE_STACK = 4 << 20 }; /* the translator of shaders needs it */
 #else

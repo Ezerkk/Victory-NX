@@ -28,12 +28,15 @@ static void fill(Page *page, int x, int y, int width, int height, uint32_t color
     for (int j = y; j < y + height; ++j)
         for (int i = x; i < x + width; ++i) page->pixels[j * PAGE_WIDTH + i] = color;
 }
-static const char *about(const Options *options, int row, bool docked) {
+static const char *about(const Menu *menu, const Options *options, bool docked) {
     const int lines = docked ? options->docked : options->handheld, screen = docked ? 1080 : 720;
-    switch (row) {
+    switch (menu->row) {
     case OPTION_HANDHELD: return options->handheld > 720 ? "Imagem melhor, mas pesa: só com a placa acelerada." : "A tela do console tem 720 linhas.";
     case OPTION_DOCKED: return options->docked > 1080 ? "Imagem melhor, mas pesa: só com a placa acelerada." : "Usada quando o console está na dock.";
     case OPTION_ANISOTROPY: return "Chão e paredes vistos de lado ficam mais nítidos.";
+    case OPTION_BETWEEN:
+        if (menu->no_pack) return "Falta o arquivo limitlessnx-network.pack na pasta.";
+        return options->between ? "60 por segundo: um calculado entre cada dois do jogo." : "Só os quadros do jogo, que são 30 por segundo.";
     case OPTION_LANGUAGE: return "Vale na próxima vez que você abrir o jogo.";
     default:
         if (options->filter == FILTER_BILINEAR) return "Bilinear: a imagem só é ajustada à tela.";
@@ -43,7 +46,7 @@ static const char *about(const Options *options, int row, bool docked) {
     }
 }
 void menu_draw(const Menu *menu, const Options *options, bool docked, Page *page) {
-    static const char *const names[OPTION_COUNT] = {"Resolução no portátil", "Resolução na TV", "Filtro anisotrópico", "Filtro da imagem", "Idioma do jogo"};
+    static const char *const names[OPTION_COUNT] = {"Resolução no portátil", "Resolução na TV", "Filtro anisotrópico", "Filtro da imagem", "Quadros gerados", "Idioma do jogo"};
     static const char *const filters[FILTERS] = {"Bilinear", "Nitidez", "SGSR", "FSR 1"};
     const uint32_t back = RGB(16, 18, 30), line = RGB(255, 150, 60), light = RGB(240, 240, 250), dim = RGB(150, 155, 175);
     fill(page, 0, 0, MENU_WIDTH, MENU_HEIGHT, line);
@@ -54,6 +57,7 @@ void menu_draw(const Menu *menu, const Options *options, bool docked, Page *page
         const bool here = i == menu->row;
         char value[32];
         if (i == OPTION_FILTER) snprintf(value, sizeof value, "%s", filters[options->filter]);
+        else if (i == OPTION_BETWEEN) snprintf(value, sizeof value, "%s", options->between ? "Sim" : "Não");
         else if (i == OPTION_LANGUAGE) snprintf(value, sizeof value, "%s", language(options->language));
         else if (i == OPTION_ANISOTROPY && options->anisotropy == 1) snprintf(value, sizeof value, "Do jogo");
         else snprintf(value, sizeof value, i == OPTION_ANISOTROPY ? "%dx" : "%dp", i == OPTION_ANISOTROPY ? options->anisotropy : i == OPTION_DOCKED ? options->docked : options->handheld);
@@ -63,6 +67,6 @@ void menu_draw(const Menu *menu, const Options *options, bool docked, Page *page
         if (here) page_text(page, 35, row, line, "<"), page_text(page, 53, row, line, ">");
         page_text(page, 38, row, here ? light : dim, value);
     }
-    page_text(page, 2, 13, light, about(options, menu->row, docked));
-    page_text(page, 2, 15, dim, "Direcionais: escolher e mudar    B: salvar e fechar");
+    page_text(page, 2, 3 + 2 * OPTION_COUNT, light, about(menu, options, docked));
+    page_text(page, 2, 5 + 2 * OPTION_COUNT, dim, "Direcionais: escolher e mudar    B: salvar e fechar");
 }

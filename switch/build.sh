@@ -57,7 +57,7 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
-    out/frames/libframes.a out/shaders/switch/libshaders.a out/uam/switch/libuam.a "${switch_films_libraries[@]}" -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
+    out/shaders/switch/libshaders.a out/frames/libframes.a out/uam/switch/libuam.a "${switch_films_libraries[@]}" -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
 "$DKP/tools/bin/nacptool" --create "Victory-Nx" "Ezerkk" "$version" "$out/victory-nx.nacp"
 "$DKP/tools/bin/elf2nro" "$out/victory-nx.elf" "$out/victory-nx.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" \
     --nacp="$out/victory-nx.nacp" --romfsdir="$out/romfs"

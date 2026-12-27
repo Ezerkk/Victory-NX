@@ -13,6 +13,7 @@ source boot/sources.sh
 bash recomp/compile.sh "$folder" "$name"
 bash shaders/build.sh switch
 bash shaders/uam/build.sh switch
+bash video/frames/build.sh
 out=$folder/switch
 mkdir -p "$out/romfs"
 TMP=$(cygpath -m "$PWD/$out" 2>/dev/null || echo "$PWD/$out"); export TMP TEMP=$TMP TMPDIR=$TMP
@@ -44,7 +45,7 @@ if [[ -f $folder/perfil.txt ]]; then
 fi
 # libdeko3d does not check how the API is used, thousands of times in a frame: switch/build.sh has the one that does.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -Wl,--gc-sections "${near[@]}" "${arch[@]}" "@$out/objects.txt" \
-    out/shaders/switch/libshaders.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" "${switch_films_libraries[@]}" -ldeko3d -lnx -lstdc++ -lm -o "$out/$name.elf"
+    out/shaders/switch/libshaders.a out/frames/libframes.a out/uam/switch/libuam.a -L"$DEVKITPRO/libnx/lib" "${switch_films_libraries[@]}" -ldeko3d -lnx -lstdc++ -lm -o "$out/$name.elf"
 start=$("$DKP/devkitA64/bin/aarch64-none-elf-nm" "$out/$name.elf" | awk '$3 == "_start" { print $1 }')
 [[ $start =~ ^0+$ ]] || { echo "o programa não começa no primeiro byte: $start"; exit 1; }
 cp "$folder/image.bin" "$out/romfs/image.bin"

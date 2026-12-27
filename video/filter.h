@@ -188,5 +188,19 @@ void main() {
 #undef FILTER_EASU
 #undef FILTER_CONTRAST
 #undef FILTER_LUMA
+/* For the frames made between two (between.h): where the image is no longer as its copy, 0 for the same and 1 for what anyone sees. Four places
+ * for each pixel */
+inline const std::string FilterSigns = FILTER_START R"(
+layout(binding = 1) uniform sampler2D before;
+void main() {
+    float most = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 at = (floor(gl_FragCoord.xy) + vec2(0.25 + 0.5 * float(i & 1), 0.25 + 0.5 * float(i >> 1))) * sizes.step_ * sizes.texel;
+        vec3 d = abs(textureLod(image, at, 0.0).rgb - textureLod(before, at, 0.0).rgb);
+        most = max(most, max(d.r, max(d.g, d.b)));
+    }
+    color = vec4(clamp(most * 42.5 - 0.33, 0.0, 1.0));
+}
+)";
 #undef FILTER_START
 } // namespace Video

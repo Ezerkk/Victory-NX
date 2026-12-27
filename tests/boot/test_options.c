@@ -20,7 +20,7 @@ int main(int count, char **arguments) {
     CHECK(reads("outra=1\nanisotropico=4\n", false, 720, 1080, 4, FILTER_BILINEAR));
     remove(arguments[1]);
     CHECK(options_load(arguments[1]).docked == 1080); /* made here */
-    Options wanted = {1440, 720, 8, FILTER_FSR, LANGUAGE_BRAZIL};
+    Options wanted = {1440, 720, 8, FILTER_FSR, LANGUAGE_BRAZIL, 1};
     CHECK(options_save(&wanted, arguments[1]));
     const Options back = options_load(arguments[1]);
     CHECK(!memcmp(&back, &wanted, sizeof back));
@@ -32,6 +32,7 @@ int main(int count, char **arguments) {
     CHECK(options_read(&spoken, "idioma=portugues\n") && spoken.language == 17);
     CHECK(!options_read(&spoken, "idioma=klingon\n") && spoken.language == 17);
     CHECK(!options_read(&spoken, "idioma=alemao\n") && spoken.language == 17); /* the menu had it */
+    CHECK(!spoken.between && options_read(&spoken, "quadros_gerados = sim\n") && spoken.between && !options_read(&spoken, "quadros_gerados=talvez\n") && spoken.between && options_read(&spoken, "quadros_gerados=nao") && !spoken.between);
     CHECK(options_read(&spoken, "idioma = console\n") && spoken.language == LANGUAGE_CONSOLE);
     CHECK(options_language(17) == 17 && options_language(1) == 1 && options_language(9) == 17 && options_language(5) == 20 && options_language(14) == 20 && options_language(13) == 2 && options_language(3) == 1 && options_language(-1) == 1 && options_language(18) == 1);
 
@@ -41,7 +42,7 @@ int main(int count, char **arguments) {
     const Options start = o;
     CHECK(!menu_press(&menu, &o, MENU_RIGHT) && !memcmp(&o, &start, sizeof o));
     menu.open = true;
-    static const int steps[OPTION_COUNT] = {3, 3, 5, FILTERS, 5};
+    static const int steps[OPTION_COUNT] = {3, 3, 5, FILTERS, 2, 5};
     for (int row = 0; row < OPTION_COUNT; ++row) {
         CHECK(menu.row == row);
         for (int i = 0; i < steps[row]; ++i) {
@@ -60,7 +61,8 @@ int main(int count, char **arguments) {
     Page page = {pixels, font};
     for (int i = 0; i < 2 * OPTION_COUNT * 3 * 2; ++i) { /* every text stays inside, and all of it is opaque */
         menu.row = i % OPTION_COUNT;
-        o = (Options){i & 1 ? 720 : 1440, i & 8 ? 720 : 1440, 16, i / OPTION_COUNT % FILTERS, (const int[]){LANGUAGE_CONSOLE, LANGUAGE_ENGLISH, LANGUAGE_FRENCH, LANGUAGE_BRAZIL, LANGUAGE_SPANISH}[i % 7 % 5]};
+        o = (Options){i & 1 ? 720 : 1440, i & 8 ? 720 : 1440, 16, i / OPTION_COUNT % FILTERS, (const int[]){LANGUAGE_CONSOLE, LANGUAGE_ENGLISH, LANGUAGE_FRENCH, LANGUAGE_BRAZIL, LANGUAGE_SPANISH}[i % 7 % 5], i & 1};
+        menu.no_pack = i & 2;
         page_clear(&page);
         menu_draw(&menu, &o, i % 3, &page);
         for (int y = 0; y < PAGE_HEIGHT; ++y)

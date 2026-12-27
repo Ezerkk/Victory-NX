@@ -7,6 +7,8 @@
 #include "speed.h"
 #include "video.h"
 #include "shaders.h"
+#include "../../external/limitlessnx/include/limitless/fg.h"
+#include <malloc.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -21,10 +23,11 @@ static bool something;
 static _Atomic uint64_t frames;
 /* What was asked by who has the menu, which does not wait for who draws */
 static pthread_mutex_t asked_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { int halves, anisotropy, filter; bool options, menu; uint32_t *pixels, width, height; } asked = {.halves = 2, .anisotropy = 1, .filter = VIDEO_BILINEAR, .options = true};
-void drawing_options(int lines, int anisotropy, int filter) {
+static struct { int halves, anisotropy, filter; bool between, options, menu; uint32_t *pixels, width, height; } asked = {.halves = 2, .anisotropy = 1, .filter = VIDEO_BILINEAR, .options = true};
+void drawing_options(int lines, int anisotropy, int filter, bool between) {
     pthread_mutex_lock(&asked_lock);
     asked.halves = lines / 360, asked.anisotropy = anisotropy, asked.filter = (const int[FILTERS]){[FILTER_SHARP] = VIDEO_SHARP, [FILTER_SGSR] = VIDEO_SGSR, [FILTER_FSR] = VIDEO_FSR}[filter];
+    asked.between = between;
     asked.options = true;
     pthread_mutex_unlock(&asked_lock);
 }
@@ -37,12 +40,37 @@ void drawing_menu(const uint32_t *pixels, uint32_t width, uint32_t height, uint3
     asked.menu = true;
     pthread_mutex_unlock(&asked_lock);
 }
+/* The frames between two of the program need what each person makes of their own copy of Lossless Scaling (video/frames/build.sh) */
+static void use_between(bool on) {
+    static void *pack; /* once it is there it stays */
+    static size_t size;
+    if (on && !pack) {
+        FILE *file = fopen("sdmc:/switch/victory-nx/limitlessnx-network.pack", "rb");
+        if (!file) puts("quadros gerados: falta o limitlessnx-network.pack na pasta do programa");
+        else {
+            fseek(file, 0, SEEK_END);
+            size = (size_t)ftell(file);
+            rewind(file);
+            pack = memalign(256, (size + 255) & ~(size_t)255);
+            const bool whole = pack && fread(pack, 1, size, file) == size;
+            fclose(file);
+            const LimitlessFgPackStatus status = whole ? limitless_fg_check_pack(pack, size) : LimitlessFgPack_Missing;
+            if (status != LimitlessFgPack_Ok) {
+                printf("quadros gerados: o limitlessnx-network.pack não serve: %s\n", limitless_fg_pack_status_text(status));
+                free(pack);
+                pack = NULL;
+            }
+        }
+    }
+    video_between(on && pack ? VIDEO_BETWEEN_PACED : VIDEO_BETWEEN_NONE, pack, size);
+}
 static void take_asked(void) { /* with the lock of who draws, between two frames */
     pthread_mutex_lock(&asked_lock);
     if (asked.options) {
         video_scale(asked.halves, 0);
         video_anisotropy(asked.anisotropy);
         video_filter(asked.filter);
+        use_between(asked.between);
     }
     if (asked.menu) {
         video_overlay(asked.pixels, asked.width, asked.height, asked.width);
@@ -185,7 +213,7 @@ void drawing_report(void) {
            s.bad_textures, s.reloaded, s.evicted, s.bad_inputs, s.refused, (unsigned long long)s.feedback, (unsigned long long)s.returned, (unsigned long long)s.cuts, (unsigned long long)s.full_rings,
            s.replaced, s.faults, (unsigned long long)(s.image_bytes >> 20));
     static const char *const parts[VIDEO_PARTS] = {"fora daqui", "preparo", "shaders", "índices", "buffers", "texturas", "pontos", "contas", "envio", "espera pela tela", "espera pela placa"};
-    static const char *const kinds[VIDEO_WORKS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela"};
+    static const char *const kinds[VIDEO_WORKS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias e tela", "quadros gerados"};
     if (s.shaders != before.shaders) {
         static const char *const makings[VIDEO_MAKINGS] = {"tradução", "cartão", "compilação"};
         printf("desenho: +%u shaders, %u com a tradução do cartão;", s.shaders - before.shaders, s.recalled - before.recalled);
@@ -215,6 +243,8 @@ void drawing_report(void) {
     }
     if (frames) printf("desenho: conferência do que mudou, por quadro: %.0f adiantadas pela outra thread, %.0f na hora; %llu quadros em que ela ainda não tinha acabado\n",
                        (double)(s.looked_ahead - before.looked_ahead) / (double)frames, (double)(s.looked_here - before.looked_here) / (double)frames, (unsigned long long)(s.looked_late - before.looked_late));
+    if (s.between_copies != before.between_copies || s.between_made != before.between_made)
+        printf("desenho: %llu quadros gerados (+%llu, para +%llu do jogo); %llu cópias da cena antes da interface (+%llu)\n", SINCE(between_made), (unsigned long long)frames, SINCE(between_copies));
     const uint64_t measured = s.card_frames - before.card_frames;
     if (measured) {
         double total = 0;

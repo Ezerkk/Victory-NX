@@ -123,13 +123,15 @@ Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz c
 
 ### Gerador de quadros (em teste)
 
-O [limitlessNX](external/limitlessnx) faz um quadro entre dois outros, com a rede do Lossless Scaling. Por enquanto só o programa de teste o usa. Nada do Lossless Scaling está aqui: cada pessoa prepara o arquivo no próprio PC, com a `Lossless.dll` (3.2.2 ou 3.3) da própria cópia, e não deve passar adiante nem a DLL nem o resultado:
+O [limitlessNX](external/limitlessnx) faz um quadro entre dois outros, com a rede do Lossless Scaling. No jogo ele é a opção "Quadros gerados" do menu, que começa desligada: o jogo continua a 30 por segundo e a tela mostra 60. Nada do Lossless Scaling está aqui: cada pessoa prepara o arquivo no próprio PC, com a `Lossless.dll` (3.2.2 ou 3.3) da própria cópia, e não deve passar adiante nem a DLL nem o resultado:
 
 ```sh
 bash video/frames/build.sh --pack "PASTA_DO_LOSSLESS_SCALING/Lossless.dll"
 ```
 
 O `out/frames/limitlessnx-network.pack` vai para a pasta `switch/victory-nx` do cartão. Com ele lá, o programa de teste move uma imagem feita para isso, compara o quadro gerado com o verdadeiro, mede o tempo na placa e guarda as imagens na pasta `quadros`. Este projeto não tem ligação com o Lossless Scaling.
+
+Barras de vida e textos ficam parados enquanto o cenário atrás deles se move, e um quadro gerado os entortaria. Por isso a cena é copiada antes de a interface ser desenhada por cima, e o que mudou depois disso vai para o gerador como máscara. Só há quadro gerado em cenas com profundidade (não em filmes e menus) e com o jogo entre uns 20 e 40 quadros por segundo; depois de uma parada, ele recomeça ([video/between.h](video/between.h)). Cada imagem do jogo aparece uns 17 ms mais tarde. O `jogo.txt` diz quantos foram gerados e quanto tempo levaram na placa, e cada foto ganha uma `-gerado`, com o quadro que veio antes dela.
 
 ### Rodar um programa traduzido
 
@@ -151,6 +153,7 @@ Segurar − e apertar o analógico direito abre um menu por cima do jogo ([boot/
 - **Resolução no portátil e na TV**, uma para cada: 720 e 1080 no começo, ou 1440. Ela muda sozinha ao pôr na dock e ao tirar. O programa continua achando que a tela dele tem 1280x720, então textos e menus ficam no lugar: só as imagens por trás das superfícies da tela é que são maiores ([video/scale.h](video/scale.h)). O resultado vai para a tela com 1280x720 no console e 1920x1080 na TV. A placa de vídeo trabalha muito mais (1440 tem 4 vezes os pontos de 720).
 - **Filtro anisotrópico**: o que o jogo pede, ou de 2x a 16x nas texturas que têm versões menores.
 - **Filtro da imagem** ([video/filter.h](video/filter.h)): bilinear, nitidez (o bilinear com os detalhes realçados), SGSR 1 da Qualcomm ou FSR 1 da AMD. Os dois últimos aumentam a imagem menor que a tela com contornos mais nítidos. Na de mesmo tamanho os três só realçam os detalhes, e na maior que a tela não fazem nada. O tempo de cada um na placa do console sai no `resultado.txt` do programa de teste.
+- **Quadros gerados**: não, no começo, ou sim: um quadro calculado entre cada dois do jogo (veja "Gerador de quadros"). Sem o arquivo no cartão, o menu avisa.
 - **Idioma do jogo**: o do console, português do Brasil, inglês, espanhol da América Latina ou francês, que são os que o jogo tem (qualquer outro vira inglês). Ele pergunta o idioma ao sistema quando abre, então vale na próxima abertura.
 
 Se a placa de vídeo parar (um endereço que não existe, por exemplo), o console fecharia o programa. Aqui a fila de desenho é criada de novo e o programa segue, com uns quadros perdidos, mas o sistema fecha o programa uns segundos depois (e não aceita esperar mais de 3 s); o `jogo.txt` diz o motivo, o endereço e os shaders que estavam sendo feitos ([video/fault.h](video/fault.h)). Nos três quadros seguintes cada desenho vai sozinho: se um deles parar a placa outra vez, é ele, e não é mais feito. Os shaders também não leem nem gravam além do fim de um bloco de dados, que era uma das causas possíveis ([shaders/bounds.h](shaders/bounds.h)).

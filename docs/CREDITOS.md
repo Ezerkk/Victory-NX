@@ -63,6 +63,7 @@ Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
 | [mesa-switch](https://github.com/danfromtico/mesa-switch) | danfromtico, Mesa Switch port contributors e autores do Mesa | MIT na parte do Horizon; outras licenças por componente | `4a04094` | Driver Vulkan NVK no Switch |
 | [J-Stars-Victory-VS-PC](https://github.com/krixsan/J-Stars-Victory-VS-PC) | krixsan | MIT (o repositório não traz código-fonte) | `690f8b9` | Só referência de comportamento |
 | [Ounce2NX](https://github.com/traumzip/Ounce2NX) | traumzip e contribuidores | MIT; componentes de terceiros têm licenças próprias | ramo `main`, 24/12/2026 | Defeitos do deko3d e do UAM; otimizações do compilador de shaders; gerador de quadros |
+| [tlou-nx](https://github.com/LoLrD/tlou-nx) | LoLrD | GPL-3.0-or-later | ramo principal, 27/12/2026 | Só ideias, nenhum código: a interface como a diferença entre a cena antes dela e a imagem pronta, e quando não gerar quadros |
 
 Linhagem: o ps4_core começou como cópia do gow3_pc, hoje SpartanPort, que deriva do port de Windows do bloodborne_pc feito por [Supermedo](https://github.com/Supermedo/bloodborne_pc), que por sua vez deriva do bbport de deadinside28. A camada de GPU de todos vem do shadPS4.
 

@@ -124,6 +124,22 @@ static void *play(void *unused) {
 
 /* ---- Photos of what the program draws, for who cannot see the screen. They are only for the owner of the program. */
 enum { WIDE = 1280, HIGH = 720, HEADER = 54 };
+static bool save_photo(const char *name, const uint32_t *pixels) {
+    static uint8_t file_bytes[HEADER + WIDE * HIGH * 3]; /* a BMP: 24 bits, the last row first */
+    const uint32_t numbers[] = {sizeof file_bytes, 0, HEADER, 40, WIDE, HIGH, 1 | 24 << 16, 0, WIDE * HIGH * 3};
+    memcpy(file_bytes, "BM", 2);
+    memcpy(file_bytes + 2, numbers, sizeof numbers);
+    for (int y = 0; y < HIGH; ++y)
+        for (int x = 0; x < WIDE; ++x) {
+            const uint32_t c = pixels[(HIGH - 1 - y) * WIDE + x];
+            uint8_t *to = file_bytes + HEADER + (y * WIDE + x) * 3;
+            to[0] = (uint8_t)(c >> 16), to[1] = (uint8_t)(c >> 8), to[2] = (uint8_t)c;
+        }
+    FILE *file = fopen(name, "wb");
+    const bool good = file && fwrite(file_bytes, 1, sizeof file_bytes, file) == sizeof file_bytes;
+    if (file) fclose(file);
+    return good;
+}
 static const unsigned photo_times[] = {3, 10, 20, 40, 60, 90, 120, 150, 200, 250, 300, 360, 420}; /* seconds after the first image */
 static void photos(u64 now, bool pressed) { /* at those times, and when who plays asks */
     static uint32_t *pixels;
@@ -134,7 +150,7 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
     wanted |= pressed;
     if (!drawing_something() || taken_count == MOST) return;
     if (!first) first = now;
-    if (!pixels && !(pixels = malloc(WIDE * HIGH * 4))) return;
+    if (!pixels && !(pixels = malloc(2 * WIDE * HIGH * 4))) return;
     if (!asked) {
         static bool kept;
         if (!kept) { /* the ones of the last time stay in another folder, as its log does */
@@ -155,22 +171,15 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
     }
     if (!drawing_photo_done()) return;
     asked = false;
-    static uint8_t file_bytes[HEADER + WIDE * HIGH * 3]; /* a BMP: 24 bits, the last row first */
-    const uint32_t numbers[] = {sizeof file_bytes, 0, HEADER, 40, WIDE, HIGH, 1 | 24 << 16, 0, WIDE * HIGH * 3};
-    memcpy(file_bytes, "BM", 2);
-    memcpy(file_bytes + 2, numbers, sizeof numbers);
-    for (int y = 0; y < HIGH; ++y)
-        for (int x = 0; x < WIDE; ++x) {
-            const uint32_t c = pixels[(HIGH - 1 - y) * WIDE + x];
-            uint8_t *to = file_bytes + HEADER + (y * WIDE + x) * 3;
-            to[0] = (uint8_t)(c >> 16), to[1] = (uint8_t)(c >> 8), to[2] = (uint8_t)c;
-        }
     char name[80];
     mkdir(FOLDER "/fotos", 0777);
     snprintf(name, sizeof name, FOLDER "/fotos/foto%u.bmp", ++taken_count);
-    FILE *file = fopen(name, "wb");
-    const bool good = file && fwrite(file_bytes, 1, sizeof file_bytes, file) == sizeof file_bytes;
-    if (file) fclose(file);
+    const bool good = save_photo(name, pixels);
+    if (pixels[WIDE * HIGH]) { /* made between this one and the one before: it is opaque */
+        char between[80];
+        snprintf(between, sizeof between, FOLDER "/fotos/foto%u-gerado.bmp", taken_count);
+        save_photo(between, pixels + WIDE * HIGH);
+    }
     printf("foto %u, aos %u s da primeira imagem: %s\n", taken_count, (unsigned)((now - first) / 1000000000), good ? name : "não consegui salvar");
 }
 
@@ -186,8 +195,8 @@ static Menu menu;
 static bool docked;
 static void use_options(void) {
     const int lines = docked ? options.docked : options.handheld;
-    printf("opções: agora %d linhas (%s), anisotrópico %d, filtro %d\n", lines, docked ? "na TV" : "no portátil", options.anisotropy, options.filter);
-    drawing_options(lines, options.anisotropy, options.filter);
+    printf("opções: agora %d linhas (%s), anisotrópico %d, filtro %d, quadros gerados %d\n", lines, docked ? "na TV" : "no portátil", options.anisotropy, options.filter, options.between);
+    drawing_options(lines, options.anisotropy, options.filter, options.between);
 }
 /* The program asks the PS4 for its language as it starts (runtime_services.c of PS4 Core), so this comes before it */
 static void use_language(void) {
@@ -227,6 +236,7 @@ static void use_menu(u64 down, u64 held, bool image, const uint16_t *font) {
     if (!menu.open) {
         if (!asked || !image) return;
         menu.open = true;
+        menu.no_pack = access(FOLDER "/limitlessnx-network.pack", R_OK);
         host_pad_hold(true);
         show_menu(font);
         return;

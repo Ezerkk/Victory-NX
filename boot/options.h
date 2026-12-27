@@ -11,10 +11,11 @@ typedef struct {
     int anisotropy;       /* 1, as the game asks, or 2, 4, 8 or 16 for every texture that has smaller versions */
     int filter;           /* from the image to the screen */
     int language;         /* the number that the PS4 gives it, which the program asks for when it starts; or LANGUAGE_CONSOLE */
+    int between;          /* 1: a frame made between each two of the game (video_between) */
 } Options;
-#define OPTIONS_START ((Options){720, 1080, 1, FILTER_BILINEAR, LANGUAGE_CONSOLE})
+#define OPTIONS_START ((Options){720, 1080, 1, FILTER_BILINEAR, LANGUAGE_CONSOLE, 0})
 /* The next one of what each may be, or the one before it, all around */
-typedef enum { OPTION_HANDHELD, OPTION_DOCKED, OPTION_ANISOTROPY, OPTION_FILTER, OPTION_LANGUAGE, OPTION_COUNT } Option;
+typedef enum { OPTION_HANDHELD, OPTION_DOCKED, OPTION_ANISOTROPY, OPTION_FILTER, OPTION_BETWEEN, OPTION_LANGUAGE, OPTION_COUNT } Option;
 void options_step(Options *options, Option which, int by);
 /* For the game, the language that the Switch has, which is a number of its SetLanguage: the nearest of the ones above */
 int options_language(int of_switch);

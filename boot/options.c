@@ -14,6 +14,8 @@ static const char layout[] =
     "anisotropico=%s\n"
     "# Da imagem para a tela: bilinear, nitidez, sgsr ou fsr.\n"
     "filtro=%s\n"
+    "# Um quadro calculado entre cada dois do jogo: nao ou sim. Precisa do limitlessnx-network.pack nesta pasta.\n"
+    "quadros_gerados=%s\n"
     "# Idioma dos textos: console (o do Switch), portugues, ingles, espanhol ou frances.\n"
     "idioma=%s\n";
 typedef struct { const char *text; int value; } Value;
@@ -22,6 +24,7 @@ static const struct { const char *name; size_t at; int count; Value values[5]; }
     [OPTION_DOCKED] = {"resolucao_tv", offsetof(Options, docked), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_ANISOTROPY] = {"anisotropico", offsetof(Options, anisotropy), 5, {{"1", 1}, {"2", 2}, {"4", 4}, {"8", 8}, {"16", 16}}},
     [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"nitidez", FILTER_SHARP}, {"sgsr", FILTER_SGSR}, {"fsr", FILTER_FSR}}},
+    [OPTION_BETWEEN] = {"quadros_gerados", offsetof(Options, between), 2, {{"nao", 0}, {"sim", 1}}},
     [OPTION_LANGUAGE] = {"idioma", offsetof(Options, language), 5, {{"console", LANGUAGE_CONSOLE}, {"portugues", LANGUAGE_BRAZIL}, {"ingles", LANGUAGE_ENGLISH}, {"espanhol", LANGUAGE_SPANISH},
                                                                     {"frances", LANGUAGE_FRENCH}}}};
 int options_language(int of_switch) {
@@ -81,7 +84,7 @@ bool options_read(Options *options, const char *text) {
 bool options_write(const Options *options, char *text, size_t size) {
     const char *values[OPTION_COUNT];
     for (int i = 0; i < OPTION_COUNT; ++i) values[i] = known[i].values[place(options, i)].text;
-    const int length = snprintf(text, size, layout, values[OPTION_HANDHELD], values[OPTION_DOCKED], values[OPTION_ANISOTROPY], values[OPTION_FILTER], values[OPTION_LANGUAGE]);
+    const int length = snprintf(text, size, layout, values[OPTION_HANDHELD], values[OPTION_DOCKED], values[OPTION_ANISOTROPY], values[OPTION_FILTER], values[OPTION_BETWEEN], values[OPTION_LANGUAGE]);
     return length > 0 && (size_t)length < size;
 }
 bool options_save(const Options *options, const char *path) {
@@ -102,7 +105,8 @@ Options options_load(const char *path) {
         fclose(file);
         if (!options_read(&options, text)) printf("opções: há uma linha que não entendi em %s\n", path);
     }
-    printf("opções: resolução %d no portátil e %d na TV, anisotrópico %d, filtro %s, idioma %s\n", options.handheld, options.docked, options.anisotropy, known[OPTION_FILTER].values[place(&options, OPTION_FILTER)].text,
+    printf("opções: resolução %d no portátil e %d na TV, anisotrópico %d, filtro %s, quadros gerados %s, idioma %s\n", options.handheld, options.docked, options.anisotropy, known[OPTION_FILTER].values[place(&options, OPTION_FILTER)].text,
+           known[OPTION_BETWEEN].values[place(&options, OPTION_BETWEEN)].text,
            known[OPTION_LANGUAGE].values[place(&options, OPTION_LANGUAGE)].text);
     return options;
 }

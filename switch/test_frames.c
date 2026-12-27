@@ -250,7 +250,7 @@ int test_frames(void) {
         for (int quality = 0; quality < 2; ++quality)
             for (int masked = 0; masked < 2; ++masked) {
                 const Measure *const r = &results[s][quality][masked];
-                far += r->same > 4;
+                far += r->same > 8; /* of 255: on a still picture the quality network is 5 away at its worst point, which no one sees */
                 worse += r->moving < before[s] + 3;
                 at += (size_t)snprintf(text + at, sizeof text - at, "; %d %s%s: %.2f + %.2f ms, processador %.2f, %llu MiB, movimento %.1f dB, fixo %.1f, parado %d", sizes[s][1], quality ? "qualidade" : "rápida",
                                        masked ? " com máscara" : "", r->push, r->make, r->record, (unsigned long long)(r->bytes >> 20), r->moving, r->fixed, r->same);

@@ -25,8 +25,10 @@
 #include <vector>
 #include <deko3d.h>
 #include <magic_enum/magic_enum.hpp>
+#include "../external/limitlessnx/include/limitless/fg.h"
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "between.h"
 #include "changes.h"
 #include "commands.h"
 #include "constants.h"
@@ -69,9 +71,10 @@ DkSwapchain swapchain;
 DkMemBlock swap_memory, code_memory, table_memory, constant_memory;
 /* With two, one on the screen and one in line, who draws could only go on after the video card ended the frame before and the
  * screen changed */
-constexpr uint32_t ScreenImages = 3;
+constexpr uint32_t ScreenImages = 3, MoreScreenImages = 5; // the second one with frames made between: they come two at a time
+void* screen_window;
 uint32_t swap_width = ScreenWidth, swap_height = ScreenHeight; // of its images
-DkImage swap_images[ScreenImages];
+DkImage swap_images[MoreScreenImages];
 uint32_t code_used;
 VideoStats stats;
 
@@ -379,6 +382,10 @@ void Old() { // something may have been written there
 }
 
 void GiveBack(const Slot::Back& back);
+void BindTables() { // of the descriptors
+    dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory), Descriptors);
+    dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
+}
 void Fresh() { // the commands of this frame, from nothing
     Slot& s = slots[slot];
     ring_used = 0;
@@ -388,8 +395,7 @@ void Fresh() { // the commands of this frame, from nothing
     dkCmdBufAddMemory(cmd, s.commands, 0, CommandBytes);
     Afresh();
     asked = 0;
-    dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory), Descriptors);
-    dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(table_memory) + Descriptors * sizeof(DkImageDescriptor), Samplers);
+    BindTables();
     segment = VIDEO_COPY;
     bound_now = 0;
     tiles = 0;
@@ -1251,7 +1257,7 @@ std::string Whose(uint64_t address) {
     return text;
 }
 void Recover(bool one) {
-    static const char* const kinds[VIDEO_KINDS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias", "nada", "tela"};
+    static const char* const kinds[VIDEO_KINDS] = {"sombras", "cenário", "efeitos e interface", "efeitos menores", "contas", "cópias", "quadros gerados", "nada", "tela"};
     ++stats.faults;
     uint32_t words[32] = {};
     uint64_t address;
@@ -2045,6 +2051,73 @@ bool Clears(const Regs& regs, uint32_t count, Target* const* color, Target* dept
     return mode != Mode::EliminateFastClear && mode != Mode::FmaskDecompress && !only;
 }
 
+struct Halfway { DkImage image; Place place; uint32_t width = 0, height = 0; } edges, larger; // what Edges and Easu make, for who comes after
+bool Make(Halfway& b, DkImageFormat format, uint32_t width, uint32_t height) {
+    if (b.width == width && b.height == height) return true;
+    if (b.place.chunk) slots[slot].dead.push_back(b.place);
+    b = {};
+    if (!MakeImage(b.image, b.place, DkImageType_2D, format, width, height, 1, 1, SurfaceFlags)) return false;
+    b.width = width, b.height = height;
+    return true;
+}
+
+/* ---- Frames made between two (between.h). The ones that are shown are one frame late, as each made one comes before the second of its pair ---- */
+int between_asked; // by video_between
+const void* network;
+size_t network_size;
+LimitlessFg* maker;
+bool maker_bad;
+Video::Signs signs;
+Video::Pace pace;
+Halfway unsigned_scene; // the scene before what goes over it
+uint64_t presented_at;
+struct { const DkImage *image, *mask; } made; // in this frame, for the photo
+void CopyScene(const Target& t) { // before a draw: what is bound stays
+    if (!Make(unsigned_scene, DkImageFormat_RGBA8_Unorm, t.Wide(), t.High())) return;
+    DkImageView from, to;
+    dkImageViewDefaults(&from, &t.image);
+    dkImageViewDefaults(&to, &unsigned_scene.image);
+    from.format = to.format; // as it is in the memory
+    const DkImageRect all = {0, 0, 0, t.Wide(), t.High(), 1};
+    WaitDraws(t.last);
+    Doing(VIDEO_BETWEEN);
+    dkCmdBufCopyImage(cmd, &from, &all, &to, &all, 0);
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+    ++stats.between_copies;
+}
+void LookForSigns(const Regs& regs, const Target& t, const Target* depth) {
+    const auto& dc = regs.depth_control;
+    const bool tested = depth && dc.depth_enable;
+    if (signs.Before({regs.color_buffers[0].Address(), t.width >= ScreenWidth && t.height >= ScreenHeight && t.shape == FourBytes, regs.primitive_type == AmdGpu::PrimitiveType::RectList,
+                      bool(regs.blend_control[0].enable), tested && dc.depth_func != AmdGpu::CompareFunc::Always, tested && dc.depth_write_enable}))
+        CopyScene(t);
+}
+void NoMaker() {
+    if (maker) {
+        dkQueueWaitIdle(queue);
+        limitless_fg_destroy(maker);
+    }
+    maker = nullptr;
+    made = {};
+    pace = {};
+}
+bool Maker() { // one for the size that the screen has now
+    if (maker && limitless_fg_width(maker) == swap_width && limitless_fg_height(maker) == swap_height) return true;
+    NoMaker();
+    if (maker_bad) return false;
+    LimitlessFgConfig config = {};
+    config.device = device;
+    config.width = swap_width;
+    config.height = swap_height;
+    config.network_pack = network;
+    config.network_pack_size = network_size;
+    config.ui_mask = 1;
+    maker = limitless_fg_create(&config);
+    maker_bad = !maker;
+    if (maker_bad) Say("o gerador de quadros não começou: %s", limitless_fg_pack_status_text(limitless_fg_check_pack(network, network_size)));
+    return maker;
+}
+
 } // namespace
 
 extern "C" void video_window(void* window, uint32_t width, uint32_t height) {
@@ -2054,7 +2127,9 @@ extern "C" void video_window(void* window, uint32_t width, uint32_t height) {
         dkMemBlockDestroy(swap_memory);
         swapchain = nullptr;
     }
+    screen_window = window;
     if (window) {
+        const uint32_t count = between_asked ? MoreScreenImages : ScreenImages;
         DkImageLayoutMaker maker;
         DkImageLayout layout;
         dkImageLayoutMakerDefaults(&maker, device);
@@ -2064,11 +2139,11 @@ extern "C" void video_window(void* window, uint32_t width, uint32_t height) {
         maker.dimensions[1] = swap_height = height;
         dkImageLayoutInitialize(&layout, &maker);
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout), size = (uint32_t(dkImageLayoutGetSize(&layout)) + alignment - 1) & ~(alignment - 1);
-        swap_memory = Block(size * ScreenImages, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
-        DkImage const* all[ScreenImages];
-        for (uint32_t i = 0; i < ScreenImages; ++i) { dkImageInitialize(&swap_images[i], &layout, swap_memory, i * size); all[i] = &swap_images[i]; }
+        swap_memory = Block(size * count, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+        DkImage const* all[MoreScreenImages];
+        for (uint32_t i = 0; i < count; ++i) { dkImageInitialize(&swap_images[i], &layout, swap_memory, i * size); all[i] = &swap_images[i]; }
         DkSwapchainMaker swap_maker;
-        dkSwapchainMakerDefaults(&swap_maker, device, window, all, ScreenImages);
+        dkSwapchainMakerDefaults(&swap_maker, device, window, all, count);
         swapchain = dkSwapchainCreate(&swap_maker);
     }
 }
@@ -2183,6 +2258,7 @@ extern "C" void video_draw(const uint32_t* raw, const VideoDraw* draw) {
     }
     Spent(VIDEO_SETUP);
     if (!Clears(regs, count, color, depth)) return;
+    if (between_asked && color[0]) LookForSigns(regs, *color[0], depth);
 
     DkPrimitive primitive;
     using P = AmdGpu::PrimitiveType;
@@ -2384,15 +2460,6 @@ extern "C" void video_dispatch(const uint32_t* raw) {
 /* ---- From the image to the screen (filter.h) ---- */
 int filter_asked; // by video_filter
 bool filter_bad;  // it did not work: no more of it
-struct Halfway { DkImage image; Place place; uint32_t width = 0, height = 0; } edges, larger; // what Edges and Easu make, for who comes after
-static bool Make(Halfway& b, DkImageFormat format, uint32_t width, uint32_t height) {
-    if (b.width == width && b.height == height) return true;
-    if (b.place.chunk) slots[slot].dead.push_back(b.place);
-    b = {};
-    if (!MakeImage(b.image, b.place, DkImageType_2D, format, width, height, 1, 1, SurfaceFlags)) return false;
-    b.width = width, b.height = height;
-    return true;
-}
 static bool Pass(const std::string& glsl, const Video::FilterSizes& sizes, const DkImageView& from, const Halfway* more, const DkImage& to, uint32_t width, uint32_t height) {
     DkShader vertex, pixel;
     if (!Module(Video::FilterVertex, SHADER_VERTEX, vertex) || !Module(glsl, SHADER_PIXEL, pixel)) return false;
@@ -2480,7 +2547,7 @@ static void Over(const DkImage& image, uint32_t to_width, uint32_t to_height) {
 }
 /* The surface as the screen has it, or a photo: with the size of the image, and opaque, because the PS4 does not look at the alpha of what it shows and the
  * Switch does. Without a surface, black. */
-static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, const Target* surface, uint32_t width, uint32_t height, bool bgra) {
+static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, const Target* surface, uint32_t width, uint32_t height, bool bgra, bool over = true) {
     DkImageView to;
     dkImageViewDefaults(&to, &image);
     if (surface) {
@@ -2498,7 +2565,56 @@ static void Show(const DkImage& image, uint32_t to_width, uint32_t to_height, co
     bound_now = 0;
     dkCmdBufSetScissors(cmd, 0, &all, 1);
     dkCmdBufClearColorFloat(cmd, 0, surface ? DkColorMask_A : DkColorMask_RGBA, 0, 0, 0, 1);
-    Over(image, to_width, to_height);
+    if (over) Over(image, to_width, to_height);
+}
+/* Where the signs are, for who makes the frames: not known, or the image for it */
+static const DkImage* MaskSigns() {
+    const auto found = signs.Known() ? targets.find(signs.surface) : targets.end();
+    if (found == targets.end() || !found->second.place.chunk || !unsigned_scene.place.chunk) return nullptr;
+    const Target& t = found->second;
+    if (t.Wide() != unsigned_scene.width || t.High() != unsigned_scene.height || !(t.shape == FourBytes)) return nullptr;
+    const uint32_t wide = std::min(t.Wide(), Video::Larger(ScreenWidth, t.halves)), high = std::min(t.High(), Video::Larger(ScreenHeight, t.halves));
+    const uint32_t width = limitless_fg_ui_width(maker), height = limitless_fg_ui_height(maker);
+    const Video::FilterSizes sizes = {{float(wide) / float(width), float(high) / float(height)}, {int(wide) - 1, int(high) - 1}, {1.f / float(t.Wide()), 1.f / float(t.High())}};
+    DkImageView now;
+    dkImageViewDefaults(&now, &t.image);
+    now.format = DkImageFormat_RGBA8_Unorm;
+    const DkImage* const mask = limitless_fg_ui_input(maker);
+    return Pass(Video::FilterSigns, sizes, now, &unsigned_scene, *mask, width, height) ? mask : nullptr;
+}
+/* Gives the image of the frame as the screen has it, or nullptr when who shows it has to make it; and, in `made`, the one that comes before */
+static const DkImage* MakeBetween(const Target* surface, uint32_t width, uint32_t height, bool bgra) {
+    const uint64_t now = Now(), length = (now - std::exchange(presented_at, now)) * 625 / 12; // ns
+    made = {};
+    if (!between_asked || !surface || careful || !Maker()) return nullptr;
+    const bool before = pace.last;
+    const auto what = pace.Frame(between_asked == VIDEO_BETWEEN_ALWAYS ? Video::Pace::Usual : length, signs.Scene());
+    if (what == Video::Pace::Rest) {
+        if (before) limitless_fg_reset(maker);
+        return nullptr;
+    }
+    Clock(segment);
+    segment = VIDEO_BETWEEN;
+    const DkImage* const image = limitless_fg_input(maker);
+    Show(*image, swap_width, swap_height, surface, width, height, bgra, false);
+    const DkImage* const mask = MaskSigns();
+    if (limitless_fg_push_ui(maker, cmd, mask) && what == Video::Pace::Make) {
+        made = {limitless_fg_generate(maker, cmd, .5f), mask};
+        stats.between_made += made.image != nullptr;
+    }
+    BindTables(); // it has its own
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+    bound_now = 0;
+    return image;
+}
+static void Put(const DkImage& ready, const DkImage& image) { // both as large as the screen
+    DkImageView from, to;
+    dkImageViewDefaults(&from, &ready);
+    dkImageViewDefaults(&to, &image);
+    const DkImageRect all = {0, 0, 0, swap_width, swap_height, 1};
+    Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufBlitImage(cmd, &from, &all, &to, &all, DkBlitFlag_FilterNearest, 0);
+    Over(image, swap_width, swap_height);
 }
 /* What an image of 4 bytes by pixel has, for `use`, after the video card does all that was asked */
 template <typename F> static bool Look(const DkImage& image, uint32_t width, uint32_t height, F use) {
@@ -2532,6 +2648,23 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     if (MakeImage(image, place, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ScreenWidth, ScreenHeight, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
         Show(image, ScreenWidth, ScreenHeight, surface, width, height, bgra);
         Look(image, ScreenWidth, ScreenHeight, [&](const uint8_t* bytes, uint32_t size) { memcpy(photo, bytes, size); });
+        memset(photo + ScreenWidth * ScreenHeight, 0, ScreenWidth * ScreenHeight * 4);
+        if (made.image) {
+            DkImageView from, to;
+            dkImageViewDefaults(&from, made.image);
+            dkImageViewDefaults(&to, &image);
+            const DkImageRect every = {0, 0, 0, swap_width, swap_height, 1}, all = {0, 0, 0, ScreenWidth, ScreenHeight, 1};
+            Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+            dkCmdBufBlitImage(cmd, &from, &every, &to, &all, DkBlitFlag_FilterLinear, 0);
+            Look(image, ScreenWidth, ScreenHeight, [&](const uint8_t* bytes, uint32_t size) { memcpy(photo + ScreenWidth * ScreenHeight, bytes, size); });
+            uint64_t covered = 0;
+            const uint32_t wide = limitless_fg_ui_width(maker), high = limitless_fg_ui_height(maker);
+            if (made.mask) Look(*made.mask, wide, high, [&](const uint8_t* bytes, uint32_t) {
+                std::vector<uint8_t> all_of_it(bytes, bytes + size_t(wide) * high); // slow memory
+                for (const uint8_t c : all_of_it) covered += c;
+            });
+            tell("quadro gerado antes deste: a interface cobre %.2f%% dele; %u cópias da cena, com %u desenhos", double(covered) / 2.55 / (double(wide) * high), signs.copies, signs.draws);
+        }
         slots[slot].dead.push_back(place);
     }
     tell("foto do quadro %llu: a tela mostra %#llx, %ux%u%s", (unsigned long long)frame, (unsigned long long)address, width, height, surface ? "" : ", onde nada foi desenhado");
@@ -2610,8 +2743,9 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     const bool good = found != targets.end() && found->second.place.chunk && found->second.shape == FourBytes && !IsDepth(found->second.format);
     Tiled(false);
     AskBack();
-    if (swapchain) {
-        /* The video card starts now: after the image of the screen is asked for, it waits until the screen no longer shows it */
+    const DkImage* const image = MakeBetween(good ? &found->second : nullptr, width, height, bgra);
+    /* The video card starts now: after the image of the screen is asked for, it waits until the screen no longer shows it */
+    const auto show = [&](const DkImage* ready, bool last) {
         Clock(segment);
         Send();
         Spent(VIDEO_SUBMIT);
@@ -2620,10 +2754,16 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
         Spent(VIDEO_ACQUIRE);
         Clock(VIDEO_SCREEN);
         segment = VIDEO_COPY;
-        Show(swap_images[at], swap_width, swap_height, good ? &found->second : nullptr, width, height, bgra);
-        End();
+        if (ready) Put(*ready, swap_images[at]);
+        else Show(swap_images[at], swap_width, swap_height, good ? &found->second : nullptr, width, height, bgra);
+        if (last) End();
+        else Clock(segment), Send();
         if (Broken() && stats.faults < MostFaults) Recover(false);
         dkQueuePresentImage(queue, swapchain, at);
+    };
+    if (swapchain) {
+        if (made.image) show(made.image, false);
+        show(image, true);
     } else End();
     ++(good ? stats.presented : stats.missing);
     ++frame;
@@ -2631,6 +2771,7 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
     Begin();
     if (tracing) TakePhoto(address, good ? &found->second : nullptr, width, height, bgra);
     else tracing = photo; // all of the next frame
+    signs.Start();
     Clean();
     return good;
 }
@@ -2700,6 +2841,20 @@ extern "C" double video_filter_time(uint64_t address, uint32_t width, uint32_t h
     Begin();
     return filter_bad ? -1 : double(dkTimestampToNs(clocks[3] - clocks[1])) / 1e6 / Times;
 }
+extern "C" void video_between(int how, const void* pack, size_t size) {
+    if (network != pack) maker_bad = false;
+    network = pack, network_size = size;
+    if (!pack) how = VIDEO_BETWEEN_NONE;
+    if (how == between_asked) return;
+    const bool other = !how != !between_asked;
+    between_asked = how;
+    if (!other) return;
+    NoMaker();
+    if (unsigned_scene.place.chunk) slots[slot].dead.push_back(unsigned_scene.place);
+    unsigned_scene = {};
+    signs.Start();
+    if (swapchain) video_window(screen_window, swap_width, swap_height); // it has more images, or less
+}
 extern "C" void video_anisotropy(int most) { anisotropy_asked = uint32_t(std::clamp(most, 1, 16)); }
 extern "C" void video_overlay(const uint32_t* pixels, uint32_t width, uint32_t height, uint32_t stride) {
     if (overlay.picture.place.chunk) slots[slot].dead.push_back(overlay.picture.place);
@@ -2725,6 +2880,10 @@ extern "C" void video_break(void) {
 extern "C" void video_stop(void) {
     looks.Quiet();
     End();
+    NoMaker();
+    between_asked = 0, network = nullptr, maker_bad = false, presented_at = 0;
+    unsigned_scene = {};
+    signs.Start();
     video_window(nullptr, 0, 0);
     dkQueueWaitIdle(queue);
     dkQueueDestroy(queue);

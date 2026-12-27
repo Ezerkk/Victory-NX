@@ -23,9 +23,9 @@ typedef struct {
 /* Where the time of who draws goes, between one step and the next */
 enum { VIDEO_OUTSIDE, VIDEO_SETUP, VIDEO_PROGRAMS, VIDEO_INDICES, VIDEO_BUFFERS, VIDEO_TEXTURES, VIDEO_INPUTS, VIDEO_DISPATCH, VIDEO_SUBMIT, VIDEO_ACQUIRE, VIDEO_WAIT, VIDEO_PARTS };
 /* And of the video card: what was being done between two of its clocks. Shadow: only depth; scene: color and depth;
- * large and small: only color, by the size of the surface */
+ * large and small: only color, by the size of the surface; between: the frames that video_between makes */
 /* Idle: nothing had been asked yet; screen: waiting for an image of it that is not being shown */
-enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_WORKS, VIDEO_IDLE = VIDEO_WORKS, VIDEO_SCREEN, VIDEO_KINDS };
+enum { VIDEO_SHADOW, VIDEO_SCENE, VIDEO_LARGE, VIDEO_SMALL, VIDEO_COMPUTE, VIDEO_COPY, VIDEO_BETWEEN, VIDEO_WORKS, VIDEO_IDLE = VIDEO_WORKS, VIDEO_SCREEN, VIDEO_KINDS };
 /* The ways to draw: without tiles, and in tiles with these sides */
 enum { VIDEO_WAYS = 4 };
 #define VIDEO_SIDES {0, 64, 128, 256}
@@ -55,6 +55,7 @@ typedef struct {
     uint64_t card[VIDEO_KINDS], card_frames, fragments, vertices, full_barriers, barriers, binds; /* ns of the video card, in the frames it measured */
     uint64_t draws, drawn, dispatches, computed, fed, rewritten, stencil, skipped, clears, feedback, returned, presented, missing, full_rings, cuts, texture_bytes, image_bytes;
     uint64_t trial_time[VIDEO_KINDS][VIDEO_WAYS], trial_frames[VIDEO_KINDS][VIDEO_WAYS]; /* ns of the video card, and frames, in each way */
+    uint64_t between_made, between_copies; /* frames made between two of the program; and copies of the scene before what goes over it */
     uint64_t near_time[2], near_frames[2]; /* of the computations: with SHADER_NEAR in the second */
     int nearer;                         /* which of them was chosen, or -1 while it is not */
     int tiled[VIDEO_KINDS];             /* the side of the tiles that was chosen, 0 for none, or -1 while it is not */
@@ -87,8 +88,8 @@ void video_sent(int first);                          /* the program sent command
 void video_touched(uint64_t address, uint64_t size); /* who runs the commands wrote here */
 void video_look(void);
 void video_look_stop(void);
-/* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say`;
- * every draw of it also goes to the file `all`, if it is not NULL */
+/* The whole next frame is followed, and at its end its image goes to pixels (1280x720, RGBA) and what was found to `say`; after it,
+ * in pixels, the one that video_between made to come before, or zeros if there is none; every draw of it also goes to the file `all`, if it is not NULL */
 void video_photo(uint32_t *pixels, const char *all);
 size_t video_read(uint64_t address, void *to, size_t size); /* a surface of 4 bytes by pixel, for the tests, with the size that the program knows. Its size, or 0 */
 void video_stats(VideoStats *out);
@@ -104,6 +105,11 @@ enum { VIDEO_BILINEAR, VIDEO_SHARP, VIDEO_SGSR, VIDEO_FSR, VIDEO_FILTERS };
 void video_filter(int filter); /* from the image to a screen that has as many pixels, or more */
 double video_filter_time(uint64_t address, uint32_t width, uint32_t height); /* ms of the video card to put this surface in a screen of this size, for the tests */
 void video_anisotropy(int most); /* 1, as at the start: what the program asks; or up to 16 for the textures that have smaller versions */
+/* One more frame between each two of the program, when it draws a scene and has between 20 and 40 in a second (between.h). What it shows
+ * comes half a frame later. pack: what video/frames/build.sh --pack makes, at an address that is a multiple of 256, which has to
+ * stay there until video_stop. ALWAYS: without looking at the time, for the tests. NONE, as at the start */
+enum { VIDEO_BETWEEN_NONE, VIDEO_BETWEEN_PACED, VIDEO_BETWEEN_ALWAYS };
+void video_between(int how, const void *pack, size_t size);
 /* An opaque picture in the middle of the screen, over the image, in pixels of a screen of 1280x720: RGBA, a row each `stride`. NULL: none, as at the start */
 void video_overlay(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride);
 uint64_t video_preparing(void); /* ticks spent until now to have the shaders and the textures of the draws ready. From who draws */
