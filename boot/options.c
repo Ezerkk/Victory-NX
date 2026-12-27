@@ -14,19 +14,23 @@ static const char layout[] =
     "anisotropico=%s\n"
     "# Da imagem para a tela: bilinear, nitidez, sgsr ou fsr.\n"
     "filtro=%s\n"
-    "# Idioma dos textos: console (o do Switch), portugues, ingles, espanhol, frances, alemao ou italiano.\n"
+    "# Idioma dos textos: console (o do Switch), portugues, ingles, espanhol ou frances.\n"
     "idioma=%s\n";
 typedef struct { const char *text; int value; } Value;
-static const struct { const char *name; size_t at; int count; Value values[7]; } known[OPTION_COUNT] = {
+static const struct { const char *name; size_t at; int count; Value values[5]; } known[OPTION_COUNT] = {
     [OPTION_HANDHELD] = {"resolucao_portatil", offsetof(Options, handheld), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_DOCKED] = {"resolucao_tv", offsetof(Options, docked), 3, {{"720", 720}, {"1080", 1080}, {"1440", 1440}}},
     [OPTION_ANISOTROPY] = {"anisotropico", offsetof(Options, anisotropy), 5, {{"1", 1}, {"2", 2}, {"4", 4}, {"8", 8}, {"16", 16}}},
     [OPTION_FILTER] = {"filtro", offsetof(Options, filter), FILTERS, {{"bilinear", FILTER_BILINEAR}, {"nitidez", FILTER_SHARP}, {"sgsr", FILTER_SGSR}, {"fsr", FILTER_FSR}}},
-    [OPTION_LANGUAGE] = {"idioma", offsetof(Options, language), 7, {{"console", LANGUAGE_CONSOLE}, {"portugues", LANGUAGE_BRAZIL}, {"ingles", LANGUAGE_ENGLISH}, {"espanhol", LANGUAGE_SPANISH},
-                                                                    {"frances", LANGUAGE_FRENCH}, {"alemao", LANGUAGE_GERMAN}, {"italiano", LANGUAGE_ITALIAN}}}};
+    [OPTION_LANGUAGE] = {"idioma", offsetof(Options, language), 5, {{"console", LANGUAGE_CONSOLE}, {"portugues", LANGUAGE_BRAZIL}, {"ingles", LANGUAGE_ENGLISH}, {"espanhol", LANGUAGE_SPANISH},
+                                                                    {"frances", LANGUAGE_FRENCH}}}};
 int options_language(int of_switch) {
-    static const signed char ps4[] = {0, 1, 2, 4, 5, 3, 11, 9, 6, 7, 8, 10, 18, 22, 20, 11, 10, 17};
-    return of_switch >= 0 && of_switch < (int)sizeof ps4 ? ps4[of_switch] : LANGUAGE_ENGLISH;
+    switch (of_switch) {
+    case 2: case 13: return LANGUAGE_FRENCH;  /* and the one of Canada */
+    case 5: case 14: return LANGUAGE_SPANISH; /* of Spain and of Latin America */
+    case 9: case 17: return LANGUAGE_BRAZIL;  /* of Portugal and of Brazil */
+    default: return LANGUAGE_ENGLISH;
+    }
 }
 static int *of(Options *options, int which) { return (int *)((char *)options + known[which].at); }
 static int place(const Options *options, int which) { /* of its value in the list */

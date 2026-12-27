@@ -21,8 +21,6 @@ static const char *language(int which) {
     case LANGUAGE_ENGLISH: return "Inglês";
     case LANGUAGE_SPANISH: return "Espanhol";
     case LANGUAGE_FRENCH: return "Francês";
-    case LANGUAGE_GERMAN: return "Alemão";
-    case LANGUAGE_ITALIAN: return "Italiano";
     default: return "Do console";
     }
 }

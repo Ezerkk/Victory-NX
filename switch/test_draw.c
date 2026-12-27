@@ -398,6 +398,9 @@ static void test_filter(void) {
         {0, 0, 0xff00ff00, "canto"}, {600, 100, 0xff00ff00, "esquerda"}, {680, 100, 0xff0000ff, "direita"}, {1279, 719, 0xff0000ff, "outro canto"},
         {640, 360, 0xffff0000, "menu"}, {611, 341, 0xffff0000, "canto do menu"}, {668, 378, 0xffff0000, "outro canto do menu"}, {600, 360, 0xff00ff00, "ao lado do menu"}, {680, 360, 0xff0000ff, "ao outro lado do menu"}};
     for (size_t i = 0; i < sizeof over / sizeof *over; ++i) over[i] = 0xffff0000; /* blue */
+    begin(PLAIN, FIFTH, STRIP); /* so that it is there, whatever came before */
+    corners(4, whole, red_color);
+    draw(4);
     for (int filter = VIDEO_SHARP; filter < VIDEO_FILTERS; ++filter) {
         memset(seen, 0, sizeof seen);
         video_filter(filter);
@@ -432,6 +435,9 @@ static void test_screen(void) {
     static uint32_t seen[1280 * 720];
     static const uint32_t steps[] = {0x7100000, 0x7200000, 0x7300000, 0x7400000};
     memset(seen, 0, sizeof seen);
+    begin(PLAIN, FIFTH, STRIP); /* so that it is there, whatever came before */
+    corners(4, whole, red_color);
+    draw(4);
     video_photo(seen, NULL);
     look(FIFTH); /* the photo is of the frame after this one */
     for (int i = 0; i < 4; ++i) {
@@ -742,6 +748,7 @@ static void measure_computing(int way) {
 
 /* Each filter with an image of 1280x720 where half of the pixels are by an edge, in the screen of the console and in the TV */
 static double measured_filter[2][VIDEO_FILTERS];
+static char filter_times[300];
 static void measure_filters(void) {
     enum { PLACE = 0xf000000, WIDE = 1280, HIGH = 720, BARS = 160 };
     const float values[6] = {WIDE / 2, WIDE / 2, -HIGH / 2, HIGH / 2, 1, 0};
@@ -764,6 +771,9 @@ static void measure_filters(void) {
             measured_filter[tv][filter] = video_filter_time(PLACE, tv ? 1920 : 1280, tv ? 1080 : 720);
         }
     video_filter(VIDEO_BILINEAR);
+    const double *const here = measured_filter[0], *const there = measured_filter[1];
+    snprintf(filter_times, sizeof filter_times, "filtros da imagem de 720, na tela do console: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR; na TV: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR (%.2f como o da AMD) ms",
+             here[VIDEO_BILINEAR], here[VIDEO_SHARP], here[VIDEO_SGSR], here[VIDEO_FSR], there[VIDEO_BILINEAR], there[VIDEO_SHARP], there[VIDEO_SGSR], there[VIDEO_FSR], there[VIDEO_FSR_ALONE]);
     for (int tv = 0; tv < 2; ++tv)
         for (int filter = 0; filter < VIDEO_FILTERS; ++filter) if (measured_filter[tv][filter] <= 0) fail("filtro %s: sem medida; %s", filters[filter], said);
 }
@@ -888,16 +898,20 @@ int test_draw(void) {
     pthread_join(thread, NULL);
     pthread_attr_destroy(&attributes);
     free(memory);
-    if (*problems) check_failed("desenho", 0, problems, 0, 1);
+    if (*problems) { /* what was measured is worth seeing all the same */
+        const size_t size = strlen(problems);
+        snprintf(problems + size, sizeof problems - size, " | %s", filter_times);
+        check_failed("desenho", 0, problems, 0, 1);
+    }
     for (int pass = 1; pass < PASSES; ++pass) {
         CHECK_EQ(compiled[pass], 0);
         CHECK_EQ(translated[pass], 0);
     }
     CHECK_EQ(unlike, 0);
-    test_note("20 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f; filtros da imagem de 720, na tela do console: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR; na TV: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR (%.2f como o da AMD)", compiled[0],
+    test_note("20 tipos de desenho certos, também em blocos, em pedaços e com 1,5 e 2 vezes o tamanho; %u shaders feitos em %.0f ms (tradução %.0f, cartão %.0f, compilação %.0f), e do cartão em %.0f ms (tradução %.0f, cartão %.1f); sem blocos e em blocos de 64, 128 e 256: cena %.2f %.2f %.2f %.2f ms, sombra %.2f %.2f %.2f %.2f ms, fumaça %.2f %.2f %.2f %.2f ms; limpar 4096x4096 com um retângulo %.3f ms, de uma vez %.3f; 88 contas de personagens lendo de 4 em 4 bytes %.2f ms e de 16 em 16 %.2f, pelo cache de perto %.2f e %.2f; %s", compiled[0],
               milliseconds[0], making[0][0], making[0][1], making[0][2], milliseconds[1], making[1][0], making[1][1], measured[0][0], measured[0][1], measured[0][2], measured[0][3], measured[1][0], measured[1][1], measured[1][2], measured[1][3], measured[2][0],
               measured[2][1], measured[2][2], measured[2][3], measured_fill[0], measured_fill[1], measured_computing[0], measured_computing[1], measured_computing[2], measured_computing[3],
-              measured_filter[0][0], measured_filter[0][1], measured_filter[0][2], measured_filter[0][3], measured_filter[1][0], measured_filter[1][1], measured_filter[1][2], measured_filter[1][3], measured_filter[1][4]);
+              filter_times);
     return 0;
 }
 

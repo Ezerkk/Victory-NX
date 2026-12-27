@@ -136,6 +136,12 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
     if (!first) first = now;
     if (!pixels && !(pixels = malloc(WIDE * HIGH * 4))) return;
     if (!asked) {
+        static bool kept;
+        if (!kept) { /* the ones of the last time stay in another folder, as its log does */
+            kept = true;
+            fsdevDeleteDirectoryRecursively(FOLDER "/fotos-anteriores");
+            rename(FOLDER "/fotos", FOLDER "/fotos-anteriores");
+        }
         const bool due = time_count < TIMES && now - first >= photo_times[time_count] * 1000000000ull;
         if (!due && !wanted) return;
         time_count += due;

@@ -2562,6 +2562,7 @@ static void TakePhoto(uint64_t address, const Target* surface, uint32_t width, u
     if (!whole.empty()) {
         FILE* file = fopen(whole.c_str(), "w");
         if (file) {
+            setvbuf(file, nullptr, _IOFBF, 1 << 19); // the program waits for the card, which takes as long for 1 KB as for a lot more
             for (size_t i = 0; i < trace_count && i < trace.size(); ++i) fprintf(file, "desenho %s\n", trace[i].c_str());
             if (!probed.empty()) { // what the pixel shaders got: of each input and texture coordinate, the smallest and the largest
                 End();

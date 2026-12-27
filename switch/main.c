@@ -54,7 +54,7 @@ int test_crash(void); /* test_crash.c, here */
 int test_break(void); /* test_draw.c, here */
 static int test_waits(void) { return test_event_flag() || test_sync(); }
 enum { WAITING, RUNNING, PASSED, FAILED };
-static struct { const char *name; int (*run)(void); atomic_int state; char message[1000]; } tests[] = {
+static struct { const char *name; int (*run)(void); atomic_int state; char message[1400]; } tests[] = {
     {"Sincronização (event flags e mutexes)", test_waits, WAITING, ""},
     {"Diálogos e serviços sem internet", test_offline, WAITING, ""},
     {"As 47 funções têm resposta", test_imports, WAITING, ""},

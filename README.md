@@ -6,7 +6,7 @@ Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para 
 
 ## Estado
 
-Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, mas a uns 24 a 30 quadros por segundo nas lutas (portátil, placa de vídeo a 384 MHz). O filme de abertura já toca.
+Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, a uns 28 a 30 quadros por segundo nas lutas, com quedas nas cenas pesadas (portátil em 720p, placa de vídeo a 460 MHz). Os textos e as legendas saem em português do Brasil.
 
 - [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
 - [x] As 47 funções que faltavam no PS4 Core, com testes
@@ -35,7 +35,9 @@ Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já m
 - [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
 - [x] Profundidade limpa de uma vez, em vez de com um retângulo
 - [x] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias
-- [ ] Uma luta completa
+- [x] Uma luta completa
+- [x] Resolução, filtros e idioma num menu por cima do jogo, e troca sozinha entre portátil e TV
+- [ ] 30 quadros por segundo sem quedas, e depois 60
 
 ## Como vai funcionar
 
@@ -127,14 +129,14 @@ PASTA/NOME.exe PASTA/image.bin PASTA_DO_PROGRAMA PASTA_DO_USUARIO 60
 
 O último número é o tempo máximo, em segundos. No PC não há imagem: a placa de vídeo percorre os comandos sem desenhar (quem desenha, [video/](video), é só do Switch). Também não há som (quem toca é só o Switch): a tela conta os quadros a 59,94 Hz, o som só marca o tempo e cada filme vira meio segundo de tela preta (com `FILMS=1` na montagem e o FFmpeg do MSYS2, ele é decodificado, também sem aparecer). No PC, `BOTOES=XXDXS` aperta um botão por segundo (X, O, Q, T, U, D, L, R; S é OPTIONS; `1` é `XXXS`), e `MEDIR=PASTA` conta o que o programa pede da placa de vídeo e guarda os shaders dele nessa pasta, que também não pode ser publicada. Na primeira função que não existe, o programa para e diz o nome dela e o que cada thread estava fazendo. A pasta do programa só é lida; o que ele grava vai para a do usuário.
 
-No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos`. Um toque na tela, durante o jogo, deixa a hora no `jogo.txt` com a palavra MARCA, para achar depois o momento de um defeito. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt` (o da vez anterior, em `jogo-anterior.txt`). As linhas "quadros de" e "sonos de" dizem, para os quadros rápidos e para os atrasados, quanto a thread principal trabalhou, dormiu e esperou ([boot/pace.h](boot/pace.h)). Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
+No console, + e − juntos saem, e os dois analógicos apertados mostram o que cada thread está fazendo. − com o analógico esquerdo apertado guarda uma foto em `switch/victory-nx/fotos` (as da vez anterior ficam em `fotos-anteriores`). Um toque na tela, durante o jogo, deixa a hora no `jogo.txt` com a palavra MARCA, para achar depois o momento de um defeito. Os arquivos do programa ficam em `switch/victory-nx/jogo` no cartão, o que ele grava vai para `switch/victory-nx/dados`, e o texto da tela também fica em `switch/victory-nx/jogo.txt` (o da vez anterior, em `jogo-anterior.txt`). As linhas "quadros de" e "sonos de" dizem, para os quadros rápidos e para os atrasados, quanto a thread principal trabalhou, dormiu e esperou ([boot/pace.h](boot/pace.h)). Se ele quebrar, `boot/where.sh PASTA/switch/NOME.elf LUGAR` diz em que função foi.
 
 Segurar − e apertar o analógico direito abre um menu por cima do jogo ([boot/menu.h](boot/menu.h)). Os direcionais escolhem e mudam na hora, e B salva em `switch/victory-nx/opcoes.txt` ([boot/options.h](boot/options.h)) e fecha. O jogo não para, só deixa de receber os botões. O menu tem:
 
 - **Resolução no portátil e na TV**, uma para cada: 720 e 1080 no começo, ou 1440. Ela muda sozinha ao pôr na dock e ao tirar. O programa continua achando que a tela dele tem 1280x720, então textos e menus ficam no lugar: só as imagens por trás das superfícies da tela é que são maiores ([video/scale.h](video/scale.h)). O resultado vai para a tela com 1280x720 no console e 1920x1080 na TV. A placa de vídeo trabalha muito mais (1440 tem 4 vezes os pontos de 720).
 - **Filtro anisotrópico**: o que o jogo pede, ou de 2x a 16x nas texturas que têm versões menores.
 - **Filtro da imagem** ([video/filter.h](video/filter.h)): bilinear, nitidez (o bilinear com os detalhes realçados), SGSR 1 da Qualcomm ou FSR 1 da AMD. Os dois últimos aumentam a imagem menor que a tela com contornos mais nítidos. Na de mesmo tamanho os três só realçam os detalhes, e na maior que a tela não fazem nada. O tempo de cada um na placa do console sai no `resultado.txt` do programa de teste.
-- **Idioma do jogo**: o do console, português do Brasil, inglês, espanhol, francês, alemão ou italiano. O jogo pergunta o idioma ao sistema quando abre, então vale na próxima abertura, e só aparecem traduzidos os idiomas que a versão dele tiver.
+- **Idioma do jogo**: o do console, português do Brasil, inglês, espanhol da América Latina ou francês, que são os que o jogo tem (qualquer outro vira inglês). Ele pergunta o idioma ao sistema quando abre, então vale na próxima abertura.
 
 Se a placa de vídeo parar (um endereço que não existe, por exemplo), o console fecharia o programa. Aqui a fila de desenho é criada de novo e o programa segue, com uns quadros perdidos, mas o sistema fecha o programa uns segundos depois (e não aceita esperar mais de 3 s); o `jogo.txt` diz o motivo, o endereço e os shaders que estavam sendo feitos ([video/fault.h](video/fault.h)). Nos três quadros seguintes cada desenho vai sozinho: se um deles parar a placa outra vez, é ele, e não é mais feito. Os shaders também não leem nem gravam além do fim de um bloco de dados, que era uma das causas possíveis ([shaders/bounds.h](shaders/bounds.h)).
 
