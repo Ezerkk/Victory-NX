@@ -43,6 +43,8 @@ O que já foi reaproveitado:
 | `shaders/uam/uam.cpp` | Adaptado de `switch/uam/gow3_uam.cpp` do OlympusPort, de KaueSantosOFC |
 | `shaders/uam/ounce2nx.patch` | Otimizações e correções do [Ounce2NX](https://github.com/traumzip/Ounce2NX) (MIT, `tools/shaders/uam/o2n-uam.patch`), de traumzip e contribuidores, para o Mesa (MIT) que vem no UAM; ficou de fora o que é só dos programas do Switch 2 e das ferramentas deles, e as mudanças que só aceleram a compilação; entrou a marca que desliga as otimizações, para comparar (versão 0.1.7) |
 | `shaders/uam/patches/` | Do projeto, para o Mesa (MIT) que vem no UAM; a ideia é a do `mul_zero_wins` do próprio Mesa |
+| `external/limitlessnx/` | [limitlessNX](https://github.com/traumzip/Ounce2NX/tree/main/third_party/limitlessnx), do Ounce2NX, commit `26325aa4`, sem mudanças: gerador de quadros para deko3d (MIT, o aviso está na pasta), dos contribuidores do limitlessNX. Não traz nada do Lossless Scaling |
+| `video/frames/pack.py` | Usa o conversor do limitlessNX (MIT), na ordem de `convert.py` |
 | `shaders/uam/build.sh` | Conforme os `meson.build` do UAM, de fincs, e `tools/uam_build/build_switch.py` do OlympusPort, de KaueSantosOFC |
 | `tests/recomp/forms.py`, `tests/recomp/native.c` | Ideia do teste contra a CPU conforme `tools/x64recomp/tests/difftest.py` do OlympusPort, de KaueSantosOFC |
 
@@ -60,7 +62,7 @@ Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
 | [gr2_pc](https://github.com/HayatoG/gr2_pc) | HayatoG | GPL-2.0-or-later (em `port/`) | `a2e69a1` | Event flags, ErrorDialog e NP |
 | [mesa-switch](https://github.com/danfromtico/mesa-switch) | danfromtico, Mesa Switch port contributors e autores do Mesa | MIT na parte do Horizon; outras licenças por componente | `4a04094` | Driver Vulkan NVK no Switch |
 | [J-Stars-Victory-VS-PC](https://github.com/krixsan/J-Stars-Victory-VS-PC) | krixsan | MIT (o repositório não traz código-fonte) | `690f8b9` | Só referência de comportamento |
-| [Ounce2NX](https://github.com/traumzip/Ounce2NX) | traumzip e contribuidores | MIT; componentes de terceiros têm licenças próprias | ramo `main`, 24/12/2026 | Defeitos do deko3d e do UAM; otimizações do compilador de shaders |
+| [Ounce2NX](https://github.com/traumzip/Ounce2NX) | traumzip e contribuidores | MIT; componentes de terceiros têm licenças próprias | ramo `main`, 24/12/2026 | Defeitos do deko3d e do UAM; otimizações do compilador de shaders; gerador de quadros |
 
 Linhagem: o ps4_core começou como cópia do gow3_pc, hoje SpartanPort, que deriva do port de Windows do bloodborne_pc feito por [Supermedo](https://github.com/Supermedo/bloodborne_pc), que por sua vez deriva do bbport de deadinside28. A camada de GPU de todos vem do shadPS4.
 

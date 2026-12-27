@@ -16,6 +16,7 @@ bash tests/shaders/build.sh
 bash tests/film/build.sh --make
 bash shaders/build.sh switch & translator=$!
 bash shaders/uam/build.sh switch
+bash video/frames/build.sh
 wait "$translator"
 mkdir -p "$out/obj" "$out/romfs/shaders"
 # Compilers outside MSYS2 cannot use its /tmp.
@@ -30,7 +31,7 @@ compile() { # source, name, more flags
     "$cc" "${flags[@]}" "${@:3}" -c "$1" -o "$out/obj/$2.o" & pids+=($!)
     objects+=("$out/obj/$2.o")
 }
-for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")" -Ishaders -Ivideo --embed-dir=out/shaders/test "-DVERSION=\"$version\""; done
+for source in switch/*.c switch/*.S; do compile "$source" "$(basename "${source%.*}")" -Ishaders -Ivideo -Iexternal/limitlessnx/include --embed-dir=out/shaders/test "-DVERSION=\"$version\""; done
 compile tests/shaders/test_shaders.c test_shaders -Ishaders --embed-dir=out/shaders/test
 for test in event_flag offline imports sync; do compile "tests/test_$test.c" "test_$test" "-Dmain=test_$test"; done
 translated+=(-Itests/recomp -Iout/recomp --embed-dir=out/recomp)
@@ -56,7 +57,7 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 # libdeko3dd checks how the API is used and stops with a message; the release library does not.
 # The wrap puts demand_entry.S before libnx's exception entry.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
-    out/shaders/switch/libshaders.a out/uam/switch/libuam.a "${switch_films_libraries[@]}" -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
+    out/frames/libframes.a out/shaders/switch/libshaders.a out/uam/switch/libuam.a "${switch_films_libraries[@]}" -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
 "$DKP/tools/bin/nacptool" --create "Victory-Nx" "Ezerkk" "$version" "$out/victory-nx.nacp"
 "$DKP/tools/bin/elf2nro" "$out/victory-nx.elf" "$out/victory-nx.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" \
     --nacp="$out/victory-nx.nacp" --romfsdir="$out/romfs"

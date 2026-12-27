@@ -46,6 +46,10 @@ PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/sync.exe tests/test_sync.c boot/s
 PATH=$cc_path timeout 60 ./out/tests/sync.exe
 PATH=$cc_path "$CC" "${flags[@]}" -o out/tests/mix.exe tests/test_mix.c boot/mix.c -lm
 PATH=$cc_path timeout 60 ./out/tests/mix.exe
+echo "isto não é uma DLL" > out/tests/wrong.dll # what the frame generator takes from Lossless Scaling, from any other file
+rm -f out/tests/wrong.pack
+! PYTHONIOENCODING=utf-8 "$PY" video/frames/pack.py out/tests/wrong.dll nenhum out/tests/wrong.pack 2> out/tests/pack.txt && grep -q "^quadros: " out/tests/pack.txt && [[ ! -f out/tests/wrong.pack ]] ||
+    { echo "gerador de quadros: um arquivo errado foi aceito, ou não foi explicado"; cat out/tests/pack.txt; exit 1; }
 wait "$boot" || { cat out/tests/boot.txt; exit 1; }
 tail -1 out/tests/boot.txt
 wait "$film" || { cat out/tests/film.txt; exit 1; }
@@ -68,6 +72,7 @@ if [[ -x $A64 || -x $A64.exe ]]; then
         bash recomp/compile.sh out/recomp/ps4 ps4 > out/tests/compile.txt 2>&1 || { cat out/tests/compile.txt; exit 1; }
         SWITCH_ONLY=1 bash boot/build.sh out/boot/game game > out/tests/nro.txt 2>&1 || { cat out/tests/nro.txt; exit 1; }
     fi
+    ! bash shaders/uam/build.sh --check || bash video/frames/build.sh
     echo "switch: compila"
 else
     echo "switch: devkitA64 nao encontrado, compilacao pulada"

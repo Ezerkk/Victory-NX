@@ -24,7 +24,7 @@ static const uint32_t WHITE = RGB(235, 235, 245), GRAY = RGB(150, 155, 175), GRE
 
 /* The lines of the screen, kept to be written to the file too */
 enum { LINES = 64 }; /* the page has less, so what a good test says is only in the file */
-static struct { char text[1000]; uint32_t color; bool only_file; } lines[LINES];
+static struct { char text[1400]; uint32_t color; bool only_file; } lines[LINES];
 static int line_count;
 static void __attribute__((format(printf, 2, 3))) add(uint32_t color, const char *format, ...) {
     if (line_count == LINES) return;
@@ -50,6 +50,7 @@ int test_film(void); /* tests/test_film.c */
 int test_gpu(void); /* test_gpu.c, here */
 int test_draw(void); /* test_draw.c, here */
 int test_compiler(void); /* test_compiler.c, here */
+int test_frames(void); /* test_frames.c, here */
 int test_crash(void); /* test_crash.c, here */
 int test_break(void); /* test_draw.c, here */
 static int test_waits(void) { return test_event_flag() || test_sync(); }
@@ -67,6 +68,7 @@ static struct { const char *name; int (*run)(void); atomic_int state; char messa
     {"Shaders do PS4 na placa de vídeo do Switch", test_gpu, WAITING, ""},
     {"Desenhos pedidos como no PS4", test_draw, WAITING, ""},
     {"Compilador de shaders, antigo e novo", test_compiler, WAITING, ""},
+    {"Gerador de quadros", test_frames, WAITING, ""},
     {"Quebra de propósito não fecha o programa", test_crash, WAITING, ""},
     {"Placa de vídeo que para, e volta", test_break, WAITING, ""}, /* the last one: if it does not come back, the others are done */
 };

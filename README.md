@@ -55,6 +55,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 | `video/` | A placa de vídeo do PS4 na do Switch: lê as texturas e faz os desenhos com deko3d |
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
+| `external/limitlessnx` | limitlessNX, o gerador de quadros do Ounce2NX, sem mudanças |
 | `tools/` | Bloqueio de arquivos do jogo |
 | `tests/` | Testes |
 
@@ -119,6 +120,16 @@ O teste também precisa do Clang, que monta o código da placa do PS4, e de flex
 O que o console traduz e compila fica no cartão, na pasta `shaders`: os shaders prontos em `modules.pack` e o resultado da tradução em `translations.pack` ([shaders/saved.h](shaders/saved.h)). Na vez seguinte nada disso é refeito. O segundo arquivo recomeça sozinho quando algum fonte do tradutor muda, e uma tradução só é guardada se voltar igual depois de lida. A pasta pode ser apagada a qualquer momento: só faz a próxima vez demorar.
 
 Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz cada shader novo do programa, com os registradores daquele momento, e diz quantos falharam e por quê. Depois, `bash shaders/compile.sh PASTA` compila todos para a placa do Switch.
+
+### Gerador de quadros (em teste)
+
+O [limitlessNX](external/limitlessnx) faz um quadro entre dois outros, com a rede do Lossless Scaling. Por enquanto só o programa de teste o usa. Nada do Lossless Scaling está aqui: cada pessoa prepara o arquivo no próprio PC, com a `Lossless.dll` (3.2.2 ou 3.3) da própria cópia, e não deve passar adiante nem a DLL nem o resultado:
+
+```sh
+bash video/frames/build.sh --pack "PASTA_DO_LOSSLESS_SCALING/Lossless.dll"
+```
+
+O `out/frames/limitlessnx-network.pack` vai para a pasta `switch/victory-nx` do cartão. Com ele lá, o programa de teste move uma imagem feita para isso, compara o quadro gerado com o verdadeiro, mede o tempo na placa e guarda as imagens na pasta `quadros`. Este projeto não tem ligação com o Lossless Scaling.
 
 ### Rodar um programa traduzido
 
