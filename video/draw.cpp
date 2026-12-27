@@ -2455,9 +2455,8 @@ static bool Filter(const DkImageView& from, uint32_t texture_width, uint32_t tex
     else {
         const Video::FilterSizes same = {{1, 1}, {int(width) - 1, int(height) - 1}, {1.f / float(width), 1.f / float(height)}};
         good = Make(larger, DkImageFormat_RGBA8_Unorm, width, height);
-        if (filter_asked == VIDEO_FSR_ALONE) good = good && Pass(Video::FilterEasuAlone, sizes, from, nullptr, larger.image, width, height);
-        else good = good && Make(edges, DkImageFormat_RGBA16_Float, wide + 2, high + 2) && Pass(Video::FilterEdges, sizes, from, nullptr, edges.image, wide + 2, high + 2) &&
-                    Pass(Video::FilterEasu, sizes, from, &edges, larger.image, width, height);
+        good = good && Make(edges, DkImageFormat_RGBA16_Float, wide + 2, high + 2) && Pass(Video::FilterEdges, sizes, from, nullptr, edges.image, wide + 2, high + 2) &&
+               Pass(Video::FilterEasu, sizes, from, &edges, larger.image, width, height);
         DkImageView made;
         if (good) dkImageViewDefaults(&made, &larger.image);
         good = good && Pass(Video::FilterRcas, same, made, nullptr, to, width, height);

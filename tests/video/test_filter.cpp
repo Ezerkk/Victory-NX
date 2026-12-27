@@ -7,7 +7,7 @@
 
 int main(int count, char** arguments) {
     const struct { const char* name; const std::string& glsl; int stage; } all[] = {
-        {"vertices", Video::FilterVertex, SHADER_VERTEX}, {"edges", Video::FilterEdges, SHADER_PIXEL}, {"easu", Video::FilterEasu, SHADER_PIXEL}, {"easu-alone", Video::FilterEasuAlone, SHADER_PIXEL},
+        {"vertices", Video::FilterVertex, SHADER_VERTEX}, {"edges", Video::FilterEdges, SHADER_PIXEL}, {"easu", Video::FilterEasu, SHADER_PIXEL},
         {"rcas", Video::FilterRcas, SHADER_PIXEL}, {"sharp", Video::FilterSharp, SHADER_PIXEL}, {"sgsr", Video::FilterSgsr, SHADER_PIXEL}};
     for (const auto& one : all) {
         char messages[1000] = "";

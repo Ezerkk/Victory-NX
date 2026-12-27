@@ -85,18 +85,8 @@ void main() {
     color = vec4(x, y, lx * lx + ly * ly, 1.0);
 }
 )";
-#define FILTER_EASU FILTER_LUMA R"(
-#ifdef ALONE
-void set(inout vec2 dir, inout float len, float w, float a, float b, float c, float d, float e) {
-    float x = d - b, y = e - a;
-    dir += vec2(x, y) * w;
-    float lx = clamp(abs(x) / max(max(abs(d - c), abs(c - b)), 1.0e-5), 0.0, 1.0);
-    float ly = clamp(abs(y) / max(max(abs(e - c), abs(c - a)), 1.0e-5), 0.0, 1.0);
-    len += (lx * lx + ly * ly) * w;
-}
-#else
+inline const std::string FilterEasu = FILTER_START R"(
 layout(binding = 1) uniform sampler2D edges;
-#endif
 void tap(inout vec3 sum, inout float weight, vec2 off, vec2 dir, vec2 len, float lob, float clip, vec3 c) {
     vec2 v = vec2(off.x * dir.x + off.y * dir.y, off.x * -dir.y + off.y * dir.x) * len;
     float d2 = min(v.x * v.x + v.y * v.y, clip);
@@ -116,20 +106,9 @@ void main() {
     vec3 e = at(p + ivec2(-1, 0)), f = at(p), g = at(p + ivec2(1, 0)), h = at(p + ivec2(2, 0));
     vec3 i = at(p + ivec2(-1, 1)), j = at(p + ivec2(0, 1)), k = at(p + ivec2(1, 1)), l = at(p + ivec2(2, 1));
     vec3 n = at(p + ivec2(0, 2)), o = at(p + ivec2(1, 2));
-#ifdef ALONE
-    float bL = luma(b), cL = luma(c), eL = luma(e), fL = luma(f), gL = luma(g), hL = luma(h);
-    float iL = luma(i), jL = luma(j), kL = luma(k), lL = luma(l), nL = luma(n), oL = luma(o);
-    vec2 dir = vec2(0.0);
-    float len = 0.0;
-    set(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);
-    set(dir, len, pp.x * (1.0 - pp.y), cL, fL, gL, hL, kL);
-    set(dir, len, (1.0 - pp.x) * pp.y, fL, iL, jL, kL, nL);
-    set(dir, len, pp.x * pp.y, gL, jL, kL, lL, oL);
-#else
     vec3 edge = textureLod(edges, (fp + pp + 1.5) / vec2(sizes.last + 3), 0.0).xyz;
     vec2 dir = edge.xy;
     float len = edge.z;
-#endif
     float size = dir.x * dir.x + dir.y * dir.y;
     dir = size < 1.0 / 32768.0 ? vec2(1.0, 0.0) : dir * inversesqrt(size);
     len *= 0.5;
@@ -154,9 +133,7 @@ void main() {
     vec3 least = min(min(f, g), min(j, k)), most = max(max(f, g), max(j, k));
     color = vec4(clamp(sum / weight, least, most), 1.0);
 }
-)"
-inline const std::string FilterEasu = FILTER_START FILTER_EASU;
-inline const std::string FilterEasuAlone = FILTER_START "#define ALONE\n" FILTER_EASU; // without Edges, as AMD has it: to compare how long they take
+)";
 /* How much of it: 0.84 is a quarter of a stop less than all, as shadPS4 starts */
 inline const std::string FilterRcas = FILTER_START FILTER_CONTRAST R"(
 void main() {

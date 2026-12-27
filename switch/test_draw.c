@@ -391,7 +391,7 @@ static void test_resized(void) {
     if (!good) fail("outra resolução: %02x%02x%02x%02x e %02x%02x%02x%02x; %s", a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], said);
 }
 /* The image made larger by each filter, and the menu over it. A photo is a screen of 1280x720 */
-static const char *const filters[VIDEO_FILTERS] = {"simples", "nitidez", "SGSR", "FSR", "FSR da AMD"};
+static const char *const filters[VIDEO_FILTERS] = {"simples", "nitidez", "SGSR", "FSR"};
 static void test_filter(void) {
     static uint32_t seen[1280 * 720], over[64 * 40];
     static const struct { int x, y; uint32_t color; const char *what; } points[] = {
@@ -772,8 +772,8 @@ static void measure_filters(void) {
         }
     video_filter(VIDEO_BILINEAR);
     const double *const here = measured_filter[0], *const there = measured_filter[1];
-    snprintf(filter_times, sizeof filter_times, "filtros da imagem de 720, na tela do console: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR; na TV: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR (%.2f como o da AMD) ms",
-             here[VIDEO_BILINEAR], here[VIDEO_SHARP], here[VIDEO_SGSR], here[VIDEO_FSR], there[VIDEO_BILINEAR], there[VIDEO_SHARP], there[VIDEO_SGSR], there[VIDEO_FSR], there[VIDEO_FSR_ALONE]);
+    snprintf(filter_times, sizeof filter_times, "filtros da imagem de 720, na tela do console: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR; na TV: %.2f simples, %.2f nitidez, %.2f SGSR, %.2f FSR ms",
+             here[VIDEO_BILINEAR], here[VIDEO_SHARP], here[VIDEO_SGSR], here[VIDEO_FSR], there[VIDEO_BILINEAR], there[VIDEO_SHARP], there[VIDEO_SGSR], there[VIDEO_FSR]);
     for (int tv = 0; tv < 2; ++tv)
         for (int filter = 0; filter < VIDEO_FILTERS; ++filter) if (measured_filter[tv][filter] <= 0) fail("filtro %s: sem medida; %s", filters[filter], said);
 }
