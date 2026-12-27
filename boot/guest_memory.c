@@ -168,6 +168,11 @@ bool guest_memory_cached(const void *at) {
     pthread_mutex_unlock(&lock);
     return !video;
 }
+int guest_memory_kind(uint64_t address) {
+    if (!guest_memory_has((const void *)(uintptr_t)address, 1)) return MEMORY_OTHER;
+    const uint64_t base = (uint64_t)(uintptr_t)__atomic_load_n(&direct.base, __ATOMIC_ACQUIRE);
+    return !base || address - base >= DIRECT_SIZE ? MEMORY_FLEXIBLE : guest_memory_cached((const void *)(uintptr_t)address) ? MEMORY_DIRECT : MEMORY_VIDEO;
+}
 void guest_memory_report(void) {
     printf("memória usada de verdade: %zu MiB\n", host_used() >> 20);
     const Range *const ranges[] = {&direct, &flexible};

@@ -63,6 +63,12 @@ static Attributes const usual = {ATTRIBUTES, 0, 1, 700, 4, GUEST_STACK, PAGE, 0x
 
 void guest_thread_image(const X64Image *new_image, uint8_t *memory) { image = new_image; image_memory = memory; }
 X64Ctx *guest_context(void) { return current ? &current->ctx : NULL; }
+bool guest_thread_stack(uint64_t *low, uint64_t *high) {
+    if (!current) return false;
+    *low = (uint64_t)(uintptr_t)current->stack;
+    *high = *low + current->attributes.stack;
+    return true;
+}
 int32_t *runtime_errno(void) { return current ? &current->error : &other_error; }
 void *runtime_thread_self(void) { return current; }
 

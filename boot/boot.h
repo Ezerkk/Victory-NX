@@ -71,5 +71,8 @@ void guest_thread_waits(uint64_t frames); /* how long each one waited since the 
 void guest_thread_sent(void); /* who calls sent a frame to the video card */
 bool guest_memory_has(const void *start, size_t size); /* it is all of the program */
 bool guest_memory_cached(const void *at); /* the program asked for memory there that its processor reads well */
+enum { MEMORY_OTHER, MEMORY_DIRECT, MEMORY_VIDEO, MEMORY_FLEXIBLE }; /* VIDEO: direct too, and not cached. OTHER: not of the program, or of its image */
+int guest_memory_kind(uint64_t address);
+bool guest_thread_stack(uint64_t *low, uint64_t *high); /* the one of the program, of who calls. false: it is not one of its threads */
 void guest_memory_report(void);
 #endif

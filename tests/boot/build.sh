@@ -47,6 +47,8 @@ if bash tests/film/build.sh --check >/dev/null; then
 fi
 clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_cores.c -o "$out/cores.exe"
 "./$out/cores.exe"
+clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_access.c -o "$out/access.exe"
+"./$out/access.exe"
 clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_pace.c -o "$out/pace.exe"
 "./$out/pace.exe"
 clang -std=gnu11 -O2 -Wall -Wextra -Werror -Irecomp/runtime -Isrc tests/boot/test_ahead.c -o "$out/ahead.exe"

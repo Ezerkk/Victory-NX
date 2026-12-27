@@ -3,10 +3,13 @@
  * where each one was is counted, for each thread: the function, if it is of the translated program, and 16 bytes of the
  * code around it. It also says how many of those were waiting in a memory barrier (recomp/order.py), and which threads were working at the
  * same time as another one. Only numbers leave from here.
-
+ *
+ * And of the stores that wait in a barrier it says in what memory they are: some kinds of it may not need to wait.
+ *
  * It also puts the busy threads of the program ahead of the ones that are not (host_thread, in host.c), and gives a core to
  * each of the three busiest (cores.h). */
 #include "profile.h"
+#include "access.h"
 #include "cores.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -16,12 +19,15 @@
 
 enum { THREADS = 128, CHOSEN = 4, KINDS = 4, PLACES = 1 << 15, WRITTEN = 400 };
 enum { FUNCTION = 1, OWN, INSIDE }; /* INSIDE: 16 bytes of a function of the program, which is also counted as one */
+enum { OWN_STACK, OTHER_STACK, DIRECT, VIDEO, FLEXIBLE, IMAGE, OTHER, UNKNOWN, WHERES };
 typedef struct {
     Handle handle;
     char name[32];
     u64 chosen_ticks, told_ticks;
     s32 usual; /* its priority from host_thread */
     bool helper;
+    uint64_t stack, stack_end; /* of the program */
+    uint32_t stores[2][WHERES]; /* the ones that wait for the stores before them, and for the loads too */
     uint32_t seen, waiting, translated, barriers[KINDS]; /* by kind: a load that the rest waits for, and DMB of loads, of stores and of all */
 } Watched;
 typedef struct { uint64_t key; uint32_t count, barriers; } Place; /* key: one of those, the thread, and the offset or the number of the function */
@@ -35,6 +41,8 @@ static uint32_t lost, turns, together[THREADS][THREADS]; /* in how many turns bo
 static X64Function *functions; /* in the order of their code: each one twice, as the one that takes everything from the context too */
 static size_t function_count;
 static uintptr_t code_end;
+static const X64Image *image_shown;
+static uint64_t image_at;
 
 static u64 own_ticks; /* of the thread that looks at the others */
 static Handle own_handle;
@@ -49,6 +57,9 @@ void profile_thread(uint32_t handle, const char *name, bool helper) {
         Watched *w = &threads[thread_count++];
         *w = (Watched){.handle = handle, .usual = USUAL_PRIORITY, .helper = helper};
         svcGetThreadPriority(&w->usual, handle);
+        guest_thread_stack(&w->stack, &w->stack_end);
+        const X64Ctx *const ctx = guest_context();
+        if (ctx) image_at = ctx->image_base;
         snprintf(w->name, sizeof w->name, "%s", name);
         w->chosen_ticks = w->told_ticks = ticks_of(handle);
     }
@@ -70,8 +81,24 @@ static int barrier_of(uint32_t code) { /* its kind, or -1 */
     if ((code & 0x3ffffc00) == 0x08dffc00) return 0; /* LDAR */
     return (code & 0xfffff0ff) != 0xd50330bf ? -1 : (code >> 8 & 3) == 1 ? 1 : (code >> 8 & 3) == 2 ? 2 : 3;
 }
-static bool note(Watched *w, u64 pc) { /* with the lock. True: it was working */
-    if (pc < (uintptr_t)_start + 4 || pc >= code_end || pc & 3) { ++w->waiting; return false; }
+static int where(const Watched *w, uint64_t address) { /* with the lock */
+    if (address - w->stack < w->stack_end - w->stack) return OWN_STACK;
+    for (int i = 0; i < thread_count; ++i) if (address - threads[i].stack < threads[i].stack_end - threads[i].stack) return OTHER_STACK;
+    if (image_shown && address - image_at < image_shown->size) return IMAGE;
+    return (const int[]){[MEMORY_OTHER] = OTHER, [MEMORY_DIRECT] = DIRECT, [MEMORY_VIDEO] = VIDEO, [MEMORY_FLEXIBLE] = FLEXIBLE}[guest_memory_kind(address)];
+}
+static void note_store(Watched *w, const ThreadContext *context) { /* with the lock */
+    uint64_t x[32], address;
+    bool loads = false;
+    for (int i = 0; i < 29; ++i) x[i] = context->cpu_gprs[i].x;
+    x[29] = context->fp, x[30] = context->lr, x[31] = context->sp;
+    const uint32_t *const at = (const uint32_t *)context->pc.x;
+    if (access_after_barrier(at, x, &loads, &address)) ++w->stores[loads][where(w, address)];
+    else for (int i = -2; i < 2; ++i) if (access_is_dmb(at[i], &loads)) { ++w->stores[loads][UNKNOWN]; break; }
+}
+static bool note(Watched *w, const ThreadContext *context) { /* with the lock. True: it was working */
+    const u64 pc = context->pc.x;
+    if (pc < (uintptr_t)_start + 16 || pc >= code_end - 32 || pc & 3) { ++w->waiting; return false; }
     const uint32_t *const at = (const uint32_t *)pc;
     const uint32_t svc = 0xd4000001, mask = 0xffe0001f;
     if ((at[0] & mask) == svc || (at[-1] & mask) == svc) { ++w->waiting; return false; } /* in the system: it says one or the other */
@@ -87,6 +114,7 @@ static bool note(Watched *w, u64 pc) { /* with the lock. True: it was working */
     const uint32_t around = (uint32_t)(pc - (uintptr_t)_start) & ~15u;
     if (low && low < function_count) {
         ++w->translated;
+        note_store(w, context);
         add(places, KEY(FUNCTION, w - threads, low - 1), 1, barrier);
         add(places, KEY(INSIDE, w - threads, around), 1, barrier);
     } else add(places, KEY(OWN, w - threads, around), 1, barrier);
@@ -128,7 +156,7 @@ static void *sample(void *unused) {
         }
         mutexLock(&lock);
         /* `chosen` only changes in this thread */
-        for (int i = 0; i < count; ++i) good[i] = good[i] && note(&threads[chosen[i]], contexts[i].pc.x);
+        for (int i = 0; i < count; ++i) good[i] = good[i] && note(&threads[chosen[i]], &contexts[i]);
         for (int i = 0; i < count; ++i) for (int k = 0; k < count; ++k) together[chosen[i]][chosen[k]] += good[i] && good[k];
         ++turns;
         own_ticks = ticks_of(threadGetCurHandle());
@@ -151,6 +179,9 @@ void profile_start(const X64Image *image) {
     u32 page;
     if (R_FAILED(svcQueryMemory(&code, &page, (u64)_start))) return;
     code_end = code.addr + code.size;
+    mutexLock(&lock);
+    image_shown = image;
+    mutexUnlock(&lock);
     function_count = *image->function_count;
     functions = malloc(2 * function_count * sizeof *functions);
     if (!functions) return;
@@ -249,6 +280,7 @@ void profile_report(uint64_t frames, const char *file) {
         w->told_ticks = ticks;
         w->seen = w->waiting = w->translated = 0;
         memset(w->barriers, 0, sizeof w->barriers);
+        memset(w->stores, 0, sizeof w->stores);
     }
     memcpy(now_places, places, sizeof places);
     memset(places, 0, sizeof places);
@@ -265,6 +297,7 @@ void profile_report(uint64_t frames, const char *file) {
     u64 total = 0;
     for (int i = 0; i < count; ++i) total += copy[i].told_ticks;
     printf("processador: %.2f núcleos ocupados; ms por quadro (de %.1f; medir, %.2f):", (double)total / (double)passed, (double)passed * each, (double)own * each);
+    char text[1200] = "";
     for (int shown = 0; shown < 8; ++shown) {
         int most = 0;
         for (int i = 1; i < count; ++i) if (copy[i].told_ticks > copy[most].told_ticks) most = i;
@@ -274,9 +307,18 @@ void profile_report(uint64_t frames, const char *file) {
         const uint32_t *const b = w->barriers;
         if (w->seen > 50) printf(" (traduzido %u%%, barreiras %u%%: leituras %u, depois de ler %u, de gravar %u, dos dois %u)", w->translated * 100 / w->seen,
                                  (b[0] + b[1] + b[2] + b[3]) * 100 / w->seen, b[0] * 100 / w->seen, b[1] * 100 / w->seen, b[2] * 100 / w->seen, b[3] * 100 / w->seen);
+        for (int loads = 0; loads < 2 && w->seen > 50 && w->translated > w->seen / 2; ++loads) { /* where the stores that wait go */
+            const size_t end = strlen(text);
+            int written = snprintf(text + end, sizeof text - end, " %s, %s:", w->name, loads ? "de tudo" : "de gravar");
+            for (int i = 0; i < WHERES && written > 0 && end + (size_t)written < sizeof text; ++i)
+                written += snprintf(text + end + written, sizeof text - end - (size_t)written, " %s %.1f%%%s",
+                                    (const char *const[]){"pilha dela", "de outra", "direta", "só da placa", "flexível", "programa", "resto", "sem saber"}[i],
+                                    w->stores[loads][i] * 100. / w->seen, i + 1 < WHERES ? "," : ";");
+        }
         w->told_ticks = 0;
     }
     printf("\n");
+    if (*text) printf("gravações que esperam:%s\n", text);
     printf("ao mesmo tempo, ms por quadro:");
     const double turn = looked ? (double)passed * each / looked : 0; /* ms by frame that each look stands for */
     for (int i = 0; i < count; ++i)

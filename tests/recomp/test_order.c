@@ -88,7 +88,7 @@ static double cost(int way) {
     static _Alignas(64) uint64_t place[8];
     uint64_t value = 0, zero = 0;
     const uint64_t begin = now();
-#define TIMES(code) for (int i = 0; i < REPEAT / 4; ++i) __asm__ volatile(code code code code : "+r"(value), "+r"(zero) : "r"(place) : "memory", "v0")
+#define TIMES(code) for (int i = 0; i < REPEAT / 4; ++i) __asm__ volatile(code code code code : "+r"(value), "+r"(zero) : "r"(place) : "memory", "cc", "x9", "x10", "v0")
     switch (way) {
     case 0: TIMES("ldr %0, [%2]\n"); break;
     case 1: TIMES("ldr %0, [%2]\n\tdmb ishld\n"); break;
@@ -106,7 +106,14 @@ static double cost(int way) {
     case 11: TIMES("prfm pldl1keep, [%1, 72]\n"); break;
     case 12: TIMES("str %0, [%2]\n\tprfm pldl1keep, [%2]\n"); break;
     case 13: TIMES("str %0, [%2]\n\tprfm pldl1keep, [%2]\n\tdmb ish\n"); break;
-    default: TIMES("str %0, [%2]\n\tdmb ish\n"); break;
+    case 14: TIMES("str %0, [%2]\n\tdmb ish\n"); break;
+    /* Ways to do without some of the barriers between stores: one of 8 bytes in the place of two of 4, two of 8 that are seen at
+     * once, and looking first if the address is of memory that needs none */
+    case 15: TIMES("dmb ishst\n\tstr %w0, [%2]\n\tdmb ishst\n\tstr %w0, [%2, 4]\n"); break;
+    case 16: TIMES("orr x9, %0, %1, lsl 32\n\ttst %2, 7\n\tb.ne 1f\n\tdmb ishst\n\tstr x9, [%2]\n1:\n"); break;
+    case 17: TIMES("dmb ishst\n\tstr %0, [%2]\n\tdmb ishst\n\tstr %0, [%2, 8]\n"); break;
+    case 18: TIMES("dmb ishst\n1:\tldxp x9, x10, [%2]\n\tstxp w9, %0, %0, [%2]\n\tcbnz w9, 1b\n"); break;
+    default: TIMES("sub x9, %2, %1\n\tcmp x9, 4096\n\tb.lo 1f\n\tstr %0, [%2]\n1:\n"); break;
     }
     return (double)(now() - begin) / REPEAT;
 }
@@ -158,7 +165,8 @@ int main(void) {
 #ifdef __aarch64__
     static const char *const ways[] = {"ldr", "ldr + dmb ishld", "ldar", "str", "dmb ishst + str", "dmb ish + str", "stlr",
                                        "ldr + dependencia", "ldr q + dmb ishld", "ldr q + dependencia", "aviso", "aviso do endereco 0x48",
-                                       "str + aviso", "str + aviso + dmb ish", "str + dmb ish"};
+                                       "str + aviso", "str + aviso + dmb ish", "str + dmb ish", "duas de 4 com barreiras", "duas de 4 em uma de 8",
+                                       "duas de 8 com barreiras", "duas de 8 com stxp", "conferir o endereco + str"};
     for (int i = 0; i < (int)(sizeof ways / sizeof *ways); ++i) {
         const double ns = cost(i);
         if (file) fprintf(file, "%s: %.2f ns\n", ways[i], ns);
