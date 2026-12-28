@@ -1,4 +1,4 @@
-/* The 47 imports of the game that PS4 Core does not provide (docs/IMPORTS.md). */
+/* The 47 imports of the game that PS4 Core does not provide. */
 X("ekXHb1kDBl0#libSceErrorDialog", "sceErrorDialogClose")
 X("I88KChlynSs#libSceErrorDialog", "sceErrorDialogInitialize")
 X("M2ZF-ClLhgY#libSceErrorDialog", "sceErrorDialogOpen")

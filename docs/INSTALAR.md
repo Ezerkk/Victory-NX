@@ -76,7 +76,7 @@ Não passe adiante nem a DLL nem o `limitlessnx-network.pack` que sai dela.
 | O que aparece | O que fazer |
 |---|---|
 | "arquivo SELF cifrado" | O dump ainda está cifrado. É preciso o já decifrado, feito no seu PS4 |
-| "NÃO é o que foi testado" | É outra versão do jogo, ou falta o update 1.02. Pode não funcionar |
+| "Não dá para conferir a versão daqui" | É só um aviso: o montador não traz dados do jogo para comparar. Veja se o seu é o CUSA01593 com o update 1.02 |
 | "Faltam arquivos do jogo" com `partition_op_patch_ps4.cpk` | Falta indicar a pasta do update 1.02 |
 | "Não achei o devkitPro" | Instale-o, ou diga a pasta dele na variável `DEVKITPRO_DIR` |
 | "A compilação falhou" | O motivo está em `out\montagem.txt` |

@@ -1,4 +1,4 @@
-/* The 383 imports the game needs from the system (docs/IMPORTS.md): id, name, is data. */
+/* The 383 imports the game needs from the system (names of the public list of shadPS4): id, name, is data. */
 X("s1--uE9mBFw#libSceAudioOut", "sceAudioOutClose", 0)
 X("JfEPXVxhFqA#libSceAudioOut", "sceAudioOutInit", 0)
 X("ekNvsT22rsY#libSceAudioOut", "sceAudioOutOpen", 0)

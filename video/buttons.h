@@ -8,20 +8,21 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+/* Which textures they are is of the program, and not in the repository: without this file its own buttons stay. It has the two below */
+#if __has_include("../out/do-jogo/botoes.inc")
+#include "../out/do-jogo/botoes.inc"
+#else
+#define VICTORY_BUTTONS {0, Button::None} /* {hash, Button::A}, ... */
+#define VICTORY_BUTTON_RING 0
+#endif
 
 namespace Video {
 
 enum class Button { None, A, B, X, Y, L, R, ZL, ZR, StickR, StickRSmall, Plus };
 struct ButtonTexture { uint64_t name; Button button; };
 /* Those of 8_8_8_8 have blue first; the others are BC3 */
-constexpr ButtonTexture ButtonTextures[] = {
-    {0x0000000000000000, Button::B},  {0x0000000000000000, Button::A},  {0x0000000000000000, Button::Y},      {0x0000000000000000, Button::X},
-    {0x0000000000000000, Button::ZL}, {0x0000000000000000, Button::ZR}, {0x0000000000000000, Button::R},      {0x0000000000000000, Button::StickR},
-    {0x0000000000000000, Button::Plus},
-    {0x0000000000000000, Button::B},  {0x0000000000000000, Button::L},  {0x0000000000000000, Button::R},      {0x0000000000000000, Button::StickRSmall},
-    {0x0000000000000000, Button::ZL},
-};
-constexpr uint64_t ButtonRing = 0x0000000000000000; // of the quiz, 256x256 in BC3: the four of the right side around a clock, in the same image
+constexpr ButtonTexture ButtonTextures[] = {VICTORY_BUTTONS};
+constexpr uint64_t ButtonRing = VICTORY_BUTTON_RING; // 256x256 in BC3: the four of the right side in the same image
 inline Button ButtonOf(uint64_t name) {
     for (const auto& t : ButtonTextures) if (t.name == name) return t.button;
     return Button::None;

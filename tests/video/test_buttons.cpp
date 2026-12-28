@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
         CHECK(file);
         fwrite(start.data(), 1, 148, file), fwrite(data.data(), 1, data.size(), file), fclose(file);
     }
-    CHECK(ButtonOf(ButtonTextures[0].name) == Button::B && ButtonOf(1) == Button::None);
+    for (const auto& t : ButtonTextures) CHECK(ButtonOf(t.name) == t.button);
+    CHECK(ButtonOf(1) == Button::None);
     printf("botões do Switch: ok\n");
 }

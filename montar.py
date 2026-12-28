@@ -10,6 +10,7 @@ Nenhum arquivo do jogo é mudado. O resultado, em out/cartao, tem partes do jogo
 import argparse
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -28,22 +29,24 @@ SOURCES = {  # folder: (what must be there, where it comes from, commit)
 FILES = {"devkitA64/bin/aarch64-none-elf-gcc": "switch-dev", "tools/bin/nacptool": "switch-dev", "tools/bin/elf2nro": "switch-dev",
          "libnx/lib/libdeko3d.a": "switch-dev", "portlibs/switch/lib/libavcodec.a": "switch-ffmpeg"}
 COMMANDS = {"flex": "flex", "bison": "bison", "patch": "patch", "gcc": "gcc", "g++": "gcc", "git": "git", "awk": "gawk"}
-# What this was tested with, of the update 1.02: Module.mark, or the SHA-256 of the whole .prx (docs/IMPORTS.md)
-PROGRAMS = {
-    "eboot": {"0000000000000000000000000000000000000000000000000000000000000000"},
-    "libc": {"0000000000000000000000000000000000000000000000000000000000000000",
-             "0000000000000000000000000000000000000000000000000000000000000000"},
-    "libSceFios2": {"0000000000000000000000000000000000000000000000000000000000000000",
-                    "0000000000000000000000000000000000000000000000000000000000000000"},
-}
-DATA = {"battle": 0, "character": 0, "game": 0, "map": 0, "patch": 0,
-        "progress": 0, "sound": 0}
-DATA = {f"data/PS4/partition_op_{name}_ps4.cpk": size for name, size in DATA.items()}
+# {program: what its content may be, as Module.mark or the SHA-256 of the whole file} and {file: its size}, of what this was tested with.
+# They come from TESTED, which is not in the repository. Without it, what is here cannot be compared.
+TESTED = ROOT / "out/do-jogo/testado.json"
+PROGRAMS = {"eboot": set(), "libc": set(), "libSceFios2": set()}
+DATA = {f"data/PS4/partition_op_{name}_ps4.cpk": None for name in ("battle", "character", "game", "map", "patch", "progress", "sound")}
 MOVIES = ("data/PS4/movie/mainmode.mp4", "data/PS4/movie/US/opening_movie_US.mp4", "data/PS4/movie/US/staffroll_US.mp4")
 
 
 class Stop(Exception):
     """What went wrong and what to do, for who is building."""
+
+
+def load_tested():
+    if TESTED.is_file():
+        tested = json.loads(TESTED.read_text("utf-8"))
+        for name, marks in tested["programas"].items():
+            PROGRAMS[name].update(marks)
+        DATA.update(tested["dados"])
 
 
 def say(text=""):
@@ -204,7 +207,10 @@ def check_game(folders, yes):
             raise Stop(f"Não achei o {what} em: {', '.join(map(str, folders))}{more}")
     say("Programa do jogo:")
     for name, (file, _, mark) in chosen.items():
-        say(f"  {name}: {file}\n    {'o mesmo que foi testado' if tested[name] else 'NÃO é o que foi testado'}, conteúdo {mark}")
+        what = "o mesmo que foi testado, " if tested[name] else "NÃO é o que foi testado, " if PROGRAMS[name] else ""
+        say(f"  {name}: {file}\n    {what}conteúdo {mark}")
+    if not all(PROGRAMS.values()):
+        say("  Não dá para conferir a versão daqui. Só o jogo CUSA01593 com o update 1.02 foi testado: veja se é o seu.")
 
     # The update goes over the game: the folder of the chosen program is the last one
     roots.sort(key=lambda root: root == chosen["eboot"][0].parent)
@@ -218,14 +224,14 @@ def check_game(folders, yes):
         raise Stop("Faltam arquivos do jogo:\n" + "\n".join(f"  {name}" for name in lost) +
                    ("\nO partition_op_patch_ps4.cpk é do update 1.02: indique também a pasta dele." if any("patch" in n for n in lost) else ""))
     odd = [f"  {name}: {lower[name.lower()].stat().st_size} bytes, e não {size}" for name, size in DATA.items()
-           if lower[name.lower()].stat().st_size != size]
+           if size not in (None, lower[name.lower()].stat().st_size)]
     if odd:
         say("Tamanho diferente do que foi testado (cópia incompleta, outra versão ou arquivo mudado):\n" + "\n".join(odd))
     for name in MOVIES:
         if name.lower() not in lower:
             say(f"Aviso: sem o filme {name}")
     say(f"Dados do jogo: {len(data)} arquivos, {sum(f.stat().st_size for f in data.values()) / 1e9:.1f} GB")
-    if (odd or not all(tested.values())) and not ask("Só o jogo CUSA01593 com o update 1.02 foi testado. Continuar mesmo assim?", yes):
+    if (odd or any(PROGRAMS[name] and not tested[name] for name in tested)) and not ask("Só o jogo CUSA01593 com o update 1.02 foi testado. Continuar mesmo assim?", yes):
         raise Stop("Montagem cancelada.")
     return chosen, data
 
@@ -287,6 +293,7 @@ def main():
     version = (ROOT / "version.txt").read_text("utf-8").strip()
     LOG.write_text("", "utf-8")
     say(f"Victory-Nx {version}")
+    load_tested()
     try:
         folders = arguments.pastas
         if not folders:

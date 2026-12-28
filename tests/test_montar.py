@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What montar.py says of the folders that it receives. test_montar.py FOLDER (with the files of tests/recomp/build.sh)"""
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -55,11 +56,17 @@ with tempfile.TemporaryDirectory() as folder:
     assert result is None and "battle" not in text and "patch" in text, text
     write(update, {name: b"update" for name in names if "patch" in name or "game" in name})
 
+    (_, data), text = check(game, update, yes=False)  # with nothing to compare with, it asks nothing
+    assert set(data) == set(names) and "Não dá para conferir a versão" in text and "foi testado, " not in text and "Tamanho" not in text, text
+    montar.TESTED = folder / "testado.json"
+    montar.TESTED.write_text(json.dumps({"programas": {name: ["outro"] for name in montar.PROGRAMS}, "dados": dict.fromkeys(names, 5)}), "utf-8")
+    montar.load_tested()
+
     for pair in ((game, update), (update, game), (folder,)):  # in any order, or both inside another one
         (chosen, data), text = check(*pair)
         assert chosen["eboot"][0] == update / "EBOOT.BIN" and chosen["eboot"][1][:4] == b"\x7fELF" and "NÃO é o que foi testado" in text, text
         assert set(data) == set(names) and all((data[n].read_bytes() == b"update") == ("patch" in n or "game" in n) for n in names), data
-        assert "Tamanho diferente" in text and "sem o filme" in text
+        assert "Tamanho diferente" in text and "sem o filme" in text and "conferir a versão" not in text, text
     montar.input = lambda question: "n"
     assert "cancelada" in check(game, update, yes=False)[1]
 

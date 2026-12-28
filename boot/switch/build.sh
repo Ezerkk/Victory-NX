@@ -34,11 +34,11 @@ for source in "$folder"/*.c recomp/runtime/*.c; do objects+=("$folder/obj/$(base
 printf '%s\n' "${objects[@]}" > "$out/objects.txt" # a game has too many for one command line
 # The functions that work the most go together: they are spread among tens of megabytes, and the processor only remembers where a
 # few of the pages with them are. Nothing else changes in them. Which ones: what a perfil.txt of the console, in FOLDER, says, or
-# boot/together.txt, that was made from one.
-near=()
-if [[ -f $folder/perfil.txt || $name == jogo ]]; then
+# out/do-jogo/juntas.txt, that was made from one and is not in the repository. Without any of them, they stay where they are.
+near=() known=out/do-jogo/juntas.txt
+if [[ -f $folder/perfil.txt || ( $name == jogo && -f $known ) ]]; then
     { echo '.text : { KEEP (*(.crt0))' # the program starts at the first byte
-      if [[ ! -f $folder/perfil.txt ]]; then sed -n "s/^[0-9a-f]\+$/*(.text.${name}_f_&)/p" boot/together.txt; else awk -v name="$name" '$1 == "traduzido" { t = $5; for (i = 6; i <= NF; ++i) t = t " " $i; if (!(t in n)) { n[t] = ++many }
+      if [[ ! -f $folder/perfil.txt ]]; then sed -n "s/^[0-9a-f]\+$/*(.text.${name}_f_&)/p" "$known"; else awk -v name="$name" '$1 == "traduzido" { t = $5; for (i = 6; i <= NF; ++i) t = t " " $i; if (!(t in n)) { n[t] = ++many }
                                                if (!($2 in seen)) { seen[$2] = 1; print n[t], ++k, "*(.text." name "_f_" substr($2, 3) ")" } }' "$folder/perfil.txt" |
           sort -n -k1,1 -k2,2 | cut -d' ' -f3-; fi
       echo '}'; } > "$out/near.txt"

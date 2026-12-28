@@ -29,7 +29,7 @@ class Problem(unittest.TestCase):
         self.assertIsNone(check_repo.problem("docs/imagens/menu.png", png, 65748))
 
     def test_allowed(self):
-        for p in ("README.md", "src/event_flag.c", "tools/check_repo.py", ".gitignore", "docs/IMPORTS.md"):
+        for p in ("README.md", "src/event_flag.c", "tools/check_repo.py", ".gitignore", "docs/INSTALAR.md"):
             self.assertIsNone(check_repo.problem(p, b"# texto", 100), p)
 
 
