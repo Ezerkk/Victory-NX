@@ -49,7 +49,7 @@ switch/victory-nx/jogo/data/PS4/...
 
 1. No Sphaira, crie um atalho (forwarder) do `jogo.nro`, com **endereços de 39 bits** e **4 núcleos**, e abra o jogo por ele. Pelo Álbum o console dá pouca memória aos programas, e o jogo pode não abrir.
 2. Enquanto o jogo carrega, aparece uma tela com o ícone do Victory-Nx.
-3. Na primeira vez que cada cena aparece há umas travadas: o console está preparando os shaders. Eles ficam guardados no cartão, e da próxima vez não são refeitos.
+3. **Na primeira luta em cada cenário a tela pode ficar preta por uns 25 segundos, ou mais.** Não feche o jogo: o console está preparando os shaders. Há também umas travadas quando um golpe ou personagem aparece pela primeira vez. O que foi preparado fica guardado no cartão, e da próxima vez é bem mais rápido.
 
 ## No jogo
 
