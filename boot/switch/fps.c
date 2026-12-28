@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * The conversation with SaltyNX, whose commands are the numbers below. It has one session at a time, for everyone, and may be
- * busy: this goes in a thread of its own, which ends when it has the memory. Without SaltyNX nothing happens. */
+ * The conversation with SaltyNX, whose commands are the numbers below. The system lets an application have one session with a
+ * port that has a name, and the one of libnx is with "sm:", which gives the services: it is closed, SaltyNX has its place for
+ * some milliseconds, and it is opened again. So this is before there is any other thread, that could want a service.
+ * Without SaltyNX nothing happens. */
 #include "fps_shared.h"
 #include "../fps.h"
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <switch.h>
 
-enum { SALTY_END = 0, SALTY_RESERVE = 6, SALTY_MEMORY = 7, NOT_FOUND = 0xf201, TRIES = 50 };
+enum { SALTY_END = 0, SALTY_RESERVE = 6, SALTY_MEMORY = 7, NOT_FOUND = 0xf201 };
 static volatile FpsBlock *_Atomic shared;
 static SharedMemory memory;
 
@@ -37,28 +38,27 @@ static Result ask(Service *salty) {
     atomic_store(&shared, block);
     return 0;
 }
-static void *start(void *nothing) {
+void fps_start(void) {
     /* Not serviceCreate, which asks for something that SaltyNX takes for another command */
     Service salty = {.own_handle = 1};
     Result result = 0;
-    for (int i = 0; i < TRIES; ++i) {
+    smExit();
+    for (int i = 0; i < 100; ++i) { /* until the other side of "sm:" is closed too, or who else talks to SaltyNX has ended */
         result = svcConnectToNamedPort(&salty.session, "SaltySD");
         if (R_SUCCEEDED(result) || result == NOT_FOUND) break;
-        svcSleepThread(100000000);
+        svcSleepThread(10000000);
     }
     if (R_SUCCEEDED(result)) {
         result = ask(&salty);
         serviceDispatch(&salty, SALTY_END); /* the answer is that the session ended */
         svcCloseHandle(salty.session);
     }
+    Result services = 0;
+    for (int i = 0; i < 1000 && R_FAILED(services = smInitialize()); ++i) svcSleepThread(10000000);
+    if (R_FAILED(services)) printf("quadros por segundo: os serviços do sistema não voltaram (%#x)\n", services);
     if (R_SUCCEEDED(result)) puts("quadros por segundo: o Status Monitor pode ler");
     else if (result == NOT_FOUND) puts("quadros por segundo: sem o SaltyNX, o Status Monitor não tem de onde ler");
     else printf("quadros por segundo: o SaltyNX não deu a memória (%#x)\n", result);
-    return nothing;
-}
-void fps_start(void) {
-    pthread_t thread;
-    if (!pthread_create(&thread, NULL, start, NULL)) pthread_detach(thread);
 }
 
 void fps_shown(void) {
