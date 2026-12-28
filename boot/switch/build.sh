@@ -49,6 +49,7 @@ fi
 start=$("$DKP/devkitA64/bin/aarch64-none-elf-nm" "$out/$name.elf" | awk '$3 == "_start" { print $1 }')
 [[ $start =~ ^0+$ ]] || { echo "o programa não começa no primeiro byte: $start"; exit 1; }
 cp "$folder/image.bin" "$out/romfs/image.bin"
-"$DKP/tools/bin/nacptool" --create "Victory-Nx: $name" "Ezerkk" "$version" "$out/$name.nacp"
-"$DKP/tools/bin/elf2nro" "$out/$name.elf" "$folder/$name.nro" --icon="$DEVKITPRO/libnx/default_icon.jpg" --nacp="$out/$name.nacp" --romfsdir="$out/romfs"
+title="Victory-Nx"; [[ $name == jogo ]] || title+=": $name"
+"$DKP/tools/bin/nacptool" --create "$title" "Ezerkk" "$version" "$out/$name.nacp"
+"$DKP/tools/bin/elf2nro" "$out/$name.elf" "$folder/$name.nro" --icon=docs/imagens/icone.jpg --nacp="$out/$name.nacp" --romfsdir="$out/romfs"
 echo "Switch: $folder/$name.nro ($(stat -c %s "$folder/$name.nro") bytes)"

@@ -1,5 +1,7 @@
 # Victory-Nx
 
+<img src="docs/imagens/icone.jpg" width="128" alt="Ícone do Victory-Nx">
+
 Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para o **Nintendo Switch** desbloqueado.
 
 > **Nenhum arquivo do jogo está aqui**, nem nada gerado a partir dele. Quando o port funcionar, cada pessoa vai gerar a própria versão no seu computador, com o dump do próprio console.

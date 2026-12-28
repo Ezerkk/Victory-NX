@@ -50,6 +50,8 @@ O que já foi reaproveitado:
 
 Todo arquivo reaproveitado mantém a origem no cabeçalho e entra nesta tabela.
 
+O ícone (`docs/imagens/`) foi desenhado para este projeto, só com formas, sem fontes nem imagens do jogo.
+
 ## Projetos de referência
 
 | Projeto | Autor | Licença | Commit lido | Uso previsto |
