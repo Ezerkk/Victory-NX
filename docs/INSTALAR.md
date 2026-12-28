@@ -48,7 +48,8 @@ switch/victory-nx/jogo/data/PS4/...
 ## 4. Abrir
 
 1. No Sphaira, crie um atalho (forwarder) do `jogo.nro`, com **endereços de 39 bits** e **4 núcleos**, e abra o jogo por ele. Pelo Álbum o console dá pouca memória aos programas, e o jogo pode não abrir.
-2. Na primeira vez que cada cena aparece há umas travadas: o console está preparando os shaders. Eles ficam guardados no cartão, e da próxima vez não são refeitos.
+2. Enquanto o jogo carrega, aparece uma tela com o ícone do Victory-Nx.
+3. Na primeira vez que cada cena aparece há umas travadas: o console está preparando os shaders. Eles ficam guardados no cartão, e da próxima vez não são refeitos.
 
 ## No jogo
 
@@ -79,6 +80,7 @@ Não passe adiante nem a DLL nem o `limitlessnx-network.pack` que sai dela.
 | "Faltam arquivos do jogo" com `partition_op_patch_ps4.cpk` | Falta indicar a pasta do update 1.02 |
 | "Não achei o devkitPro" | Instale-o, ou diga a pasta dele na variável `DEVKITPRO_DIR` |
 | "A compilação falhou" | O motivo está em `out\montagem.txt` |
+| A tela do ícone não sai, passado meio minuto | Aperte os dois analógicos juntos: aparece o que o programa está fazendo |
 | O jogo fecha ou para no console | O motivo está em `switch/victory-nx/jogo.txt`, no cartão |
 
 Para avisar de um defeito, abra uma "issue" e junte o `jogo.txt` (ou o `montagem.txt`) e o que você estava fazendo. O `montagem.txt` mostra o nome das suas pastas: apague o que não quiser mostrar. **Não junte arquivos do jogo, nem o `jogo.nro`, nem as pastas `jogo` e `shaders`.**

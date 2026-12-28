@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # FOLDER/NAME.nro, for boot/build.sh. The translated code is compiled by recomp/compile.sh, which only does what changed.
+# OPENING=1, as montar.py does: a drawing instead of the text while the program loads (boot/opening.h).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 folder=$1 name=$2
@@ -26,7 +27,7 @@ compile() { # source, more flags
 for source in "${core_sources[@]}"; do compile "$source" "${switch_core_flags[@]}"; done
 drawing=(-DDRAWING -Ivideo -Ishaders "${switch_films_flags[@]}")
 for source in "${boot_sources[@]}" "${switch_sources[@]}" boot/switch/drawing.c; do compile "$source" "${translated[@]}" "${boot_flags[@]}" "${switch_flags[@]}" "${drawing[@]}"; done
-compile boot/switch/main.c "${translated[@]}" "${boot_flags[@]}" "${drawing[@]}" "-DGAME_IMAGE=${name}_image" "-DVERSION=\"$version\""
+compile boot/switch/main.c "${translated[@]}" "${boot_flags[@]}" "${drawing[@]}" "-DGAME_IMAGE=${name}_image" "-DVERSION=\"$version\"" "-DNUMBER=\"$number\"" "-DOPENING=${OPENING:-0}"
 for source in switch/{demand,demand_switch,page}.c switch/demand_entry.S; do compile "$source"; done
 for pid in "${pids[@]}"; do wait "$pid"; done
 for source in "$folder"/*.c recomp/runtime/*.c; do objects+=("$folder/obj/$(basename "${source%.c}").o"); done

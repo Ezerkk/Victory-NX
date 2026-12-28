@@ -56,6 +56,7 @@ card=victory-nx/out/cartao/switch/victory-nx
 [[ $(head -c 20 "$card/jogo.nro" | tail -c 4) == NRO0 && $(< "$card/jogo/data/PS4/partition_op_game_ps4.cpk") == "do update" ]]
 [[ $(find "$card" -type f | wc -l) == 8 ]] || { find "$card" -type f; exit 1; }
 if grep -a -q "meu jogo" "$card/jogo.nro"; then echo "o programa diz em que pasta foi feito"; exit 1; fi
+grep -a -q "Abrindo o jogo" "$card/jogo.nro" || { echo "sem a tela de abertura"; exit 1; }
 started=$SECONDS
 "$PY" victory-nx/montar.py "meu jogo" "meu update" --sim > de-novo.txt
 grep -q "já estava pronta" de-novo.txt

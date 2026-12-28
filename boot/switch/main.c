@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Runs a translated program on the console and shows what it and the system say, until it stops. The same text goes to
  * sdmc:/switch/victory-nx/jogo.txt. The program's files are in sdmc:/switch/victory-nx/jogo, and what it writes goes to
- * sdmc:/switch/victory-nx/dados. */
+ * sdmc:/switch/victory-nx/dados. With OPENING, the text is only on the screen if it stops or if it is asked for: before the first
+ * image there is a drawing (opening.h). */
 #include "../boot.h"
 #include "../drawing.h"
 #include "../menu.h"
+#include "../opening.h"
 #include "../../switch/demand.h"
 #include "../../switch/exception.h"
 #include "../../switch/page.h"
@@ -186,9 +188,36 @@ static void photos(u64 now, bool pressed) { /* at those times, and when who play
     printf("foto %u, aos %u s da primeira imagem: %s\n", taken_count, (unsigned)((now - first) / 1000000000), good ? name : "não consegui salvar");
 }
 
-static void open_screen(Framebuffer *screen) { /* for the text */
+static void open_screen(Framebuffer *screen) { /* for the text and the opening */
     framebufferCreate(screen, nwindowGetDefault(), PAGE_WIDTH, PAGE_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
     framebufferMakeLinear(screen);
+}
+
+static void show_page(Framebuffer *screen, const uint16_t *font, bool ended) {
+    u32 stride;
+    Page page = {(uint32_t *)framebufferBegin(screen, &stride), font};
+    page_clear(&page);
+    page_text(&page, 1, 0, RGB(255, 150, 60), ended ? "Victory-Nx: parou. Aperte + para sair; o texto está em " FOLDER "/jogo.txt"
+                                                    : "Victory-Nx: rodando. + e -: sair. Os dois analógicos: imagem. - e analógico direito: menu");
+    for (int i = 0; i < SHOWN; ++i) {
+        const char *line = lines[(line_count + 1 + i) % SHOWN];
+        page_text(&page, 1, i + 2, !strncmp(line, "PAROU", 5) ? RGB(255, 100, 100) : RGB(235, 235, 245), line);
+    }
+    framebufferEnd(screen);
+}
+/* It stays on the screen: it is drawn again only when it changes, not to take time from who loads the program */
+enum { NOTHING, OPENED, SLOW, SLOW_AFTER = 30 /* seconds */ };
+static int show_opening(Framebuffer *screen, const uint16_t *font, int drawn, u64 since) {
+    const int now = since > SLOW_AFTER * 1000000000ull ? SLOW : OPENED;
+    if (now == drawn) {
+        svcSleepThread(16000000);
+        return drawn;
+    }
+    u32 stride;
+    Page page = {(uint32_t *)framebufferBegin(screen, &stride), font};
+    opening_draw(&page, "Victory-Nx " NUMBER, now == SLOW);
+    framebufferEnd(screen);
+    return now;
 }
 
 /* ---- The menu over the image (menu.h), and what is chosen in it ---- */
@@ -293,7 +322,9 @@ int main(void) {
         atomic_store(&stopped, true);
     }
 
+    const u64 began = armTicksToNs(armGetSystemTick());
     u64 saved = 0;
+    int drawn = NOTHING; /* of the opening */
     bool image = false, text = false; /* what has the screen, and what was asked to have it */
     hidInitializeTouchScreen();
     bool touched = false;
@@ -327,6 +358,7 @@ int main(void) {
         }
         photos(now, buttons & HidNpadButton_Minus && buttons & HidNpadButton_StickL);
         const bool wanted = drawing_something() && !text && !atomic_load(&stopped);
+        if (wanted != image) drawn = NOTHING; /* the screen is made again */
         if (wanted && !image) {
             framebufferClose(&screen);
             image = drawing_window(nwindowGetDefault());
@@ -347,16 +379,11 @@ int main(void) {
             svcSleepThread(16000000);
             continue;
         }
-        u32 stride;
-        Page page = {(uint32_t *)framebufferBegin(&screen, &stride), font};
-        page_clear(&page);
-        page_text(&page, 1, 0, RGB(255, 150, 60), atomic_load(&stopped) ? "Victory-Nx: parou. Aperte + para sair; o texto está em " FOLDER "/jogo.txt"
-                                                                       : "Victory-Nx: rodando. + e -: sair. Os dois analógicos: imagem. - e analógico direito: menu");
-        for (int i = 0; i < SHOWN; ++i) {
-            const char *line = lines[(line_count + 1 + i) % SHOWN];
-            page_text(&page, 1, i + 2, !strncmp(line, "PAROU", 5) ? RGB(255, 100, 100) : RGB(235, 235, 245), line);
+        if (OPENING && !text && !atomic_load(&stopped)) drawn = show_opening(&screen, font, drawn, now - began);
+        else {
+            drawn = NOTHING;
+            show_page(&screen, font, atomic_load(&stopped));
         }
-        framebufferEnd(&screen);
     }
     if (menu.open) options_save(&options, OPTIONS_FILE);
     save_output();

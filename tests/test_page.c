@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "check.h"
+#include "../boot/opening.h"
 #include "../switch/page.h"
 #include <string.h>
 
@@ -36,6 +37,20 @@ int main(void) {
     CHECK_EQ(page_text(&p, PAGE_COLUMNS, 0, 1, "x"), PAGE_COLUMNS); CHECK_EQ(page_text(&p, 0, 0, 1, "\xc3"), 1);
     CHECK_EQ(page_text(&p, PAGE_COLUMNS - 1, 0, 1, "\xc3\x89"), PAGE_COLUMNS); CHECK_EQ(page_text(&p, PAGE_COLUMNS - 1, PAGE_ROWS - 1, 1, "\xc3\x87"), PAGE_COLUMNS); /* marks at the edges */
     CHECK_EQ(page_text(&p, 0, 0, 1, "ab\ncd"), 2);
+    for (int i = 0; i < PAGE_WIDTH; ++i) { CHECK_EQ(memory[i], 0x12345678); CHECK_EQ(p.pixels[n + (size_t)i], 0x12345678); }
+    /* the opening: all of the page and nothing outside it, the letter in the middle, and one more line when it takes long */
+    page_clear(&p);
+    opening_draw(&p, "x", false);
+    for (size_t i = 0; i < n; ++i) CHECK_EQ(p.pixels[i] >> 24, 0xff);
+#define SEEN(x, y) p.pixels[(y) * PAGE_WIDTH + (x)]
+    CHECK_EQ((SEEN(630, 400) & 0xff) > 0xf0, 1);                                    /* yellow */
+    CHECK_EQ((SEEN(420, 360) & 0xff) > (SEEN(420, 360) >> 16 & 0xff), 1);           /* red */
+    CHECK_EQ((SEEN(860, 360) & 0xff) < (SEEN(860, 360) >> 16 & 0xff), 1);           /* blue */
+    const uint32_t under = SEEN(200, 27 * LINE);
+    opening_draw(&p, "x", true);
+    int changed = 0;
+    for (int y = 27 * LINE; y < 28 * LINE; ++y) for (int x = 0; x < PAGE_WIDTH; ++x) changed += SEEN(x, y) != under;
+    CHECK_EQ(changed > 0, 1);
     for (int i = 0; i < PAGE_WIDTH; ++i) { CHECK_EQ(memory[i], 0x12345678); CHECK_EQ(p.pixels[n + (size_t)i], 0x12345678); }
     puts("page: ok"); return 0;
 }
