@@ -25,7 +25,7 @@ O montador:
 
 1. confere as ferramentas e baixa as que faltam;
 2. confere se o jogo é a versão testada e se não falta nenhum arquivo;
-3. traduz o programa do jogo e o compila para o Switch, o que leva alguns minutos (na primeira vez, uns 10 num PC de 12 núcleos, e mais num menor);
+3. traduz o programa do jogo e o compila para o Switch, o que leva alguns minutos (na primeira vez, uns 7 num PC de 12 núcleos, e mais num menor);
 4. deixa tudo pronto em `out\cartao`.
 
 Seus arquivos do jogo só são lidos, nunca mudados. Rodar de novo, com uma versão nova do Victory-Nx, refaz só o que mudou.

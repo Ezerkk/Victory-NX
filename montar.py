@@ -28,12 +28,12 @@ SOURCES = {  # folder: (what must be there, where it comes from, commit)
 FILES = {"devkitA64/bin/aarch64-none-elf-gcc": "switch-dev", "tools/bin/nacptool": "switch-dev", "tools/bin/elf2nro": "switch-dev",
          "libnx/lib/libdeko3d.a": "switch-dev", "portlibs/switch/lib/libavcodec.a": "switch-ffmpeg"}
 COMMANDS = {"flex": "flex", "bison": "bison", "patch": "patch", "gcc": "gcc", "g++": "gcc", "git": "git", "awk": "gawk"}
-# The files that this was tested with, of the update 1.02 (docs/IMPORTS.md): Module.mark, or the SHA-256 of the whole file
+# What this was tested with, of the update 1.02: Module.mark, or the SHA-256 of the whole .prx (docs/IMPORTS.md)
 PROGRAMS = {
     "eboot": {"0000000000000000000000000000000000000000000000000000000000000000"},
-    "libc": {"9190c68ea3e1f5cec45c9ec98c9b3b5963241a213bce357c956e82477779d5e9",
+    "libc": {"0000000000000000000000000000000000000000000000000000000000000000",
              "0000000000000000000000000000000000000000000000000000000000000000"},
-    "libSceFios2": {"8d52cf49b87b8127a071d8a66f12af7e49277bcde6c8c87d4a0a59aab8211f32",
+    "libSceFios2": {"0000000000000000000000000000000000000000000000000000000000000000",
                     "0000000000000000000000000000000000000000000000000000000000000000"},
 }
 DATA = {"battle": 0, "character": 0, "game": 0, "map": 0, "patch": 0,
