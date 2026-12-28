@@ -9,7 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { FPS_MAGIC = 0x465053, FPS_MEMORY = 0x1000, FPS_TICKS = 10 };
+/* The first 4 bytes are not for blocks: SaltyNX writes how many times a second the screen changes in the second one */
+enum { FPS_MAGIC = 0x465053, FPS_MEMORY = 0x1000, FPS_START = 4, FPS_TICKS = 10 };
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint8_t fps; /* of the last whole second */
@@ -26,7 +27,7 @@ _Static_assert(offsetof(FpsBlock, ticks) == 15 && offsetof(FpsBlock, frames) == 
 
 /* The block of the last time the program ran is still there: SaltyNX only cleans the memory for the games it goes into */
 static inline volatile FpsBlock *fps_find(void *memory) {
-    for (size_t at = 0; at + sizeof(FpsBlock) <= FPS_MEMORY; at += 4) {
+    for (size_t at = FPS_START; at + sizeof(FpsBlock) <= FPS_MEMORY; at += 4) {
         uint32_t magic;
         memcpy(&magic, (char *)memory + at, sizeof magic);
         if (magic == FPS_MAGIC) return (volatile FpsBlock *)((char *)memory + at);

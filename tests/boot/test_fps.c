@@ -53,6 +53,12 @@ int main(void) {
     memset(memory, 0, sizeof memory);
     memcpy(memory + FPS_MEMORY - 4, "SPF", 4); /* a block does not fit there */
     CHECK(!fps_find(memory));
+    memset(memory, 0, sizeof memory);
+    fps_make(memory); /* the screen's rate would go over this one */
+    CHECK(!fps_find(memory));
+    fps_make(memory + FPS_START);
+    memory[1] = 60;
+    CHECK(fps_find(memory) == (volatile FpsBlock *)(memory + FPS_START));
     puts("quadros por segundo para o Status Monitor: certo");
     return 0;
 }
