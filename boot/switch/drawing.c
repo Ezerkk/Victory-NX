@@ -101,7 +101,7 @@ void video_reads(uint64_t address, uint32_t size) {
     ahead_read(address, size);
     guest_memory_card_reads(address, size, false);
 }
-void video_shown(void) { fps_shown(); }
+void video_shown(uint32_t width, uint32_t height) { fps_shown(width, height); }
 /* A frame that needs many shaders and textures that are not ready keeps the last image in the screen, for seconds when a fight
  * begins: until it ends, the processor goes in the mode for loading. A frame of a fight takes some 7 ms of this */
 enum { LONG_MS = 100 };

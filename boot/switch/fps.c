@@ -64,12 +64,13 @@ void fps_start(void) {
     else printf("quadros por segundo: o SaltyNX não deu a memória (%#x)\n", result);
 }
 
-void fps_shown(void) {
+void fps_shown(uint32_t width, uint32_t height) {
     static FpsClock clock;
     volatile FpsBlock *const block = atomic_load_explicit(&shared, memory_order_acquire);
     if (!block) return;
     static bool read, lost;
     if (!lost && block->magic != FPS_MAGIC) lost = true, puts("quadros por segundo: alguém escreveu por cima do bloco");
     if (!read && clock.last && !block->alive) read = true, puts("quadros por segundo: alguém está lendo");
+    fps_size(block, width, height);
     fps_frame(block, &clock, armGetSystemTick(), armGetSystemTickFreq());
 }

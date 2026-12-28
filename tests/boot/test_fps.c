@@ -39,6 +39,17 @@ int main(void) {
     }
     CHECK(block->fps == 50 && fabsf(shown(312) - 50) < .1f);
 
+    uint16_t sizes[48], same[48] = {1280, 720, 1, [24] = 1280, 720, 1};
+    fps_size(block, 1280, 720);
+    memcpy(sizes, memory + 312 + 60, sizeof sizes);
+    CHECK(!memcmp(sizes, same, sizeof sizes) && memory[312 + 14] == 4); /* it is shown from 1 on */
+    memset(memory + 312 + 64, 0xff, 2); /* the question of who reads the resolution, and what it waits for */
+    fps_size(block, 0, 0);              /* not known: the last one stays */
+    CHECK(memory[312 + 64] == 0xff);
+    fps_size(block, 1920, 1080);
+    memcpy(sizes, memory + 312 + 60, sizeof sizes);
+    CHECK(sizes[0] == 1920 && sizes[1] == 1080 && sizes[2] == 1 && sizes[24] == 1920 && !sizes[3] && !sizes[27]);
+
     block->alive = false; /* the question of who reads */
     fps_frame(block, &clock, now += HZ / 60, HZ);
     CHECK(memory[312 + 9] == 1);

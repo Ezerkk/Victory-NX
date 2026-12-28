@@ -2857,7 +2857,8 @@ extern "C" int video_present(uint64_t address, uint32_t width, uint32_t height, 
         else Clock(segment), Send();
         if (Broken() && stats.faults < MostFaults) Recover(false);
         dkQueuePresentImage(queue, swapchain, at);
-        video_shown();
+        video_shown(good ? Video::Larger(std::min(width, found->second.width), found->second.halves) : 0,
+                    good ? Video::Larger(std::min(height, found->second.height), found->second.halves) : 0);
     };
     if (swapchain) {
         if (made.image) show(made.image, false);
