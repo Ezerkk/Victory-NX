@@ -23,6 +23,7 @@ O que já foi reaproveitado:
 | `boot/census.c` | Registradores e cabeçalho dos shaders conforme `src/video_core/amdgpu` do shadPS4 |
 | `boot/pad.c`, `boot/audio.c` | Comportamento e códigos de erro conforme `port/src/runtime_pad.c` e `runtime_audio.c` do ps4_core, de HayatoG |
 | `boot/switch/host.c` | Botões conforme `switch/source/hle_pad.c` e fila do som conforme `switch/source/hle_audio.c` do OlympusPort, de KaueSantosOFC |
+| `boot/fps.h`, `boot/switch/fps.c` | Escritos para este projeto. A ordem dos campos do bloco é a que o [Status Monitor](https://github.com/masagrator/Status-Monitor-Overlay) (GPL-2.0) lê, de masagrator, também na versão de [ppkantorski](https://github.com/ppkantorski/Status-Monitor-Overlay); os números dos comandos são os do [SaltyNX](https://github.com/masagrator/SaltyNX), de masagrator, a partir do original de shinyquagsire23. Nenhum código do SaltyNX foi copiado |
 | `boot/mix.c` | Como 8 canais viram 2 conforme `switch/source/hle_audio.c` do OlympusPort, de KaueSantosOFC |
 | `shaders/translate.cpp` | Adaptado de `gow3_shader.cpp` e `gow3_render_dk.cpp`, em `switch/gpulib/shim` do OlympusPort, de KaueSantosOFC, com partes de `vk_pipeline_cache.cpp` do shadPS4 |
 | `shaders/saved.cpp` | Escrito para este projeto; a escolha do que guardar de cada shader segue `vk_pipeline_serialization.cpp` do shadPS4 |

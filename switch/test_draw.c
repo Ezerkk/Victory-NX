@@ -471,6 +471,7 @@ static void test_screen(void) {
 /* The brightness as a game corrects it, from a texture of 8 bits, from one of 4 and from one of 5 with 1 of alpha, on a surface that goes back to the
  * memory, in the tiles of the PS4 */
 void video_reads(uint64_t address, uint32_t size) { (void)address, (void)size; }
+void video_shown(void) {}
 int video_returns(uint64_t address) { return address >= (uintptr_t)memory && address < (uintptr_t)memory + TEST_MEMORY; }
 static void test_light(void) {
     static uint8_t back[sizeof pixels];

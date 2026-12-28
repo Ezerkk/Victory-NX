@@ -9,6 +9,7 @@
 #include "../../switch/exception.h"
 #include "../../switch/page.h"
 #include "profile.h"
+#include "fps_shared.h"
 #include "speed.h"
 #include <malloc.h>
 #include <pthread.h>
@@ -276,6 +277,7 @@ int main(void) {
     open_screen(&screen);
     exception_handler = catch_crash;
     speed_start();
+    fps_start();
     options = options_load(OPTIONS_FILE);
     AppletOperationMode mode = appletGetOperationMode();
     docked = mode == AppletOperationMode_Console;

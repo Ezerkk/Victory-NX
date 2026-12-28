@@ -51,6 +51,8 @@ clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_access.c -o "$out/acc
 "./$out/access.exe"
 clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_pace.c -o "$out/pace.exe"
 "./$out/pace.exe"
+clang -std=gnu11 -O2 -Wall -Wextra -Werror tests/boot/test_fps.c -o "$out/fps.exe"
+"./$out/fps.exe"
 clang -std=gnu11 -O2 -Wall -Wextra -Werror -Irecomp/runtime -Isrc tests/boot/test_ahead.c -o "$out/ahead.exe"
 "./$out/ahead.exe"
 clang -std=gnu23 -O2 -Wall -Wextra -Werror -Iboot tests/boot/test_options.c boot/options.c boot/menu.c switch/page.c -o "$out/options.exe"

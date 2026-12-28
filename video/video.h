@@ -70,6 +70,8 @@ typedef struct {
 int video_returns(uint64_t address);
 /* To who uses it: this of the program's memory was read for the frame */
 void video_reads(uint64_t address, uint32_t size);
+/* An image goes to the screen: of the program, or a generated one */
+void video_shown(void);
 /* shaders: the folder for the ones that are ready, or NULL. 0: it failed */
 int video_start(const char *shaders, void (*say)(const char *));
 void video_window(void *window, uint32_t width, uint32_t height); /* a NWindow, where video_present shows, and the size of the image that it gets. NULL: nowhere, as at the start */
