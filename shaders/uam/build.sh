@@ -54,9 +54,11 @@ fi
 flags=(-O2 -DNDEBUG '-DPACKAGE_STRING="uam"' -DDESKTOP -D_USE_MATH_DEFINES -ffunction-sections -fdata-sections
        -fno-strict-aliasing -include shaders/uam/messages.h -I"$made" -I"$made/glsl" -I"$mesa" -I"$mesa/glsl" -I"$mesa/glsl/glcpp" -I"$uam/source")
 if [[ $where == pc ]]; then
-    command -v clang >/dev/null || PATH=$PATH:$tools/msys64/clang64/bin
-    cc=clang cxx=clang++ archiver=llvm-ar
-    flags+=(-mno-ms-bitfields -D__STDC_FORMAT_MACROS -D__USE_MINGW_ANSI_STDIO=1)
+    DKP=${DEVKITPRO_DIR:-/c/devkitPro}
+    source switch/pc_compiler.sh
+    cc=$pc_cc cxx=$pc_cxx archiver=$pc_archiver
+    if [[ $cc == clang ]]; then flags+=(-mno-ms-bitfields -D__STDC_FORMAT_MACROS -D__USE_MINGW_ANSI_STDIO=1); else flags+=(-D_GNU_SOURCE); fi
+    if [[ $cc != "$(cat "$out/compiler.txt" 2>/dev/null)" ]]; then rm -f "$out"/*.o; echo "$cc" > "$out/compiler.txt"; fi
 else
     DKP=${DEVKITPRO_DIR:-/c/devkitPro}
     our_flags=("${flags[@]}")

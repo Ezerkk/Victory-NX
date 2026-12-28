@@ -5,8 +5,9 @@
 /dump/
 /shader_cache/
 
-# Cloned by who builds (shaders/build.sh)
+# Downloaded by who builds (montar.py, shaders/build.sh)
 /external/OlympusPort/
+/external/python/
 
 # Files of the game, by name
 eboot*

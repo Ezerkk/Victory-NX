@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The PS4's executables: what their own dynamic table says, and how several of them become one image.
 
-Only a readable ELF is taken (ET_SCE_EXEC, ET_SCE_DYNEXEC or ET_SCE_DYNAMIC), not the SELF that holds it in an
-eboot.bin or .prx file. Every place comes from the file and is checked before use.
+What is taken is a readable ELF (ET_SCE_EXEC, ET_SCE_DYNEXEC or ET_SCE_DYNAMIC), or the SELF that holds it in an
+eboot.bin or .prx file when nothing in it is encrypted: there are no keys here, and nothing is decrypted. Every place
+comes from the file and is checked before use.
 
 The program goes first and each module after it. What a module exports is found by NID, library and module, as the
 PS4 does. An import gets a slot after the modules: its address stands for the function, so the code can call it, keep
@@ -14,10 +15,12 @@ Adapted from port/scripts/prepare.py, link_libc.py and link_modules.py of ps4_co
 thread-local storage of src/core/kernel/dynlib.cpp of shadPS4.
 """
 import collections
+import hashlib
 import struct
 
 PT_LOAD, PT_DYNAMIC, PT_TLS, PT_EH_FRAME = 1, 2, 7, 0x6474e550
 PT_SCE_DYNLIBDATA, PT_SCE_PROCPARAM, PT_SCE_RELRO = 0x61000000, 0x61000001, 0x61000010
+USED = {PT_LOAD, PT_DYNAMIC, PT_TLS, PT_EH_FRAME, PT_SCE_DYNLIBDATA, PT_SCE_PROCPARAM, PT_SCE_RELRO}
 TYPES = {0xfe00: "programa", 0xfe10: "programa", 0xfe18: "módulo"}
 DT_NEEDED, DT_INIT, DT_FINI = 1, 12, 13
 DT_MODULE_INFO, DT_NEEDED_MODULE, DT_EXPORT_LIB, DT_IMPORT_LIB = 0x6100000d, 0x6100000f, 0x61000013, 0x61000015
@@ -56,6 +59,52 @@ def part(data, offset, size, what):
     return data[offset:offset + size]
 
 
+def is_self(file):
+    return file[:4] == b"O\x15=\x1d"
+
+
+def plain(file):
+    """The ELF that a SELF holds. Any other file as it is."""
+    if not is_self(file):
+        return file
+    count, = struct.unpack("<H", part(file, 24, 2, "arquivo SELF"))
+    pieces = part(file, 32, count * 32, "lista de partes do SELF")
+    start = 32 + count * 32
+    header = part(file, start, 64, "ELF dentro do SELF")
+    if header[:4] != b"\x7fELF":
+        raise ValueError("arquivo SELF sem um ELF legível dentro: ele ainda está cifrado")
+    headers, = struct.unpack_from("<Q", header, 32)
+    amount, = struct.unpack_from("<H", header, 56)
+    top = headers + amount * 56
+    if headers != 64:
+        raise ValueError(f"SELF: lista de segmentos em {headers:#x}")
+    segments = [Segment(*fields) for fields in struct.iter_unpack("<IIQQQQQQ", part(file, start + headers, amount * 56, "lista de segmentos"))]
+    end = max([top] + [s.offset + s.file_size for s in segments])
+    if end > LIMIT:
+        raise ValueError(f"o ELF dentro do SELF teria {end:#x} bytes")
+    whole, there = bytearray(end), [(0, top)]
+    whole[:top] = part(file, start, top, "ELF dentro do SELF")
+    for flags, offset, size, _ in struct.iter_unpack("<QQQQ", pieces):
+        if not flags & 0x800:  # the digests of another part
+            continue
+        if flags & 2:
+            raise ValueError("arquivo SELF cifrado: é preciso o dump já decifrado do seu próprio console")
+        if flags & 8:
+            raise ValueError("arquivo SELF comprimido, que ainda não é lido")
+        index = flags >> 20 & 0xfff
+        if index >= amount:
+            raise ValueError(f"SELF: parte do segmento {index}, que não existe")
+        s = segments[index]
+        if size != s.file_size:
+            raise ValueError(f"SELF: segmento {index} com {size:#x} bytes, e não {s.file_size:#x}")
+        whole[s.offset:s.offset + size] = part(file, offset, size, f"segmento {index} do SELF")
+        there.append((s.offset, s.offset + size))
+    for i, s in enumerate(segments):
+        if s.type in USED and s.file_size and not any(a <= s.offset and s.offset + s.file_size <= b for a, b in there):
+            raise ValueError(f"SELF incompleto: falta o segmento {i}")
+    return bytes(whole)
+
+
 def number(text):
     """Of a library or module, as it is in the names of symbols."""
     value = 0
@@ -67,8 +116,7 @@ def number(text):
 class Module:
     def __init__(self, name, file):
         self.name = name
-        if file[:4] == b"O\x15=\x1d":
-            raise ValueError("arquivo SELF: é preciso o ELF já legível que está dentro dele")
+        file = plain(file)
         if file[:7] != b"\x7fELF\x02\x01\x01" or len(file) < 64:
             raise ValueError("não é um ELF de 64 bits")
         self.type, machine = struct.unpack_from("<HH", file, 16)
@@ -94,6 +142,11 @@ class Module:
         self.parameters = parameters.address if parameters else 0
         self.unwind = self.one(PT_EH_FRAME)
         self.read_dynamic(file)
+        # The same for the same module, whoever made the file: a SELF, or an ELF with other things around
+        mark = hashlib.sha256(struct.pack("<HQ", self.type, self.entry))
+        for s in sorted(s for s in self.segments if s.type in USED and s.size):
+            mark.update(struct.pack("<IIQQQ", s.type, s.flags, s.address, s.file_size, s.size) + part(file, s.offset, s.file_size, "segmento"))
+        self.mark = mark.hexdigest()
 
     def one(self, kind):
         return next((s for s in self.segments if s.type == kind and s.size), None)

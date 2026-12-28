@@ -13,7 +13,7 @@ O que já foi reaproveitado:
 | `recomp/instructions.py`, `recomp/simd.py` | Adaptados de `recompiler.py` e `simd.py`, em `tools/x64recomp` do OlympusPort, de KaueSantosOFC |
 | `recomp/ehframe.py`, `recomp/jumptables.py` | De `tools/x64recomp` do OlympusPort, de KaueSantosOFC. Mudado aqui: um salto pelo mesmo registrador, mas com outro valor, não é mais um `switch` |
 | `recomp/functions.py` | Adaptado de `scripts/add_missing_functions.py` e `scripts/add_cluster_auto.py` do OlympusPort, de KaueSantosOFC |
-| `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py`, `link_libc.py` e `link_modules.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
+| `recomp/ps4.py` | Adaptado de `port/scripts/prepare.py` (também a leitura do SELF já decifrado), `link_libc.py` e `link_modules.py` do ps4_core, de HayatoG, com as regras de relocação e de variáveis de thread de `src/core/kernel/dynlib.cpp` do shadPS4 |
 | `recomp/runtime/` | `x64ctx.c`, `x64ctx.h` e `x64simd.h` adaptados do OlympusPort, de KaueSantosOFC |
 | `boot/guest_thread.c`, `boot/guest_memory.c`, `boot/boot.c` | Comportamento e códigos de erro conforme `port/src` do ps4_core, de HayatoG. O restante do sistema é o próprio ps4_core, compilado do submódulo sem mudanças |
 | `boot/events.c`, `boot/video.c`, `boot/movie.c` | Comportamento, estruturas e códigos de erro conforme `src/core/libraries` do shadPS4 (`kernel/equeue`, `videoout` e `avplayer`) |
@@ -99,4 +99,4 @@ O [UAM](https://github.com/devkitPro/uam) (zlib, com partes do Mesa em MIT), de 
 
 Ferramentas usadas na análise: Ghidra (Apache-2.0). Os nomes das funções vêm da lista pública de NIDs do shadPS4.
 
-Victory-Nx é um projeto não oficial. J-Stars Victory VS+, PlayStation e Nintendo Switch são marcas dos respectivos donos, que não participam nem apoiam este projeto.
+Victory-Nx é um projeto não oficial. J-Stars Victory VS+, PlayStation e Nintendo Switch são marcas dos respectivos donos. Bandai Namco, Spike Chunsoft, Shueisha, Sony e Nintendo não participam dele nem o apoiam.

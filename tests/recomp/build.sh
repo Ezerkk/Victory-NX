@@ -102,6 +102,7 @@ clang "${flags[@]}" -o "$out/test_ps4.exe" tests/recomp/test_ps4.c tests/recomp/
     "$out"/runtime_*.o -lm -pthread
 "./$out/test_ps4.exe"
 "$PY" tests/recomp/test_reader.py "$out"
+"$PY" tests/test_montar.py "$out"
 
 # The barriers: every access of the programs is watched
 watched=()

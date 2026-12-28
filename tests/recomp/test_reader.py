@@ -68,7 +68,26 @@ assert [i.name.split("#")[1] for i in linked.imports].count("host") == len(linke
 assert all((i.guest is not None) == i.name.endswith("#module") for i in linked.imports)
 assert linked.bases == [0, ps4.MODULE_ALIGN] and linked.modules[0].needed == ["host.prx", "module.prx"]
 
+# The same two inside a SELF, as in an eboot.bin: nothing changes in what is read
+boxed = [(name, make_ps4.pack(data)) for name, data in both]
+opened = ps4.Linked(boxed)
+assert opened.data == linked.data and opened.relocations == linked.relocations and opened.bases == linked.bases
+assert [m.mark for m in opened.modules] == [m.mark for m in linked.modules] and len({m.mark for m in linked.modules}) == 2
+byte = segment(MODULE, 1)[1] + 0x100
+assert ps4.Module("x", changed(MODULE, byte, MODULE[byte] ^ 1, "<B")).mark != linked.modules[1].mark
+assert ps4.Module("x", MODULE + b"anything").mark == linked.modules[1].mark
+BOX = boxed[1][1]
+parts, = struct.unpack_from("<H", BOX, 24)
+inside = 32 + parts * 32
 alone(b"O\x15=\x1d" + bytes(100), "SELF")
+alone(BOX[:20], "SELF")
+alone(BOX[:-40], "SELF", "passa do fim")
+alone(make_ps4.pack(MODULE, 2), "SELF cifrado")
+alone(make_ps4.pack(MODULE, 8), "SELF comprimido")
+alone(changed(BOX, inside, 0, "<I"), "ainda está cifrado")
+alone(changed(BOX, 32 + 32, 0x800 | 99 << 20), "segmento 99", "não existe")
+alone(changed(BOX, 32 + 32, 0), "SELF incompleto")
+alone(changed(BOX, 32 + 32 + 16, 5), "SELF: segmento")
 alone(b"MZ" + bytes(100), "não é um ELF")
 alone(changed(MODULE, 16, 3, "<H"), "nem um módulo do PS4")
 no_relative = changed(changed(MODULE, tag(MODULE, RELASZ), 0), 16, 0xfe00, "<H")
@@ -158,6 +177,14 @@ for _ in range(3000):
     except ValueError:
         said_no += 1
 assert 500 < said_no < 3000, said_no
+for _ in range(3000):
+    data = bytearray(BOX)
+    for _ in range(random.choice((1, 1, 4))):
+        data[4 + random.randrange(inside + 56 * 8)] = random.choice((0, 1, 0x7f, 0x80, 0xff, random.randrange(256)))
+    try:
+        ps4.Linked([both[0], ("module", bytes(data))])
+    except ValueError:
+        pass
 
 
 def run(*arguments):

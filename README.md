@@ -4,44 +4,34 @@
 
 Port não oficial de **J-Stars Victory VS+** (PS4, CUSA01593, update 1.02) para o **Nintendo Switch** desbloqueado.
 
-> **Nenhum arquivo do jogo está aqui**, nem nada gerado a partir dele. Quando o port funcionar, cada pessoa vai gerar a própria versão no seu computador, com o dump do próprio console.
+**Versão 1.0 beta.** Dá para jogar, mas ainda há quedas de velocidade e defeitos por achar.
+
+> **Nenhum arquivo do jogo está aqui**, nem nada gerado a partir dele. Cada pessoa monta a própria versão no seu computador, com o dump do próprio PS4, e ela é só sua: não a publique.
+
+**[Como instalar](docs/INSTALAR.md)**
 
 ## Estado
 
-Em desenvolvimento inicial. **Ainda não está pronto para jogar:** o jogo já mostra menus e lutas, com som, a uns 28 a 30 quadros por segundo nas lutas, com quedas nas cenas pesadas (portátil em 720p, placa de vídeo a 460 MHz). Os textos e as legendas saem em português do Brasil.
+O que já funciona, conferido no console:
 
-- [x] Lista de funções do sistema que o jogo usa ([docs/IMPORTS.md](docs/IMPORTS.md))
-- [x] As 47 funções que faltavam no PS4 Core, com testes
-- [x] Versão de PC compila, e todas as 383 funções do sistema que o jogo importa têm resposta
-- [x] Programa de teste no Switch: imagem com deko3d e testes das 47 funções funcionam no console
-- [x] Memória sob demanda no Switch, testada no console
-- [x] Tradutor de x86-64 para C, comparado com a CPU do PC instrução por instrução
-- [x] O mesmo teste do tradutor passando no console
-- [x] Ordem da memória entre threads no código traduzido, testada entre núcleos no console
-- [x] Velocidade do código traduzido, primeira parte: registradores em variáveis, leituras ordenadas e vetores (2,2 vezes mais rápido no console)
-- [x] Leitura do formato de executável do PS4 (relocações, imports, módulos e variáveis de thread), testada no PC e no console com um programa feito para isso
-- [x] Todas as instruções do executável do jogo têm tradução
-- [x] As das duas bibliotecas que vêm com o jogo também, menos 3 de uma função (contas de 80 bits iguais às do PC no console)
-- [ ] Jogo rodando no PC, como referência
-- [x] Tradução do código do jogo para C
-- [x] Esse código compilado para o Switch
-- [x] Ligação com as funções do sistema: memória, threads, arquivos e relógios, testada no PC e no console com um programa feito para isso
-- [x] Tela, placa de vídeo, som, controle e filmes ainda sem imagem e sem som: o programa é atendido e segue em frente. Testado no PC e no console com um programa feito para isso
-- [x] Som: as saídas do programa são misturadas em estéreo e tocadas no Switch. Confirmado no console com o jogo: músicas, vozes e efeitos
-- [x] Jogo no laço principal, no PC, sem imagem: 3.592 quadros entregues, a 30 por segundo
-- [x] Desenhos, com um teste de pontos (texturas, misturas, profundidade, recortes) que passou no console
-- [x] Jogo no laço principal, no Switch, sem imagem: 5 minutos sem parar, 410 MiB de memória, de 20 a 30 quadros por segundo
-- [x] Tradutor de shaders do PS4 para o Switch, testado no console com shaders escritos para isso; os 1.086 que o jogo mostrou no PC, em duas medições, traduzem e compilam
-- [x] Vídeo do jogo com deko3d: menus e lutas
-- [x] Filmes, com o decodificador de vídeo do próprio console: o de abertura do jogo aparece inteiro no Switch
-- [x] Quadro mandado à placa em pedaços, e os pontos que não mudam guardados nela
-- [x] Profundidade limpa de uma vez, em vez de com um retângulo
-- [x] Multiplicação antiga do PS4 ("zero vence") com uma instrução só, em vez de várias
-- [x] Uma luta completa
-- [x] Resolução, filtros e idioma num menu por cima do jogo, e troca sozinha entre portátil e TV
-- [ ] 30 quadros por segundo sem quedas, e depois 60
+- menus, lutas, escolha de personagens e modo aventura, com som, vozes e filme de abertura;
+- textos e legendas em português do Brasil, ou nos outros idiomas do jogo;
+- resolução de 720p, 1080p ou 1440p, separada para o portátil e para a TV, com troca sozinha ao pôr na dock;
+- filtros de imagem (nitidez, SGSR 1 e FSR 1) e anisotrópico, num menu por cima do jogo;
+- ícones dos botões do Switch no lugar dos do PS4;
+- quadros gerados, que levam a tela de 30 para 60 por segundo (opcional, com a sua cópia do Lossless Scaling);
+- quadros por segundo e resolução no Status Monitor, com o SaltyNX.
 
-## Como vai funcionar
+O que ainda falta ou tem defeito:
+
+- **Velocidade:** o jogo é feito para 30 quadros por segundo. Sem overclock, em 720p no portátil, as lutas ficam entre 25 e 30, com quedas a uns 20 nas cenas mais pesadas.
+- **Travadas na primeira vez** que cada cena aparece, enquanto os shaders são preparados.
+- **Modo online:** não funciona; o jogo diz que está sem rede.
+- **Quadros gerados:** movimentos muito rápidos podem deixar um rastro ou uma parte transparente.
+- **Ícones:** o do touchpad e o do L3 ainda podem aparecer como no PS4.
+- **Pouco testado:** até aqui, um console só, no firmware 22.5.0, e só a versão CUSA01593 com o update 1.02. O jogo ainda não foi jogado do começo ao fim.
+
+## Como funciona
 
 O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processador ARM do Switch. Funções próprias substituem as bibliotecas do PS4, e os comandos de vídeo são convertidos para o deko3d. Não é um emulador.
 
@@ -58,6 +48,7 @@ O código x86-64 do jogo é traduzido antes, no PC, e compilado para o processad
 | `switch/` | Programa de teste e memória sob demanda para o Switch |
 | `external/ps4_core` | PS4 Core, como submódulo |
 | `external/limitlessnx` | limitlessNX, o gerador de quadros do Ounce2NX, sem mudanças |
+| `montar.py`, `montar.bat` | O montador: do jogo de cada pessoa à pasta para o cartão |
 | `tools/` | Bloqueio de arquivos do jogo |
 | `tests/` | Testes |
 
@@ -74,6 +65,8 @@ Para testar, é preciso Python 3.12 ou mais novo e GCC ou Clang. Com o devkitPro
 ```sh
 bash tests/run.sh
 ```
+
+`bash tests/montar/clean.sh` copia o projeto para uma pasta vazia e roda o montador do começo ao fim, com um programa de teste no lugar do jogo.
 
 ### Tradutor
 
@@ -94,7 +87,7 @@ Em cada barreira o ARM espera o que veio antes dela chegar da memória, uma espe
 
 A biblioteca C do PS4 faz contas de 80 bits (x87), que o ARM não tem. Elas são feitas só com inteiros, com o mesmo resultado da CPU até o último bit ([recomp/runtime/x64fpu.c](recomp/runtime/x64fpu.c)).
 
-Um programa do PS4 entra já como ELF legível, com os módulos que vão junto dele ([recomp/ps4.py](recomp/ps4.py)):
+Um programa do PS4 entra com os módulos que vão junto dele, em ELF ou como sai de um dump já decifrado, `eboot.bin` e `.prx` ([recomp/ps4.py](recomp/ps4.py)). Aqui não há chaves, e nada é decifrado:
 
 ```sh
 python recomp/recomp.py PROGRAMA.elf PASTA --with MODULO.elf --name NOME
@@ -152,7 +145,7 @@ No console, + e − juntos saem, e os dois analógicos apertados mostram o que c
 
 Velocidade do console, sempre em modos que o próprio sistema oferece aos programas, sem overclock ([boot/switch/speed.c](boot/switch/speed.c)): no portátil, a placa de vídeo a 460 MHz e a memória a 1600; e, quando um quadro para por mais de 0,1 s à espera de shaders e texturas, o processador a 1785 MHz até ele ficar pronto. O `jogo.txt` diz as frequências a cada 15 s.
 
-O `perfil.txt` diz que funções gastam mais tempo. Copiado para a pasta do programa traduzido (a mesma do `table.c`), ele faz a montagem seguinte pôr essas funções juntas na memória, o que ajuda o processador a achá-las.
+O `perfil.txt` diz que funções gastam mais tempo. As do jogo já estão em [boot/together.txt](boot/together.txt), só com os endereços. Um novo, copiado para a pasta do programa traduzido (a mesma do `table.c`), ele faz a montagem seguinte pôr essas funções juntas na memória, o que ajuda o processador a achá-las.
 
 Segurar − e apertar o analógico direito abre um menu por cima do jogo ([boot/menu.h](boot/menu.h)). Os direcionais escolhem e mudam na hora, e B salva em `switch/victory-nx/opcoes.txt` ([boot/options.h](boot/options.h)) e fecha. O jogo não para, só deixa de receber os botões. O menu tem:
 
@@ -200,4 +193,4 @@ bash pc/test_core.sh    # testes do PS4 Core; não usa arquivos do jogo, mas pre
 
 GPL-2.0-or-later ([LICENSE](LICENSE)). Este projeto se apoia no trabalho de KaueSantosOFC (OlympusPort), HayatoG (ps4_core e gr2_pc), FelipePrado0 (SpartanPort), deadinside28 e Supermedo (bloodborne_pc), danfromtico (mesa-switch) e do shadPS4 Emulator Project. A lista completa está em [docs/CREDITOS.md](docs/CREDITOS.md).
 
-J-Stars Victory VS+, PlayStation e Nintendo Switch são marcas dos respectivos donos, que não participam deste projeto nem o apoiam.
+Este é um projeto de fãs, não oficial e sem fins lucrativos. J-Stars Victory VS+, PlayStation e Nintendo Switch são marcas dos respectivos donos. Bandai Namco, Spike Chunsoft, Shueisha, Sony e Nintendo não participam dele nem o apoiam.

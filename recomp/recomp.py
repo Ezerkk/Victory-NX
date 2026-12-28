@@ -212,7 +212,7 @@ def main():
         parser.error("--name tem que servir de nome em C")
     files = [(path.name, path.read_bytes()) for path in (arguments.input, *arguments.modules)]
     try:
-        if arguments.modules or ps4.is_ps4(files[0][1]) or files[0][1][:4] == b"O\x15=\x1d":
+        if arguments.modules or ps4.is_ps4(files[0][1]) or ps4.is_self(files[0][1]):
             image = Image.from_ps4(files)
         else:
             image = Image.from_elf(files[0][1])

@@ -6,7 +6,7 @@ cd -- "$(dirname -- "$0")/.."
 DKP=${DEVKITPRO_DIR:-/c/devkitPro}
 source switch/flags.sh
 bash switch/check_deko3d.sh "$DKP/libnx/lib/libdeko3dd.a"
-version=$(git describe --always --dirty 2>/dev/null || echo dev)
+source switch/version.sh
 out=out/switch
 source boot/sources.sh
 bash tests/recomp/build.sh & recomp=$! # the translated programs, and the answers of this PC's CPU
@@ -58,7 +58,7 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 # The wrap puts demand_entry.S before libnx's exception entry.
 "$cc" -specs="$DEVKITPRO/libnx/switch.specs" -Wl,--wrap=__libnx_exception_entry -g "${arch[@]}" "${objects[@]}" -L"$DEVKITPRO/libnx/lib" \
     out/shaders/switch/libshaders.a out/frames/libframes.a out/uam/switch/libuam.a "${switch_films_libraries[@]}" -ldeko3dd -lnx -lstdc++ -lm -o "$out/victory-nx.elf"
-"$DKP/tools/bin/nacptool" --create "Victory-Nx: teste" "Ezerkk" "$version" "$out/victory-nx.nacp"
+"$DKP/tools/bin/nacptool" --create "Victory-Nx: teste" "Ezerkk" "$number" "$out/victory-nx.nacp"
 "$DKP/tools/bin/elf2nro" "$out/victory-nx.elf" "$out/victory-nx.nro" --icon=docs/imagens/icone.jpg \
     --nacp="$out/victory-nx.nacp" --romfsdir="$out/romfs"
 ls -l "$out/victory-nx.nro"

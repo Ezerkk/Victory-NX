@@ -111,6 +111,26 @@ def convert(elf, name, kind, libraries):
     return bytes(data + packed + tables)
 
 
+def pack(elf, flags=0):
+    """The SELF of an eboot.bin or .prx, as readable dumps have it. `flags`: more of them, for the parts with content"""
+    headers, = struct.unpack_from("<Q", elf, 32)
+    count, = struct.unpack_from("<H", elf, 56)
+    top = headers + count * 56
+    segments = [struct.unpack_from("<IIQQQQQQ", elf, headers + i * 56) for i in range(count)]
+    wanted = [i for i, s in enumerate(segments) if s[0] in (PT_LOAD, 0x61000010, 0x61000000, PT_DYNAMIC) and s[5]]
+    parts, content = bytearray(), bytearray()
+    at = (32 + len(wanted) * 64 + top + 64 + 15) & -16
+    for n, i in enumerate(wanted):
+        digests, data = bytes(32), elf[segments[i][2]:segments[i][2] + segments[i][5]]
+        parts += struct.pack("<QQQQ", (n * 2 + 1) << 20 | 0x10005, at + len(content), len(digests), len(digests))
+        content += digests
+        parts += struct.pack("<QQQQ", i << 20 | 0x2800 | flags, at + len(content), len(data), len(data))
+        content += data + bytes(-len(data) % 16)
+    head = b"O\x15=\x1d" + struct.pack("<BBBBIHHQHHI", 0, 1, 1, 0x12, 0x101, at, 0, at + len(content), len(wanted) * 2, 0x22, 0)
+    head += parts + elf[:top]
+    return bytes(head + bytes(at - len(head)) + content)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
@@ -120,6 +140,7 @@ def main():
     parser.add_argument("--module", action="store_const", const=0xfe18, dest="kind")
     parser.add_argument("--import", action="append", default=[], dest="imports")
     parser.add_argument("--header", type=Path)
+    parser.add_argument("--self", action="store_true", help="dentro de um SELF, como num eboot.bin")
     parser.add_argument("--real", type=Path)
     arguments = parser.parse_args()
     if arguments.real:
@@ -129,7 +150,8 @@ def main():
         name, path = item.split("=", 1)
         libraries[name] = {symbol[0] for symbol in Elf(Path(path).read_bytes()).symbols if symbol[3]}
     elf = Elf(arguments.input.read_bytes())
-    arguments.output.write_bytes(convert(elf, arguments.name, arguments.kind, libraries))
+    made = convert(elf, arguments.name, arguments.kind, libraries)
+    arguments.output.write_bytes(pack(made) if arguments.self else made)
     if arguments.header:
         everything = {**libraries, arguments.name: {symbol[0] for symbol in elf.symbols if symbol[3]}}
         arguments.header.write_text("".join(f'#define NID_{symbol} "{nid(symbol)}#{library}"\n' for library, names in everything.items()
