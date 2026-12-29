@@ -77,7 +77,7 @@ class Tools:
         self.bash = str(inside / "bash.exe") if WINDOWS else "bash"
         self.environment = dict(os.environ, DEVKITPRO_DIR=dkp.as_posix(), PYTHON=Path(sys.executable).as_posix(), PC_CC="gcc",
                                 PYTHONPATH=os.pathsep.join(filter(None, (str(LIBRARIES), os.environ.get("PYTHONPATH")))),
-                                PYTHONIOENCODING="utf-8", SWITCH_ONLY="1", OPENING="1")
+                                PYTHONIOENCODING="utf-8", SWITCH_ONLY="1")
         if WINDOWS:
             self.environment.update(PATH=f"{inside}{os.pathsep}{os.environ['PATH']}", DEVKITPRO_DIR="/" + dkp.as_posix().replace(":", "", 1))
         for name in ("CC", "LDAR", "UNORDERED", "NOT_SOON", "BASH_ENV", "OLYMPUSPORT_DIR"):
