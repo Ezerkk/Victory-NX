@@ -26,7 +26,7 @@ O que ainda falta ou tem defeito:
 
 - **Velocidade:** o jogo é feito para 30 quadros por segundo. Sem overclock, em 720p no portátil, as lutas ficam entre 25 e 30, com quedas a uns 20 nas cenas mais pesadas.
 - **Travadas na primeira vez** que cada cena aparece, enquanto os shaders são preparados.
-- **Modo online:** não funciona; o jogo diz que está sem rede.
+- **Modo online:** não tem, e não está nos planos; o jogo diz que está sem rede.
 - **Quadros gerados:** movimentos muito rápidos podem deixar um rastro ou uma parte transparente.
 - **Ícones:** o do touchpad e o do L3 ainda podem aparecer como no PS4.
 - **Pouco testado:** até aqui, um console só, no firmware 22.5.0, e só a versão CUSA01593 com o update 1.02. O jogo ainda não foi jogado do começo ao fim.
