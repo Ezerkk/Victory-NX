@@ -1,33 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The program shows the buttons of the PS4's controller, each one in a texture of its own. In the place of these go the ones of the
 // Switch that are in the same place of the controller, as the program gets them (boot/switch/host.c). They are drawn here, by
-// formulas, and nothing of the program's files changes. A texture is known by the hash of what it has.
+// formulas, and nothing of the program's files changes. seen.h is what knows which texture is a button.
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
-/* Which textures they are is of the program, and not in the repository: without this file its own buttons stay. It has the two below */
-#if __has_include("../out/do-jogo/botoes.inc")
-#include "../out/do-jogo/botoes.inc"
-#else
-#define VICTORY_BUTTONS {0, Button::None} /* {hash, Button::A}, ... */
-#define VICTORY_BUTTON_RING 0
-#endif
 
 namespace Video {
 
-enum class Button { None, A, B, X, Y, L, R, ZL, ZR, StickR, StickRSmall, Plus };
-struct ButtonTexture { uint64_t name; Button button; };
-/* Those of 8_8_8_8 have blue first; the others are BC3 */
-constexpr ButtonTexture ButtonTextures[] = {VICTORY_BUTTONS};
-constexpr uint64_t ButtonRing = VICTORY_BUTTON_RING; // 256x256 in BC3: the four of the right side in the same image
-inline Button ButtonOf(uint64_t name) {
-    for (const auto& t : ButtonTextures) if (t.name == name) return t.button;
-    return Button::None;
-}
-
+enum class Button { None, A, B, X, Y, L, R, ZL, ZR, StickR, StickRSmall, Plus, Ring };
 namespace Ink { // distances, in pixels; y goes down
 struct P { float x, y; };
 inline float Line(P p, P a, P b) {
@@ -56,6 +40,18 @@ inline float Letter(char letter, P p) {
     default: return std::min(path({{-1, 0}, {1, 0}}), path({{0, -1}, {0, 1}})); // +
     }
 }
+/* How far outside of what a shoulder button is seen like: flat above, and with large corners below */
+inline float Shoulder(P p, float middle, float top, float bottom) {
+    const float corner = p.y > 32 ? 20 : 2, dx = std::fabs(p.x - middle) - 29 + corner, dy = std::fabs(p.y - (top + bottom) / 2) - (bottom - top) / 2 + corner;
+    return std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - corner;
+}
+/* And a trigger: round above, and wider below */
+inline float Trigger(P p, float middle, float bottom) {
+    const float wide = 18.5f + std::max(p.y - 21, 0.f) * .19f, dx = std::fabs(p.x - middle) - wide + 4, dy = p.y - bottom + 4;
+    return p.y < 21 ? std::hypot(p.x - middle, p.y - 21) - 18.5f : std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - 4;
+}
+/* The arrow over the edge of a stick that is pressed, pointing at it */
+inline float Arrow(P p, float middle) { return std::max(3 - p.y, (std::fabs(p.x - middle) - 19 + (p.y - 3) * 1.25f) * .625f); }
 } // namespace Ink
 
 /* At one place of a texture of width x 64: R, G, B from 0 to 255, and A from 0 to 1 */
@@ -79,16 +75,8 @@ inline Dot ButtonDot(Button button, float width, Ink::P p) {
     default: half = 11; break;
     }
     const float letter_y = arrow ? 36.5f : middle.y;
-    const float across = std::fabs(p.x - middle.x), round = std::hypot(p.x - middle.x, p.y - middle.y);
-    float body; // how far outside
-    if (shape == Disc) body = round - radius;
-    else if (shape == Shoulder) { // flat above, and with large corners below
-        const float corner = p.y > 32 ? 20 : 2, dx = across - 29 + corner, dy = std::fabs(p.y - (top + bottom) / 2) - (bottom - top) / 2 + corner;
-        body = std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - corner;
-    } else { // round above, and wider below
-        const float wide = 18.5f + std::max(p.y - 21, 0.f) * .19f, dx = across - wide + 4, dy = p.y - bottom + 4;
-        body = p.y < 21 ? std::hypot(p.x - middle.x, p.y - 21) - 18.5f : std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) + std::min(std::max(dx, dy), 0.f) - 4;
-    }
+    const float round = std::hypot(p.x - middle.x, p.y - middle.y);
+    const float body = shape == Disc ? round - radius : shape == Shoulder ? Ink::Shoulder(p, middle.x, top, bottom) : Ink::Trigger(p, middle.x, bottom); // how far outside
     const auto cover = [](float d) { return std::clamp(.5f - d, 0.f, 1.f); };
     const float down = std::clamp((p.y - top) / (bottom - top), 0.f, 1.f);
     float color[3], shade = 84 - 60 * down;
@@ -101,8 +89,8 @@ inline Dot ButtonDot(Button button, float width, Ink::P p) {
         for (int i = 0; i < 3; ++i) color[i] += (from[i] - color[i]) * amount;
         alpha += (1 - alpha) * amount;
     };
-    if (arrow) { // pressed: over the edge, pointing at the stick
-        const float in = std::max(3 - p.y, (across - 19 + (p.y - 3) * 1.25f) * .625f);
+    if (arrow) {
+        const float in = Ink::Arrow(p, middle.x);
         over(cover(in), 120, 100, 0);
         over(cover(in + 1.3f), 255, 236, 40);
     }
@@ -189,21 +177,23 @@ inline void FromBc3(const uint8_t* b, uint8_t (&out)[64]) { // one block: 16 pix
         out[4 * i + 3] = uint8_t(alpha[bits >> 3 * i & 7]);
     }
 }
-/* Over the four of ButtonRing. The blocks that have nothing of them stay as they are */
+/* Where the four of the right side are in the ring around a clock, 256x256, and how large */
+constexpr float RingRadius = 23.2f;
+struct RingPlace { Button button; float x, y; };
+constexpr RingPlace RingPlaces[] = {{Button::X, 128, 41}, {Button::Y, 40, 127}, {Button::A, 216, 127}, {Button::B, 128, 215}};
+/* Over these. The blocks that have nothing of them stay as they are */
 inline void RingButtons(std::vector<uint8_t>& blocks) {
     constexpr uint32_t Side = 256;
     if (blocks.size() != Side * Side) return;
-    constexpr float Radius = 23.2f;
-    constexpr struct { Button button; float x, y; } places[] = {{Button::X, 128, 41}, {Button::Y, 40, 127}, {Button::A, 216, 127}, {Button::B, 128, 215}};
     for (uint32_t y = 0; y < Side; y += 4)
         for (uint32_t x = 0; x < Side; x += 4)
-            for (const auto& at : places) {
-                if (std::hypot(float(x) + 2 - at.x, float(y) + 2 - at.y) > Radius + 4) continue;
+            for (const auto& at : RingPlaces) {
+                if (std::hypot(float(x) + 2 - at.x, float(y) + 2 - at.y) > RingRadius + 4) continue;
                 uint8_t* const block = blocks.data() + (size_t(y / 4) * (Side / 4) + x / 4) * 16;
                 uint8_t pixels[64];
                 FromBc3(block, pixels);
                 for (uint32_t i = 0; i < 16; ++i) {
-                    constexpr float Scale = 25.5f / Radius;
+                    constexpr float Scale = 25.5f / RingRadius;
                     const Dot dot = ButtonDot(at.button, 64, {(float(x + i % 4) + .5f - at.x) * Scale + 32, (float(y + i / 4) + .5f - at.y) * Scale + 32});
                     uint8_t* const p = pixels + 4 * i;
                     const float below = float(p[3]) / 255 * (1 - dot.alpha), alpha = dot.alpha + below;

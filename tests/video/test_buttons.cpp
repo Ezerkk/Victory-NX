@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The buttons of the Switch: each one is there, inside of its texture and different from the others; and BC3 has the same image.
-// With a folder, they are written in it for who wants to see them
+// With a folder, they are written in it for who wants to see them. And the ones of the PS4, drawn here, are known by what they look like
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include "buttons.h"
 #include "dds.h"
+#include "seen.h"
 using namespace Video;
 #define CHECK(x) do { if (!(x)) { printf("linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -18,7 +18,71 @@ static std::vector<uint8_t> Read(const std::vector<uint8_t>& blocks, uint32_t wi
     }
     return out;
 }
+/* Something like the one of the program: a dark body and, `moved` pixels to the right, what is over it */
+static std::vector<uint8_t> Draw(const Seen::Shape& s, int moved = 0, bool over = true) {
+    const auto w = Seen::Want(s);
+    std::vector<uint8_t> out;
+    for (uint32_t i = 0; i < w.pixels.size(); ++i) {
+        const Ink::P p = {float(i % w.width) + .5f, float(i / w.width) + .5f};
+        float line = 1e9f;
+        for (const auto& a : s.parts) line = std::min(line, Seen::Sign(a, {p.x - float(moved), p.y}));
+        const bool on = over && line < 0, body = Seen::Outside(s, p) < 0 && !(s.body == Seen::Body::Named && p.y < Seen::NameBelow);
+        const uint8_t dark = uint8_t(90 - i / w.width);
+        for (int k = 0; k < 3; ++k) out.push_back(on ? (w.letters || k == 1 ? 235 : 70) : dark);
+        out.push_back(on || body ? 255 : 0);
+    }
+    return out;
+}
+static int Look() {
+    // an arrow is hardly out of the disc that it points at: with the same over them, these two are the same button
+    const auto like = [](const Seen::Shape& s) { return s.radius > 25 ? 0 : 1 + int(s.body); };
+    for (const auto& s : Seen::Shapes) {
+        const uint32_t width = s.body == Seen::Body::Named ? 128 : 64;
+        const auto image = Draw(s);
+        CHECK(SeenIn(image, width, 64, false) == s.button && SeenIn(ToBc3(image, width, 64), width, 64, true) == s.button);
+        CHECK(SeenIn(Draw(s, 5), width, 64, false) == Button::None && SeenIn(Draw(s, 0, false), width, 64, false) == Button::None);
+        auto other = s; // the body of one with what is over another: only right when their bodies are alike
+        for (const auto& from : Seen::Shapes) {
+            if (from.button == s.button || (from.body == Seen::Body::Named) != (width == 128)) continue;
+            std::copy(std::begin(from.parts), std::end(from.parts), other.parts);
+            const Button got = SeenIn(Draw(other), width, 64, false);
+            CHECK(got == (like(from) == like(s) ? from.button : Button::None));
+        }
+        if (s.parts[0].sign == 'R') {
+            other = s, other.parts[0].sign = 'L'; // L1 and L2 are others, and there is no L3
+            const Button got = SeenIn(Draw(other), width, 64, false);
+            CHECK(got != s.button && got != Button::StickR && got != Button::StickRSmall);
+        }
+        auto light = image;
+        for (size_t i = 0; i < light.size(); ++i) if (i % 4 != 3) light[i] = 255;
+        CHECK(SeenIn(light, width, 64, false) == Button::None);
+        CHECK(SeenIn({image.begin(), image.end() - 4}, width, 64, false) == Button::None);
+    }
+    for (int i = int(Button::A); i <= int(Button::Plus); ++i) { // ours are not changed again
+        const uint32_t width = Button(i) == Button::Plus ? 128 : 64;
+        CHECK(SeenIn(ButtonData(Button(i), width, 64, true), width, 64, true) == Button::None);
+    }
+    std::vector<uint8_t> ring(256 * 256 * 4, 200);
+    for (const auto& at : RingPlaces) {
+        CHECK(SeenIn(ToBc3(ring, 256, 256), 256, 256, true) == Button::None); // until it has the four
+        const auto& s = *std::find_if(std::begin(Seen::Shapes), std::end(Seen::Shapes), [&](const auto& one) { return one.button == at.button; });
+        const auto image = Draw(s);
+        for (int y = 0; y < 256; ++y)
+            for (int x = 0; x < 256; ++x) {
+                const float scale = 25.5f / RingRadius, from_x = (float(x) + .5f - at.x) * scale + 32, from_y = (float(y) + .5f - at.y) * scale + 32;
+                if (from_x < 0 || from_y < 0 || from_x >= 64 || from_y >= 64) continue;
+                const uint8_t* const c = &image[size_t(int(from_y) * 64 + int(from_x)) * 4];
+                if (c[3]) memcpy(&ring[size_t(y * 256 + x) * 4], c, 4);
+            }
+    }
+    auto data = ToBc3(ring, 256, 256);
+    CHECK(SeenIn(data, 256, 256, true) == Button::Ring);
+    RingButtons(data);
+    CHECK(SeenIn(data, 256, 256, true) == Button::None);
+    return 0;
+}
 int main(int argc, char** argv) {
+    if (Look()) return 1;
     std::vector<std::vector<uint8_t>> all;
     for (int i = int(Button::A); i <= int(Button::Plus); ++i) {
         const uint32_t width = Button(i) == Button::Plus ? 128 : 64, height = 64;
@@ -83,7 +147,5 @@ int main(int argc, char** argv) {
         CHECK(file);
         fwrite(start.data(), 1, 148, file), fwrite(data.data(), 1, data.size(), file), fclose(file);
     }
-    for (const auto& t : ButtonTextures) CHECK(ButtonOf(t.name) == t.button);
-    CHECK(ButtonOf(1) == Button::None);
-    printf("botões do Switch: ok\n");
+    printf("botões do Switch: ok, %zu do PS4 reconhecidos pelo desenho, e o anel\n", std::size(Seen::Shapes));
 }

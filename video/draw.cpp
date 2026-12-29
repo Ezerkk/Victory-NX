@@ -30,7 +30,7 @@
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "between.h"
-#include "buttons.h"
+#include "seen.h"
 #include "changes.h"
 #include "commands.h"
 #include "constants.h"
@@ -1131,23 +1131,21 @@ void Upload(Texture& t, const Video::Decoded& d) {
     }
     Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
 }
-/* As it is in the program's memory, but with the buttons of this console (buttons.h) */
+/* As it is in the program's memory, but with the buttons of this console (buttons.h) in the place of the ones of the PS4 (seen.h) */
 bool ReadTexture(const AmdGpu::Image& image, Video::Decoded& d) {
     if (!Video::Decode(image, true, 2048, d)) return false;
     const bool bc3 = d.dfmt == AmdGpu::DataFormat::FormatBc3;
     const bool icon = d.height == 64 && (d.width == 64 || d.width == 128) && (bc3 || d.dfmt == AmdGpu::DataFormat::Format8_8_8_8);
     if (!(icon || (bc3 && d.width == 256 && d.height == 256)) || d.levels != 1 || d.slices != 1) return true;
+    static std::unordered_map<uint64_t, Video::Button> known; // it is looked at only once
     const uint64_t name = Hash(d.data[0].data(), d.data[0].size());
-    const Video::Button button = icon ? Video::ButtonOf(name) : Video::Button::None;
-    if (button != Video::Button::None || name == Video::ButtonRing) {
-        if (button != Video::Button::None) {
-            auto ours = Video::ButtonData(button, d.width, d.height, bc3);
-            if (ours.size() != d.data[0].size()) return true;
-            d.data[0] = std::move(ours);
-        } else Video::RingButtons(d.data[0]);
-        static std::set<uint64_t> told;
-        if (told.insert(name).second) Say("botão do Switch no lugar do que o jogo mostra: %016llx, %zu de %zu", (unsigned long long)name, told.size(), std::size(Video::ButtonTextures) + 1);
-    }
+    const auto [at, first] = known.try_emplace(name, Video::Button::None);
+    if (first) at->second = Video::SeenIn(d.data[0], d.width, d.height, bc3);
+    const Video::Button button = at->second;
+    if (button == Video::Button::None) return true;
+    if (first) Say("botão do Switch no lugar do que o jogo mostra: %016llx, o de número %d", (unsigned long long)name, int(button));
+    if (button == Video::Button::Ring) Video::RingButtons(d.data[0]);
+    else d.data[0] = Video::ButtonData(button, d.width, d.height, bc3);
     return true;
 }
 Texture* TextureFor(const AmdGpu::Image& image) {

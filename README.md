@@ -18,7 +18,7 @@ O que já funciona, conferido no console:
 - textos e legendas em português do Brasil, ou nos outros idiomas do jogo;
 - resolução de 720p, 1080p ou 1440p, separada para o portátil e para a TV, com troca sozinha ao pôr na dock;
 - filtros de imagem (nitidez, SGSR 1 e FSR 1) e anisotrópico, num menu por cima do jogo;
-- ícones dos botões do Switch no lugar dos do PS4, para quem tem a lista das texturas ([que não vem aqui](#botões-do-switch));
+- ícones dos botões do Switch no lugar dos do PS4, reconhecidos [pelo desenho](#botões-do-switch);
 - quadros gerados, que levam a tela de 30 para 60 por segundo (opcional, com a sua cópia do Lossless Scaling);
 - quadros por segundo e resolução no Status Monitor, com o SaltyNX.
 
@@ -28,7 +28,7 @@ O que ainda falta ou tem defeito:
 - **Travadas na primeira vez** que cada cena aparece, enquanto os shaders são preparados.
 - **Modo online:** não funciona; o jogo diz que está sem rede.
 - **Quadros gerados:** movimentos muito rápidos podem deixar um rastro ou uma parte transparente.
-- **Ícones:** sem a lista das texturas, os botões aparecem como no PS4. Com ela, o do touchpad e o do L3 ainda podem aparecer como no PS4.
+- **Ícones:** o do touchpad e o do L3 ainda podem aparecer como no PS4.
 - **Pouco testado:** até aqui, um console só, no firmware 22.5.0, e só a versão CUSA01593 com o update 1.02. O jogo ainda não foi jogado do começo ao fim.
 
 ## Como funciona
@@ -118,7 +118,7 @@ Com o OlympusPort no lugar, a medição do PC (`MEDIR`, abaixo) também traduz c
 
 ### Botões do Switch
 
-O jogo mostra os botões do controle do PS4. Na hora de enviar essas texturas à placa, entram no lugar os do Switch que ficam na mesma posição: × vira B, ○ vira A, □ vira Y, △ vira X, L1 e R1 viram L e R, L2 e R2 viram ZL e ZR, R3 vira o analógico direito apertado e OPTIONS vira +. Os desenhos são deste projeto, feitos por fórmula em [video/buttons.h](video/buttons.h), e os arquivos do jogo não mudam. No quiz das telas de carregamento os quatro botões fazem parte do desenho do cronômetro, e só o lugar deles é trocado. Cada textura é reconhecida pelo conteúdo, e a lista delas vem do jogo: por isso não está no repositório. Quem monta pode fazer a sua, em `out/do-jogo/botoes.inc`, com os dois nomes que o `buttons.h` usa; uma foto pedida à mão guarda cada textura com o nome que a lista pede. Sem a lista, os ícones continuam como no PS4.
+O jogo mostra os botões do controle do PS4. Na hora de enviar essas texturas à placa, entram no lugar os do Switch que ficam na mesma posição: × vira B, ○ vira A, □ vira Y, △ vira X, L1 e R1 viram L e R, L2 e R2 viram ZL e ZR, R3 vira o analógico direito apertado e OPTIONS vira +. Os desenhos são deste projeto, feitos por fórmula em [video/buttons.h](video/buttons.h), e os arquivos do jogo não mudam. No quiz das telas de carregamento os quatro botões fazem parte do desenho do cronômetro, e só o lugar deles é trocado. Cada textura é reconhecida pelo que está desenhado nela: [video/seen.h](video/seen.h) descreve, também por fórmula, o contorno escuro de cada botão do PS4 e o símbolo ou as letras por cima, e só troca quando os dois conferem. Nada do jogo é preciso para isso. O que não for reconhecido fica como está.
 
 ### Gerador de quadros
 
